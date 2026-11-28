@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createHash, createPublicKey, randomBytes, randomInt, verify } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { MAX_CARTRIDGE, SIGNATURE_SIZE, readCartridgeCard } from './cartridge.mjs';
 
 const providers = {
@@ -18,7 +19,7 @@ const CHUNK_TICKS = 4096;
 const BATCH_TICKS = 512;
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
 const token = () => randomBytes(24).toString('base64url');
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const verifySignature = promisify(verify);
 const digest = /^[a-f0-9]{64}$/;
 const identityKey = /^(discord|github|google):[A-Za-z0-9_-]{1,128}$/;
 const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
@@ -36,7 +37,7 @@ function reservedInteger(value, fallback, minimum, maximum, name) {
   return number;
 }
 
-async function body(req, limit, length) {
+async function body(req, limit, length, hash) {
   const bytes = length === undefined ? null : Buffer.allocUnsafe(length);
   const chunks = [];
   let size = 0;
@@ -45,6 +46,7 @@ async function body(req, limit, length) {
     const offset = size;
     size += chunk.length;
     require(size <= limit, 413, 'Request is too large');
+    hash?.update(chunk);
     if (bytes) chunk.copy(bytes, offset);
     else chunks.push(chunk);
   }
@@ -308,15 +310,19 @@ export function createRelay(settings, {fetchProvider = fetch} = {}) {
       used += size;
       uploads++;
       try {
-        const bytes = await body(req, size, size);
+        const hash = createHash('sha256');
+        const bytes = await body(req, size, size, hash);
         require(games.get(g.id) === g && g.started === undefined, 409, 'Game has ended');
-        require(hash(bytes) === g.hash, 422, 'Cartridge hash does not match');
+        require(hash.digest('hex') === g.hash, 422, 'Cartridge hash does not match');
         let card;
         try {
           const signatureAt = bytes.length - SIGNATURE_SIZE;
           const key = createPublicKey({key:Buffer.concat([publicKeyPrefix, bytes.subarray(signatureAt, -64)]), format:'der', type:'spki'});
-          if (verify(null, bytes.subarray(0, signatureAt), key, bytes.subarray(-64))) card = readCartridgeCard(bytes);
+          if (await verifySignature(null, bytes.subarray(0, signatureAt), key, bytes.subarray(-64))) {
+            card = readCartridgeCard(bytes);
+          }
         } catch { /* Invalid cartridge. */ }
+        require(games.get(g.id) === g && g.started === undefined, 409, 'Game has ended');
         require(card, 422, 'Invalid signed GameWaffle cartridge');
         require(card.shareable, 403, 'This cartridge is marked private');
         g.cartridge = bytes;
