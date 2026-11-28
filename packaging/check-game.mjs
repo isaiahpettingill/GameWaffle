@@ -62,7 +62,8 @@ assert.equal(cart.camera.min_height,128);
 const emptyAtlas={entries:{}};
 const smallRoom={width:416,height:256};
 const wide=cameraView({zoom:4},smallRoom,emptyAtlas,[2560,1600],[410,252]);
-assert.deepEqual([wide.x,wide.y,wide.width,wide.height],[0,0,416,256]);
+assert.deepEqual([wide.x,wide.y,wide.width,wide.height],[256,128,160,128]);
+assert.deepEqual(wide,cameraView({zoom:4},smallRoom,emptyAtlas,[400,225],[410,252]));
 const inset=cameraView({resolution:[320,180]},{...smallRoom,cameraHeight:224},emptyAtlas,[2560,1600],[360,240],2);
 assert.deepEqual(inset,{x:256,y:134,width:160,height:90,resolution:[320,180]});
 const seam=cameraView({resolution:[320,180]},{...smallRoom,seams:{down:true}},{entries:{'seam/down':[0,0,416,24]}},[320,180],[200,255]);
@@ -415,7 +416,7 @@ const ecsCart=await compileProject(resolve('demo'),{project:ecsProject,scripts:n
 ])});
 const ecsBytes=pack(ecsCart,{locale:'es'});
 const ecsMedia=unpack(ecsBytes,{simulation:true});
-assert.equal(ecsMedia.runtimeAbi,9);
+assert.equal(ecsMedia.runtimeAbi,23);
 assert.equal(ecsMedia.menus.pause.title,'Pausa');
 const background=ecsMedia.rooms.yard.baked.find(layer=>layer.image==='room/background');
 assert.deepEqual(background,{image:'room/background',layer:-10001,x:0,y:0,width:672,height:360,parallax:0.35});
@@ -490,7 +491,7 @@ const lifecycleCart=await compileProject(resolve('demo'),{project:lifecycleProje
 ])});
 const lifecycleBytes=pack(lifecycleCart);
 const lifecycleMedia=unpack(lifecycleBytes);
-assert.equal(lifecycleMedia.runtimeAbi,9);
+assert.equal(lifecycleMedia.runtimeAbi,23);
 const map=lifecycleMedia.minimap;
 assert.equal(map.mode,'explored');
 assert.ok(map.edges.some(edge=>edge.includes('yard')&&edge.includes('vault')));
@@ -542,7 +543,7 @@ on use_item
   end
 end`);
 const itemCart=pack(await compileProject('demo',{project:itemProject,scripts:new Map([['maker',itemScript]])}));
-assert.equal(unpack(itemCart).runtimeAbi,9);
+assert.equal(unpack(itemCart).runtimeAbi,23);
 const itemPlayer=Runtime.from_cartridge(itemCart);
 itemPlayer.step_buttons(0);
 itemPlayer.step_buttons(16);
@@ -582,6 +583,7 @@ const context={fillRect(){},setTransform(){},translate(){},drawImage(...args){gl
 const canvas={getContext:()=>context,dataset:{},parentElement:{getBoundingClientRect:()=>({width:256,height:256})}};
 const fontImage={};
 drawRoom(canvas,{
+  camera:{resolution:[128,128]},
   rooms:{test:{width:128,height:128,baked:[]}},
   atlases:{test:{entries:{'ui/font':[12,5,2,1],'ui/font-fallback':[20,0,96,48]}}},
   fontLayout:aseprite.layout,fontGlyphs:aseprite.glyphs,
@@ -627,7 +629,7 @@ on x
   set_health_bar(false)
 end`);
 const spriteCart=await compileProject('demo',{project:spriteProject,scripts:new Map([['maker',spriteScript]])});
-assert.equal(spriteCart.runtimeAbi,10);
+assert.equal(spriteCart.runtimeAbi,23);
 assert.equal(spriteCart.sprites.maker.collider[0].kind,'polygon');
 assert.equal(spriteCart.sprites.maker.frameColliders['sprite/maker/0'][0].kind,'circle');
 assert.equal(spriteCart.sprites.maker.frameColliders['sprite/maker/1'].length,2);
@@ -728,7 +730,7 @@ on restored
   global.room_restored = global.room_restored + 1
 end`);
 const roomCartridge=await compileProject('demo',{project:roomProject,scripts:new Map([['room:yard',roomScript]])});
-assert.equal(roomCartridge.runtimeAbi,9);
+assert.equal(roomCartridge.runtimeAbi,23);
 const roomRuntime=Runtime.from_cartridge(pack(roomCartridge));
 assert.equal(decodeFrame(roomRuntime.snapshot()).roomSettings?.zoom,undefined);
 const roomFrame=(buttons=0)=>decodeFrame(roomRuntime.step_buttons(buttons));
@@ -785,7 +787,7 @@ on tick
 end`);
 const weatherBytes=pack(await compileProject('demo',{project:weatherProject,scripts:new Map([['room:yard',weatherScript]])}));
 const weatherMedia=unpack(weatherBytes);
-assert.equal(weatherMedia.runtimeAbi,9);
+assert.equal(weatherMedia.runtimeAbi,23);
 assert.equal(weatherMedia.rooms.yard.shader,null);
 for(const mask of ['fog','volumetric','lens_flare'])assert.ok(weatherMedia.atlases.yard.entries['shader/'+mask+'/screen']);
 const weatherRuntime=Runtime.from_cartridge(weatherBytes);
@@ -863,7 +865,7 @@ signalRun.free();
 const coordinates=[];
 const recorder={fillRect(){},setTransform(){},translate(){},drawImage(...args){coordinates.push(args.slice(-4));}};
 const hudCanvas={getContext:()=>recorder,dataset:{},parentElement:{getBoundingClientRect:()=>({width:320,height:320})}};
-drawRoom(hudCanvas,{rooms:{yard:{width:160,height:160,baked:[]}},atlases:{yard:signalMedia.atlases.yard},
+drawRoom(hudCanvas,{camera:{resolution:[160,160]},rooms:{yard:{width:160,height:160,baked:[]}},atlases:{yard:signalMedia.atlases.yard},
   fonts:signalMedia.fonts,fontFallbackGlyphs:signalMedia.fontFallbackGlyphs}, {...emitted,actors:[],counters:{},bars:{},particles:[]},{yard:{}});
 assert.deepEqual(coordinates,[[151,147,5,7]]);
 console.log('Passed named broadcasts, saved event queues, sender queries, HUD font selection, and viewport anchors');

@@ -131,9 +131,17 @@ export function installBlockSelection(node,workspace){
       Blockly.clipboard.setLastCopiedLocation(origin);
       event.preventDefault();
       event.stopPropagation();
-    }else if(key==='v'&&Blockly.clipboard.getLastCopiedData()?.paster===groupPaster){
-      Blockly.clipboard.setLastCopiedWorkspace(workspace);
     }
+  }
+  function pasteAcrossWorkspace(event){
+    if(event.defaultPrevented||event.key.toLowerCase()!=='v'||!(event.ctrlKey||event.metaKey)||
+      event.altKey||event.shiftKey||event.target.closest?.('input,textarea,[contenteditable=true]')||
+      node.closest('[inert]')||!node.getClientRects().length||workspace.isReadOnly()||workspace.isDragging())return;
+    const data=Blockly.clipboard.getLastCopiedData();
+    if(!data||Blockly.clipboard.getLastCopiedWorkspace()===workspace)return;
+    const {left,top}=workspace.getMetricsManager().getViewMetrics(true);
+    event.preventDefault();event.stopPropagation();
+    Blockly.clipboard.paste(data,workspace,new Blockly.utils.Coordinate(left+32,top+32));
   }
   function prune(event){
     if(event.type===Blockly.Events.BLOCK_DELETE){
@@ -146,6 +154,7 @@ export function installBlockSelection(node,workspace){
   node.addEventListener('pointerup',pointerUp,true);
   node.addEventListener('pointercancel',cancel,true);
   node.addEventListener('keydown',keyDown,true);
+  window.addEventListener('keydown',pasteAcrossWorkspace,true);
   workspace.addChangeListener(prune);
   return {clear,dispose(){
     clear();
@@ -154,6 +163,7 @@ export function installBlockSelection(node,workspace){
     node.removeEventListener('pointerup',pointerUp,true);
     node.removeEventListener('pointercancel',cancel,true);
     node.removeEventListener('keydown',keyDown,true);
+    window.removeEventListener('keydown',pasteAcrossWorkspace,true);
     workspace.removeChangeListener(prune);
   }};
 }

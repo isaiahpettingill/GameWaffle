@@ -4,7 +4,7 @@
   import {Layers3,SquareUserRound,Brush,Eraser,Square,Pipette,CopyPlus,MousePointer2,Hand,Play,ZoomIn,ZoomOut,Grid3x3,ScanLine,Magnet} from '@lucide/svelte';
   const icons={paint:Brush,erase:Eraser,rect:Square,pick:Pipette,spawn:CopyPlus,select:MousePointer2,hand:Hand};
   import { platformGravity, roomBorder } from '../src/schema.mjs';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {draftFile} from './recovery.js';
   import {growRoom} from '../src/room-geometry.mjs';
   import { newInstanceName, spriteDragType } from '../src/instances.mjs';
@@ -13,7 +13,7 @@
   let {
     room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, previewModes, authoredVariants, previewImage: image, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
-    hiddenLayers, onEdit, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false,
+    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false, active=true,
   } = $props();
 
   const tools = [
@@ -26,20 +26,22 @@
     dynamic: '#f7a270', kinematic: '#f7a270', breakable: '#f3a197', sensor: '#c8a6f0',
   };
   let variant = $state('auto'), query = $state('');
+  let placementSlot=$state(0);
+  const assignedSlots=$derived(Object.values(authoring?.players??{}));
   let grid = $state(true), collisionView = $state(false), snap = $state(true);
   let zoom = $state(null), viewportWidth = $state(1), viewportHeight = $state(1);
   let viewport=$state(), canvas = $state(), overlay=$state(), draft = $state.raw(null), hover = $state.raw(null), gesture;
   let mapStage, artwork, artworkFrame;
   let space = $state(false);
   let shift=$state.raw({left:0,top:0}), rightPaint=false, pendingOrigin;
-  let viewReady=false,cameraTimer,lastCamera;
+  let viewReady=false,cameraVisible=false,cameraTimer,lastCamera,roomSize;
   const cameraKey=$derived('gamewaffle.room-view.'+JSON.stringify([projectPath,roomId]));
   const cameraStore=$derived(draftFile('room-view:'+roomId,()=>{}));
   let storedCamera;
   const maxTiles=$derived(Math.floor(4096/size));
   let background = $state.raw(null);
   const touches=new Map();
-  let touchPan, touchingPan=false, previousMode, previousEntity, centeredMode, alignment=0;
+  let touchPan, touchingPan=false, previousMode, previousEntity, alignment=0;
   const panX=$derived(previewOnly?16:Math.max(64,Math.ceil(viewportWidth*.72)));
   const panY=$derived(previewOnly?16:Math.max(64,Math.ceil(viewportHeight*.72)));
 
@@ -56,6 +58,7 @@
   const outsidePreview=$derived(tilePainter&&tileId&&hover&&
     (hover.x<0||hover.y<0||hover.x>=view.cols||hover.y>=view.rows));
   const tileDragType = 'application/x-gamewaffle-tile';
+  const tileVariantDragType = 'application/x-gamewaffle-tile-variant';
   const tileIds=$derived(Object.keys(tiles));
   const tileChoices=$derived(tileIds.filter(id=>id.toLowerCase().includes(query.trim().toLowerCase())));
   function tileVariant(id, x, y, selected) {
@@ -189,6 +192,9 @@
     }
   }
 
+  $effect.pre(()=>{
+    if(!active&&cameraVisible)untrack(()=>rememberCamera(true));
+  });
   $effect(()=>{
     if(!backgroundUrl){background=null;return;}
     let cancelled=false;
@@ -240,12 +246,18 @@
   }
 
   $effect(()=>{
-    if(!viewport||!canvas||viewportWidth<=1||viewportHeight<=1||centeredMode===previewOnly)return;
-    centeredMode=previewOnly;
-    restoreCamera(previewOnly);
+    if(!active||!viewport||!canvas||viewportWidth<=1||viewportHeight<=1){
+      if(cameraVisible)alignment++;
+      cameraVisible=viewReady=false;
+      return;
+    }
+    if(!cameraVisible){cameraVisible=true;restoreCamera(previewOnly);}
   });
   $effect(()=>{
-    if(!viewport||!canvas||viewportWidth<=1||viewportHeight<=1||!width||!height)return;
+    const next=[room.cols,room.rows,size].join(',');
+    const changed=roomSize!==undefined&&roomSize!==next;
+    roomSize=next;
+    if(!changed)return;
     let cancelled=false;
     requestAnimationFrame(()=>{if(!cancelled)keepRoomVisible();});
     return ()=>{cancelled=true;};
@@ -268,9 +280,10 @@
   onDestroy(saveCamera);
   onDestroy(()=>cancelAnimationFrame(artworkFrame));
 
-  function rememberCamera(){
-    if(!viewReady||previewOnly||!viewport||!canvas?.clientWidth||gesture?.growth)return;
-    lastCamera={zoom,center:roomPoint(...cameraCenter())};
+  function rememberCamera(leaving=false){
+    if((!active&&!leaving)||!viewReady||previewOnly||!viewport?.clientWidth||!viewport.clientHeight||!canvas?.clientWidth||gesture?.growth)return;
+    lastCamera={zoom,center:roomPoint(...cameraCenter()),scroll:[viewport.scrollLeft,viewport.scrollTop],
+      layout:[viewport.clientWidth,viewport.clientHeight,canvas.clientWidth,canvas.clientHeight]};
     clearTimeout(cameraTimer);
     cameraTimer=setTimeout(saveCamera,150);
   }
@@ -287,13 +300,17 @@
     zoom=validZoom?saved?.zoom??null:null;
     await tick();
     if(current!==alignment||!viewport||!canvas)return;
-    if(validZoom&&saved?.center?.length===2&&saved.center.every(Number.isFinite)){
+    const layout=[viewport.clientWidth,viewport.clientHeight,canvas.clientWidth,canvas.clientHeight];
+    if(validZoom&&saved?.scroll?.length===2&&saved.scroll.every(Number.isFinite)&&
+      layout.every((value,index)=>value===saved.layout?.[index])){
+      [viewport.scrollLeft,viewport.scrollTop]=saved.scroll;
+    }else if(validZoom&&saved?.center?.length===2&&saved.center.every(Number.isFinite)){
       const [x,y]=cameraCenter(), box=canvas.getBoundingClientRect();
       viewport.scrollLeft+=box.left+saved.center[0]*box.width/canvas.width-x;
       viewport.scrollTop+=box.top+saved.center[1]*box.height/canvas.height-y;
     }else centerRoom();
     viewReady=true;
-    keepRoomVisible();
+    queueArtwork();
   }
 
   function paintingPoint(event){
@@ -363,6 +380,10 @@
     tileId = id;
     variant = selected;
     if (spriteTool || tool === 'erase' || tool === 'pick' || tool === 'hand') chooseTool('paint');
+  }
+
+  function selectTilePointer(event,id,selected='auto'){
+    if(event.pointerType==='mouse'&&event.button===0)chooseTile(id,selected);
   }
 
   function point(event) {
@@ -556,6 +577,11 @@
     const {px,py} = placement(p);
     const name = newInstanceName(id,room.entities);
     const entity={sprite:id,name,x:px,y:py};
+    if(placementSlot&&!assignedSlots.includes(placementSlot-1)){
+      onPlacePlayer(roomId,entity,placementSlot);
+      placementSlot=0;
+      return;
+    }
     const entities = [...room.entities,entity];
     onEdit({...room,entities},'placement of '+(sprites[id].title??id));
     selectedEntity = entities.length-1;
@@ -585,16 +611,20 @@
       chooseTool('select');
       placeInstance(id,p);
     } else if (type===tileDragType && Object.hasOwn(tiles,id)) {
-      chooseTile(id);
+      const value=event.dataTransfer.getData(tileVariantDragType);
+      const selected=/^\d+$/.test(value)&&Number(value)<(tileArt[id]?.length??0)?Number(value):undefined;
+      chooseTile(id,selected==null?'auto':String(selected));
       const layers=[...room.layers], layer=layers[layerIndex];
-      layers[layerIndex]={...layer,cells:[...layer.cells.filter(([x,y])=>x!==p.x||y!==p.y),placedCell(p.x,p.y,id)]};
+      layers[layerIndex]={...layer,cells:[...layer.cells.filter(([x,y])=>x!==p.x||y!==p.y),placedCell(p.x,p.y,id,selected)]};
       onEdit({...room,layers},'tile paint in '+(room.title??roomId));
     }
     hover = null;
   }
 
-  function dragTile(event,id) {
+  function dragTile(event,id,selected='auto') {
+    chooseTile(id,selected);
     event.dataTransfer.setData(tileDragType,id);
+    if(selected!=='auto')event.dataTransfer.setData(tileVariantDragType,selected);
     event.dataTransfer.effectAllowed='copy';
   }
 
@@ -757,6 +787,12 @@
       <button class="icon-button" class:selected={tool===id} aria-pressed={tool===id} aria-label={label}
         title={`${label} (${shortcut})`} onclick={()=>chooseTool(id)}><Icon size={15}/></button>
     {/each}
+    {#if tool==='spawn'}
+      <label>Place as <select aria-label="Place as" bind:value={placementSlot}>
+        <option value={0}>Entity</option>
+        {#each [1,2,3,4] as slot}<option value={slot} disabled={assignedSlots.includes(slot-1)}>Player {slot}</option>{/each}
+      </select></label>
+    {/if}
   </div>
   <div class="view-tools row">
     <div class="row">
@@ -833,7 +869,7 @@
       {#if tileChoices.length}
         <div class="tile-list">
           <PagedList items={tileChoices} query={query} label="tile choices" size={12}>{#snippet children(id)}
-            <button class="swatch" class:selected={tileId===id} aria-pressed={tileId===id} draggable={tilePainter} ondragstart={event=>dragTile(event,id)} onclick={()=>chooseTile(id)}>
+            <button class="swatch" class:selected={tileId===id} aria-pressed={tileId===id} draggable={tilePainter} ondragstart={event=>dragTile(event,id)} onpointerdown={event=>selectTilePointer(event,id)} onclick={()=>chooseTile(id)}>
               {#if tileArt[id]?.[0]}<img src={tileArt[id][0]} alt="" draggable="false">{:else}<Layers3 size={22}/>{/if}
               <span>{id}</span>
             </button>
@@ -843,9 +879,18 @@
       {#if tileIds.length}<div class="brush-options field-row">
         {#if hiddenLayers.has(layerIndex)}<small>Show the layer in Layers to paint it.</small>{/if}
         {#if tileArt[tileId]?.length > 1}
-          <label>Variant <select aria-label="Variant" bind:value={variant}><option value="auto">Random</option>
-            {#each tileArt[tileId] as _, index}<option value={String(index)}>{index+1}</option>{/each}
-          </select></label>
+          <div class="tile-list variants" role="group" aria-label="Tile variants">
+            <button aria-pressed={variant==='auto'} onclick={()=>chooseTile(tileId)}>Random</button>
+            <PagedList items={tileArt[tileId].map((_,index)=>index)} label="tile variants" size={12}>{#snippet children(index)}
+              <button class="swatch" class:selected={variant===String(index)} aria-pressed={variant===String(index)}
+                aria-label={'Variant '+(index+1)} draggable={tilePainter}
+                ondragstart={event=>dragTile(event,tileId,String(index))}
+                onpointerdown={event=>selectTilePointer(event,tileId,String(index))}
+                onclick={()=>chooseTile(tileId,String(index))}>
+                <img src={tileArt[tileId][index]} alt="" draggable="false"><span>{index+1}</span>
+              </button>
+            {/snippet}</PagedList>
+          </div>
         {/if}
       </div>{/if}
     </div>
@@ -896,8 +941,9 @@
   .tile-list button{display:grid;place-items:center;gap:.25rem;min-width:58px;max-width:110px;overflow-wrap:anywhere;padding:.26rem .4rem;font-size:.74rem;}
   .tile-list img{width:25px;height:25px;image-rendering:pixelated;object-fit:contain;}
   .brush-options{margin-top:.4rem;}
+  .variants{margin:.15rem 0 0;}
+  .variants button{min-width:36px;}
   label{display:flex;gap:.35rem;align-items:center;color:var(--muted);}
-  select{width:auto;max-width:10rem;}
   @container(max-width:380px){
     .room-play span{display:none}
     :global(body.studio #app) .room-play{width:var(--control-height);padding:0}

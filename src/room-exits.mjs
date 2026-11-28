@@ -4,7 +4,10 @@ export function updateRoomExit(unit,edge,route){
   const rows=[{op:'room_exit',edge,room:route.targets[0]??'',routing:route.mode,
     flag:route.flag,when:route.when,seamless:route.adjacent},
     ...route.targets.slice(1).map(room=>({op:'alternate_exit',edge,room}))];
-  const matches=row=>row.edge===edge&&(row.op==='room_exit'||row.op==='alternate_exit');
+  return updateRoomInit(unit,rows,row=>row.edge===edge&&(row.op==='room_exit'||row.op==='alternate_exit'));
+}
+
+export function updateRoomInit(unit,rows,matches=()=>false){
   const group=body=>({op:'init_properties',body});
   if(unit.source===undefined){
     const next=structuredClone(unit);

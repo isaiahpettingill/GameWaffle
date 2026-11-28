@@ -15,6 +15,7 @@ struct Pane {
 pub(crate) struct Layout {
     pub(crate) focus: Option<[f32; 2]>,
     display: Option<[u32; 2]>,
+    view: [u32; 2],
     panes: [Option<Pane>; 4],
 }
 
@@ -43,7 +44,7 @@ impl Layout {
         [width, height]: [u32; 2],
         [view_width, view_height]: [u32; 2],
     ) -> Self {
-        let mut layout = Self::default();
+        let mut layout = Self {view:[view_width, view_height], ..Self::default()};
         let mut players = positions.into_iter().flatten();
         let Some(first) = players.next() else {
             return layout;
@@ -74,6 +75,8 @@ impl Layout {
         }
         let (left, top) = (width / 2, height / 2);
         let (right, bottom) = (width - left, height - top);
+        let featured_width = width - width / 3;
+        let featured_height = height - height / 3;
         let bounds = match (count, width >= height) {
             (2, true) => [
                 [0, 0, left, height],
@@ -83,15 +86,15 @@ impl Layout {
             ],
             (2, false) => [[0, 0, width, top], [0, top, width, bottom], [0; 4], [0; 4]],
             (3, true) => [
-                [0, 0, width, top],
-                [0, top, left, bottom],
-                [left, top, right, bottom],
+                [0, 0, featured_width, height],
+                [featured_width, 0, width - featured_width, top],
+                [featured_width, top, width - featured_width, bottom],
                 [0; 4],
             ],
             (3, false) => [
-                [0, 0, left, height],
-                [left, 0, right, top],
-                [left, top, right, bottom],
+                [0, 0, width, featured_height],
+                [0, featured_height, left, height - featured_height],
+                [left, featured_height, right, height - featured_height],
                 [0; 4],
             ],
             _ => [
@@ -150,10 +153,6 @@ pub(crate) fn draw<'a, T: RenderTarget>(
     let preset = settings.shader_pipeline.is_none();
     let hd = preset && room.hd_strength(settings.shader) > 0;
     let ripple = preset && room.ripple_settings(settings.shader).is_some();
-    let zoom = settings.zoom.unwrap_or(1.);
-    let camera_height = settings
-        .camera_height
-        .unwrap_or_else(|| room.camera_height());
     let scale = if hd { 2 } else { 1 };
 
     let pixels = |axis: u32| (axis * output_scale) as f32;
@@ -161,9 +160,7 @@ pub(crate) fn draw<'a, T: RenderTarget>(
     canvas.clear();
     for (pane, targets) in layout.panes.iter().flatten().zip(targets) {
         let [x, y, pane_w, pane_h] = pane.bounds;
-        let extent =
-            |extent: u32, room: u32| ((extent as f32 / zoom) as u32).clamp(1, room.clamp(1, 512));
-        let (w, h) = (extent(pane_w, room.width), extent(pane_h, camera_height));
+        let [w, h] = layout.view;
         if targets
             .frame
             .as_ref()
@@ -269,10 +266,11 @@ mod tests {
         let mut three = players;
         three[1] = None;
         let layout = Layout::new(three, 0, [320, 224], [320, 224]);
-        assert_eq!(layout.panes[0].unwrap().bounds, [0, 0, 320, 112]);
+        assert_eq!(layout.panes[0].unwrap().bounds, [0, 0, 214, 224]);
+        assert_eq!(layout.view,[320,224]);
         assert_eq!(layout.panes[1].unwrap().focus, [80., 50.]);
         let portrait = Layout::new(three, 0, [224, 320], [224, 320]);
-        assert_eq!(portrait.panes[0].unwrap().bounds, [0, 0, 112, 320]);
+        assert_eq!(portrait.panes[0].unwrap().bounds, [0, 0, 224, 214]);
     }
 
     #[test]

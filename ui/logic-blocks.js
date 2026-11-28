@@ -116,6 +116,7 @@ const definitions = {
   if_then:['control','if %1 then %2',[input('condition'),body('body')]],
   while:['control','while %1 %2',[input('condition'),body('body')]],
   wait:['control','Wait %1 ticks',[input('ticks')]],
+  wait_seconds:['control','Wait %1 seconds',[input('seconds')]],
   return:['control','Return',[],null,'End this event handler or procedure.'],
   break:['control','Break',[],null,'Leave the nearest enclosing loop.'],
   continue:['control','Continue',[],null,'Skip to the next iteration of the nearest enclosing loop.'],
@@ -303,4 +304,4 @@ export function numericSlot(value,fallback,imports){
   return state;
 }
 
-export const logicStatements = new Set(['if','while','repeat','set','change','wait','call',...controlTransfers]);
+export const logicStatements = new Set(['if','while','repeat','set','change','wait','wait_seconds','call',...controlTransfers]);

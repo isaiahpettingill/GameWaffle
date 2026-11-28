@@ -27,6 +27,14 @@ const modules=await loadModules(script,(file,encoding)=>readFile('demo/'+file,en
 const inline=parseScript('on a\n  global.points = ((1 + 1) + (1 + 1)) * 3\nend\n');
 assert.deepEqual(compileScript(script,modules),compileScript(inline));
 assert.deepEqual(compileScript(script,modules),compileScript(parseScript(formatScript(script)),modules));
+const walk=parseScript('on tick\n  walk()\n  builtin.walk(4)\nend\nproc walk()\n  velocity(10, 0)\nend');
+assert.deepEqual(walk.events.tick,[{op:'call',name:'walk',args:[]},{op:'walk',speed:4}]);
+assert.deepEqual(parseScript(formatScript(walk)),walk);
+assert.deepEqual(compileScript(walk),compileScript(parseScript('on tick\n  velocity(10, 0)\n  walk(4)\nend')));
+const seconds=parseScript('on a\n  wait_seconds(0.25)\nend');
+assert.deepEqual(parseScript(formatScript(seconds)),seconds);
+assert.deepEqual(compileScript(seconds),compileScript(parseScript('on a\n  wait(math.ceil(0.25 * 60))\nend')));
+assert.throws(()=>compileScript(parseScript('on a\n  wait_seconds("later")\nend')),/numeric/);
 assert.throws(()=>compileScript(parseScript('proc spin()\nspin()\nend')),/Recursive/);
 assert.throws(()=>compileScript(parseScript('def invalid(n)\nreturn typo\nend')),/parameter/);
 assert.throws(()=>parseScript('on tick\n jump(\nend'),e=>e.from===14);

@@ -16,6 +16,7 @@ import {projectBasename} from './resource-name.mjs';
 import {gameScriptPath,initialGameScript,readGameScript} from './game-script.mjs';
 import {initialTileScript,tileScriptPath,tileStartsAnimated} from './tile-script.mjs';
 import {initialRoomScript,roomScriptPath,roomSettingKeys} from './room-script.mjs';
+import {updateRoomInit} from './room-exits.mjs';
 import {initialPropertyRows} from './init-properties.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -367,6 +368,35 @@ const server = createServer(async (req, res) => {
         const gameScript=await readGameScript(project,store.read);
         return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
           shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store), revision, previewKey});
+      }
+      const playerPlacement=url.pathname.match(/^\/api\/room-player\/([a-zA-Z0-9_-]+)$/);
+      if(playerPlacement&&req.method==='POST'){
+        const {slot,placement}=await jsonBody(req);
+        if(!Number.isInteger(slot)||slot<1||slot>4||!placement)throw Error('Choose player 1 through 4');
+        const result=await change(async()=>{
+          const id=playerPlacement[1];
+          const project=JSON.parse(await store.read('project.json','utf8'));
+          const room=project.rooms[id];
+          if(!Object.hasOwn(project.rooms,id)||!Object.hasOwn(project.sprites??{},placement.sprite))throw Error('Choose a room and entity type');
+          const {name,sprite,x,y}=placement;
+          if(typeof name!=='string'||!name.trim())throw Error('Name the player instance');
+          const file=room.script??roomScriptPath(id), isText=file.endsWith('.ws');
+          const data=await store.read(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+          const unit=data?(isText?{...parseScript(data.toString()),source:data.toString()}:decodeCbor(data)):initialRoomScript(room);
+          const script=updateRoomInit(unit,[
+            {op:'instance_property',instance:name,name:'player',value:slot},
+            {op:'instance_property',instance:name,name:'spawn_when_connected',value:true},
+          ]);
+          room.entities??=[];
+          room.entities.push({name,sprite,x,y});
+          room.script=file;
+          for(const key of roomSettingKeys)delete room[key];
+          const files=[['project.json',JSON.stringify(project,null,2)+'\n'],
+            [file,isText?script.source??formatScript(script):encodeCbor(script)]];
+          const edit=await history.saveMany(files,()=>recompile(project,new Map([['room:'+id,script]]),()=>store.save(files)));
+          return {edit,room,roomAuthoring:cartridge.roomAuthoring};
+        });
+        return send(res,200,result);
       }
       if (url.pathname === '/api/project' && req.method === 'PUT') {
         const project = await jsonBody(req);

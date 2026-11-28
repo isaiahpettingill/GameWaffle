@@ -107,28 +107,39 @@ assert.deepEqual(readAseprite(Buffer.concat([ase,first,later])),{
 });
 assert.throws(()=>readAseprite(Buffer.concat([ase,first,later.subarray(0,-1)])));
 
-const tileName=Buffer.from('corner:mirror-all:');
-const tileTags=Buffer.alloc(29+tileName.length);
-tileTags.writeUInt16LE(1);
-tileTags.writeUInt16LE(tileName.length,27);
-tileTags.set(tileName,29);
-const tileFrame=aseFrame([aseChunk(0x2004,layer),aseChunk(0x2019,palette),aseChunk(0x2018,tileTags),
-  aseChunk(0x2005,Buffer.concat([cel,deflateSync(Buffer.from([0,1]))]))],100);
-const tileHeader=Buffer.from(ase);
-tileHeader.writeUInt32LE(tileHeader.length+tileFrame.length);
-tileHeader.writeUInt16LE(1,6);
-tileHeader.writeUInt16LE(8,8);
-tileHeader.writeUInt16LE(8,10);
+function tileBytes(tag) {
+  const tileName=Buffer.from(tag);
+  const tileTags=Buffer.alloc(29+tileName.length);
+  tileTags.writeUInt16LE(1);
+  tileTags.writeUInt16LE(tileName.length,27);
+  tileTags.set(tileName,29);
+  const tileFrame=aseFrame([aseChunk(0x2004,layer),aseChunk(0x2019,palette),aseChunk(0x2018,tileTags),
+    aseChunk(0x2005,Buffer.concat([cel,deflateSync(Buffer.from([0,1]))]))],100);
+  const tileHeader=Buffer.from(ase);
+  tileHeader.writeUInt32LE(tileHeader.length+tileFrame.length);
+  tileHeader.writeUInt16LE(1,6);
+  tileHeader.writeUInt16LE(8,8);
+  tileHeader.writeUInt16LE(8,10);
+  return Buffer.concat([tileHeader,tileFrame]);
+}
 const tileSource='assets/tiles/corner.aseprite';
-const readTile=async()=>Buffer.concat([tileHeader,tileFrame]);
+const readTile=async()=>tileBytes('corner:mirror-all:');
 const corner={source:tileSource,tag:'corner'};
 const {corner:preview}=await previewTiles({corner},8,readTile);
 assert.equal(preview.authoredVariants,1);
-assert.deepEqual(preview.variants.map(png=>{
+const transforms=variants=>variants.map(png=>{
   const {data}=decodePng(png);
   const index=Math.floor(data.findIndex((value,offset)=>offset%4===3&&value===128)/4);
   return [index%8,Math.floor(index/8)];
-}),[[1,0],[6,0],[1,7],[6,7]]);
+});
+assert.deepEqual(transforms(preview.variants),[[1,0],[6,0],[1,7],[6,7]]);
+for(const [tag,point] of [['mirror-x',[6,0]],['mirror-y',[1,7]],['rot-90',[7,1]]]){
+  const {corner:tile}=await previewTiles({corner},8,async()=>tileBytes('corner:'+tag));
+  assert.deepEqual(transforms(tile.variants),[point,[1,0]],tag+' keeps existing placements and adds the original to the palette');
+}
+const {corner:combined}=await previewTiles({corner},8,async()=>tileBytes('corner:mirror-x:mirror-y:rot-90:'));
+assert.equal(combined.variants.length,8);
+assert.equal(new Set(transforms(combined.variants).map(String)).size,8);
 const tagNames=['corner:mirror-x:','corner:mirror-all:'];
 assert.equal(resolveTileTag(tagNames,'corner:mirror-x:'),tagNames[0]);
 assert.equal(resolveTileTag(tagNames,'corner'),undefined);

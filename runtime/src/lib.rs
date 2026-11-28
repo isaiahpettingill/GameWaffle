@@ -469,6 +469,7 @@ impl Runtime {
     }
 
     pub fn set_connected_players(&mut self, mask: u8) {
+        self.gates_dirty |= self.connected_players != mask & 15;
         self.connected_players = mask & 15;
     }
 
@@ -1039,7 +1040,7 @@ impl Runtime {
         self.first_scene_actor = self.next;
         self.gates.clear();
         for spawn in room.entities {
-            if !spawn.conditions.is_empty() {
+            if spawn.is_gated() {
                 self.gates.push((spawn, None));
             } else if !self.was_removed(&spawn) && !self.waiting_respawn(&spawn) {
                 self.add_scene_actor(spawn, room.size)?;
@@ -1061,6 +1062,31 @@ impl Runtime {
             );
         }
         Ok(())
+    }
+
+    fn start_pending(&mut self, inputs: &[Input; 4], actions: &mut Vec<Action>) {
+        for id in std::mem::take(&mut self.pending_start) {
+            let Some(actor) = self.actors.get_mut(&id) else { continue };
+            if actor.clone_pending {
+                actor.clone_pending = false;
+                if let Some(body) = actor.body {
+                    self.world.set_body_enabled(body, true);
+                }
+                self.run(id, "clone_start", inputs, actions);
+            } else if actor.clone_source.is_none() {
+                self.run(id, "init", inputs, actions);
+                self.run(id, "start", inputs, actions);
+            }
+        }
+    }
+
+    fn start_room(&mut self, inputs: &[Input; 4]) {
+        // Room entry gets a bounded startup phase before its first visible frame.
+        self.script_fuel = SCRIPT_FUEL;
+        self.control_fuel = 0;
+        let mut actions = Vec::new();
+        self.start_pending(inputs, &mut actions);
+        self.apply(&mut actions, inputs);
     }
 
     fn was_removed(&self, spawn: &Spawn) -> bool {
@@ -1144,6 +1170,8 @@ impl Runtime {
         self.blocked = room.blockers.iter().copied().collect();
         for (spawn, id) in &mut gates {
             if !self.was_removed(spawn)
+                && (!spawn.spawn_when_connected || spawn.player.is_some_and(|slot| slot < 4
+                    && self.connected_players & (1 << slot) != 0))
                 && !spawn
                     .name
                     .as_ref()
@@ -1202,7 +1230,7 @@ impl Runtime {
         );
         let actor = self.actors.get_mut(&id).unwrap();
         if actor.sprite.is_none() && actor.physics.mode == Mode::Fluid && actor.tile.is_some() {
-            // Fluid tiles on either side of a seam share the game clock.
+            // Fluid tiles use the game clock for synchronized animation.
             actor.animation_start = 0;
         }
         actor.origin = origin;
@@ -1483,7 +1511,7 @@ impl Runtime {
                     self.run(menu.owner, "menu_selected", &inputs, &mut actions);
                     self.apply(&mut actions, &inputs);
                     if let Some(room) = self.transition.take() {
-                        self.load(&room)?;
+                        self.change_room(&room, &inputs)?;
                     }
                 }
             }
@@ -1570,19 +1598,8 @@ impl Runtime {
                 self.run(id, "restored", &inputs, &mut actions);
             }
         }
-        for id in std::mem::take(&mut self.pending_start) {
-            let Some(actor) = self.actors.get_mut(&id) else { continue };
-            if actor.clone_pending {
-                actor.clone_pending = false;
-                if let Some(body) = actor.body {
-                    self.world.set_body_enabled(body, true);
-                }
-                self.run(id, "clone_start", &inputs, &mut actions);
-            } else if actor.clone_source.is_none() {
-                self.run(id, "init", &inputs, &mut actions);
-                self.run(id, "start", &inputs, &mut actions);
-            }
-        }
+        self.sync_gates()?;
+        self.start_pending(&inputs, &mut actions);
         self.control_fuel += CONTROL_FUEL;
         let changed = self.reported_players ^ self.connected_players;
         self.reported_players = self.connected_players;
@@ -1708,7 +1725,7 @@ impl Runtime {
         self.script_fuel += LATE_FUEL + std::mem::take(&mut self.control_fuel);
         self.apply(&mut actions, &inputs);
         if let Some(room) = self.transition.take() {
-            return self.load(&room);
+            return self.change_room(&room, &inputs);
         }
 
         self.sync_gates()?;
@@ -1801,6 +1818,9 @@ impl Runtime {
             if let Some(saved) = self.checkpoint.clone() {
                 return self.load_game(&saved);
             }
+        }
+        if let Some(room) = self.transition.take() {
+            return self.change_room(&room, &inputs);
         }
         self.cross_exit(&inputs)
     }

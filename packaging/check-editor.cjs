@@ -247,6 +247,16 @@ for(const width of [1280,800,390,320]){
     await page.waitForFunction(previous=>document.querySelector('canvas[aria-label="Room map"]').getBoundingClientRect().width>previous,beforePinch);
     await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
     await cdp.detach();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const savedCamera={...await pan(),width:(await roomMap.boundingBox()).width};
+    await nav.getByText('Code',{exact:true}).click();
+    await page.locator('.map-pane').waitFor({state:'hidden'});
+    await nav.getByText('Room',{exact:true}).click();
+    await until('Restore the room pan and zoom after leaving its tab',async()=>{
+      const current=await pan(), box=await roomMap.boundingBox();
+      return box&&Math.abs(current.x-savedCamera.x)<=1&&Math.abs(current.y-savedCamera.y)<=1&&
+        Math.abs(box.width-savedCamera.width)<.1;
+    },page);
     await page.getByTitle('Fit and center room').click();
     const getProject=()=>page.evaluate(async()=> (await(await fetch('./api/project')).json()).project);
     const initial=(await getProject()).rooms.yard;
@@ -268,6 +278,11 @@ for(const width of [1280,800,390,320]){
     await until('Terrain layer visible',async()=>await rendered()===visible,page);
     const tile=page.locator('.map .tile-list').getByRole('button',{name:'stone',exact:true});
     assert.equal(await tile.getAttribute('draggable'),'true');
+    const crate=page.locator('.map .tile-list').getByRole('button',{name:'crate',exact:true});
+    await crate.click();
+    assert.equal(await crate.getAttribute('aria-pressed'),'true','Switch to another tile on the first click');
+    await tile.click();
+    assert.equal(await tile.getAttribute('aria-pressed'),'true','Select the tile on the first click');
     await roomMap.scrollIntoViewIfNeeded();
     const bounds=await roomMap.boundingBox(), size=(await getProject()).tileSize;
     const xy=(x,y)=>[bounds.x+x/(initial.cols*size)*bounds.width,bounds.y+y/(initial.rows*size)*bounds.height];
@@ -293,8 +308,8 @@ for(const width of [1280,800,390,320]){
       await drop('application/x-gamewaffle-tile','stone');
       await expectStone('Random variant on drop',2,[1]);
 
-      const variant=page.getByLabel('Variant',{exact:true});
-      assert.equal(await variant.locator('option:checked').textContent(),'Random');
+      const variants=page.getByRole('group',{name:'Tile variants'});
+      assert.equal(await variants.getByRole('button',{name:'Random'}).getAttribute('aria-pressed'),'true');
       await page.mouse.move(...cellCenter(2,3));
       await page.mouse.down();
       await setRandom(.01);
@@ -311,7 +326,7 @@ for(const width of [1280,800,390,320]){
       await expectStone('Random variants across a rectangle',4,[1,1,1]);
 
       await page.getByRole('button',{name:'Brush',exact:true}).click();
-      await variant.selectOption('0');
+      await variants.getByRole('button',{name:'Variant 1',exact:true}).click();
       await page.mouse.click(...cellCenter(2,5));
       await expectStone('Explicit brush variant',5,[0]);
     }finally{
@@ -734,6 +749,16 @@ const views=authoring.getByRole('navigation',{name:'Editor views'});
 await views.getByRole('button',{name:'World',exact:true}).click();
 await authoring.locator('.world').getByRole('button',{name:'Top-down Courtyard'}).click();
 await authoring.locator('.connections').getByText(/Cooling Vault/).waitFor();
+const workspaceTabs=authoring.getByRole('navigation',{name:'Editor views'});
+const selectedCourtyard=authoring.locator('.project').getByRole('button',{name:'Top-down Courtyard',exact:true});
+await workspaceTabs.getByRole('button',{name:'Code',exact:true}).click();
+assert.equal(await authoring.getByLabel('Script file').inputValue(),'room:courtyard');
+assert.equal(await selectedCourtyard.getAttribute('aria-pressed'),'true');
+await workspaceTabs.getByRole('button',{name:'Room',exact:true}).click();
+await authoring.locator('.map-pane').getByRole('heading',{name:'Top-down Courtyard'}).waitFor();
+assert.equal(await selectedCourtyard.getAttribute('aria-pressed'),'true');
+await workspaceTabs.getByRole('button',{name:'World',exact:true}).click();
+assert.equal(await selectedCourtyard.getAttribute('aria-pressed'),'true');
 const courtyard=authoring.locator('.world').getByRole('button',{name:'Top-down Courtyard'});
 const courtyardBeforeMove=(await readProject()).rooms.courtyard;
 const courtyardBox=await courtyard.boundingBox();
@@ -1380,6 +1405,19 @@ await until('Background gradient and authored shader saved to room',async()=>{
 await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
 await canvas.locator('.waffle_set_background_gradient').waitFor();
 assert.equal(await canvas.locator('.waffle_set_gradient_focus').count(),2);
+await workspaceTabs.getByRole('button',{name:'Room',exact:true}).click();
+const projectSidebar=authoring.locator('.project');
+await projectSidebar.getByRole('button',{name:'Pump Hall',exact:true}).click();
+await projectSidebar.getByRole('button',{name:'maker',exact:true}).click();
+await authoring.getByLabel('Place as',{exact:true}).selectOption({label:'Player 3'});
+await authoring.getByLabel('Room map',{exact:true}).click();
+await until('Place a connected player and write its Room script',async()=>{
+  const script=await(await authoring.request.get(url+'/api/room-script/arena')).json();
+  const rows=initializers(script.events.init);
+  const player=rows.find(row=>row.op==='instance_property'&&row.name==='player'&&row.value===3);
+  return player&&rows.some(row=>row.op==='instance_property'&&row.instance===player.instance&&
+    row.name==='spawn_when_connected'&&row.value===true);
+});
 await authoring.close();
 console.log('Passed authoring, Blocks/Text round trips, shader node canvas and wiring, Shaders tab imports, and room gradient scripts');
 

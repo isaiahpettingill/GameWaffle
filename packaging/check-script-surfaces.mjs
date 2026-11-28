@@ -5,9 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {compileProject} from '../src/compiler.mjs';
 import {compileScript} from '../src/script.mjs';
 import {initialRoomScript} from '../src/room-script.mjs';
-import {updateRoomExit} from '../src/room-exits.mjs';
+import {updateRoomExit,updateRoomInit} from '../src/room-exits.mjs';
 import {pack} from '../src/pack.mjs';
-import {decodePng} from '../src/png.mjs';
 import {parseScript,formatScript} from '../src/wafflescript.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
@@ -313,20 +312,23 @@ const placedRooms={name:'World layout',physicsUnits:'pixels',tileSize:16,start:'
 const movement=parseScript('on tick\n  if action.right then\n    velocity(240, 0)\n  elif action.left then\n    velocity(-240, 0)\n  else\n    velocity(0, 0)\n  end\nend');
 const route=(target,flag='')=>({targets:[target],mode:'fixed',when:true,flag,adjacent:true});
 const west=updateRoomExit(parseScript(''), 'right',route('east'));
-const eastSource='# Arrival room\non init # Keep this comment\n  init_properties\n    camera_zoom(1)\n  end\nend\n\non pressed.a\n  flag.back_open = true\nend\n';
+const eastSource='# Arrival room\non init # Keep this comment\n  init_properties\n    camera_zoom(1)\n  end\nend\n\non start\n  set_room_background("#bafffe")\nend\n\non pressed.a\n  flag.back_open = true\nend\n';
 const east=updateRoomExit({...parseScript(eastSource),source:eastSource},'left',route('west','back_open'));
 assert.match(east.source,/on init # Keep this comment/);
 assert.match(east.source,/on pressed.a\n  flag.back_open = true/);
 const readPlayer=frame=>frame.actors.find(actor=>actor.player===0);
 for(const returnRoute of [false,true]){
-  const scripts=new Map([['hero',movement],['room:west',west]]);
-  if(returnRoute)scripts.set('room:east',east);
+  const scripts=new Map([['hero',movement],['room:west',west],
+    ['room:east',returnRoute?east:parseScript(eastSource)]]);
   const linked=await compileProject('demo',{project:placedRooms,scripts});
-  assert.equal(linked.runtimeAbi,22);
+  assert.equal(linked.runtimeAbi,23);
   assert.deepEqual(linked.rooms.west.exits.right.seamSpan,[48,48,176]);
-  assert.equal(linked.rooms.west.baked.find(layer=>layer.image==='seam/right').y,48);
-  assert.equal(linked.rooms.east.seams.left,true);
+  assert.deepEqual(linked.rooms.west.neighbors,['east']);
+  assert.deepEqual(linked.rooms.east.seams,{});
   assert.equal(Boolean(linked.rooms.east.exits.left),returnRoute);
+  const clip=linked.sprites.hero.clips.default;
+  clip.frames=clip.frames.map(frame=>({...frame,ms:32}));
+  clip.durationMs=clip.frames.length*32;
   const game=Runtime.from_cartridge(pack(linked));
   try{
     const tick=input=>{
@@ -334,9 +336,12 @@ for(const returnRoute of [false,true]){
       assert.deepEqual(frame.events.filter(event=>event.kind==='script_error'),[]);
       return frame;
     };
-    let current;
-    for(let i=0;i<30;i++){current=tick(8);if(current.room==='east')break;}
+    assert.equal(tick(8).room,'west');
+    assert.equal(tick(8).room,'west');
+    let current=tick(8);
     assert.equal(current.room,'east');
+    assert.equal(current.roomSettings.background,'#bafffe','Show the destination background on the arrival frame');
+    assert.equal(readPlayer(current).image,clip.frames[1].image,'Keep the player animation on the arrival frame');
     assert.ok(Math.abs(readPlayer(current).y-64)<.05,'Player stays aligned across the offset seam');
     for(let i=0;i<24;i++)assert.equal(tick(4).room,'east');
     if(returnRoute){
@@ -371,31 +376,53 @@ const swimmer=parseScript(formatScript(movement).replace('on tick\n',
   'on tick\n  flag.wet = tile.touching_kind(entity.id, "fluid", "any")\n'));
 waterWorld.flags.wet=false;
 const waterCart=await compileProject('demo',{project:waterWorld,scripts:new Map([['hero',swimmer],['room:west',west],['room:east',sky]])});
-const atlas=waterCart.atlases.west, [stripX,stripY,stripWidth,stripHeight]=atlas.entries['seam/right'];
-const png=decodePng(atlas.png);
-const skyColors=new Set();
-for(let col=0;col<stripWidth;col++){
-  const offset=4*((stripY+32)*png.width+stripX+col);
-  skyColors.add(png.data.subarray(offset,offset+3).join(','));
-}
-assert.ok(stripHeight>32&&skyColors.has('186,255,254')&&skyColors.size>2,'The seam previews the neighboring scripted sky');
-const pond=waterCart.rooms.west.entities.find(entity=>entity.clip?.some(frame=>frame.image.startsWith('seam/right/fluid/')));
-assert.equal(pond.physics.mode,'fluid');
-assert.equal(pond.tileMark.tile,'water');
+assert.ok(!waterCart.atlases.west.entries['seam/right'],'A room atlas contains only its own scenery');
+assert.ok(!waterCart.rooms.west.entities.some(entity=>entity.physics?.mode==='fluid'));
 const fluidRuntime=Runtime.from_cartridge(pack(waterCart));
 try{
-  let touchedBeforeCrossing=false, arrived=false;
+  let arrival;
   for(let i=0;i<32;i++){
     const frame=decodeFrame(fluidRuntime.step_buttons(8));
     const wet=decodeSave(fluidRuntime.save_game()).flags.includes('wet');
     if(frame.room==='east'){
-      arrived=true;
+      arrival=frame;
       break;
     }
-    touchedBeforeCrossing||=Boolean(wet);
+    assert.equal(wet,false,'The previous room cannot sense destination fluids');
   }
-  assert.ok(arrived&&touchedBeforeCrossing,'The player senses the neighboring fluid before crossing');
+  assert.equal(arrival?.roomSettings.background,'#bafffe');
+  assert.equal(arrival?.roomSettings.backgroundGradient?.kind,'radial');
   fluidRuntime.step_buttons(8);
   assert.ok(decodeSave(fluidRuntime.save_game()).flags.includes('wet'));
 }finally{fluidRuntime.free();}
-console.log('Passed scripted skies and fluid sensing across world seams');
+console.log('Passed immediate destination sky and room-local fluid sensing');
+
+const travelers=structuredClone(placedRooms);
+travelers.rooms.east.entities=[];
+travelers.rooms.west.entities.push({sprite:'hero',name:'Guest',x:160,y:64});
+travelers.variables={initializations:0};
+const gatedWest=updateRoomInit(west,[
+  {op:'instance_property',instance:'Guest',name:'player',value:2},
+  {op:'instance_property',instance:'Guest',name:'spawn_when_connected',value:true},
+]);
+const journey=await compileProject('demo',{project:travelers,scripts:new Map([
+  ['room:west',gatedWest],['hero',parseScript('on init\n  change global.initializations by 1\nend\n'+formatScript(movement))],
+])});
+assert.ok(journey.carryPlayers);
+assert.ok(Object.keys(journey.atlases.east.entries).some(frame=>frame.startsWith('sprite/hero/')));
+const travel=Runtime.from_cartridge(pack(journey));
+try{
+  let state=decodeFrame(travel.step_buttons(0));
+  assert.ok(!state.actors.some(actor=>actor.name==='Guest'),'Keep an empty seat out of the room');
+  travel.set_connected_players(3);
+  state=decodeFrame(travel.step_buttons(0));
+  assert.equal(state.actors.find(actor=>actor.name==='Guest')?.player,1);
+  for(let i=0;i<8&&state.room==='west';i++)state=decodeFrame(travel.step_buttons(8));
+  assert.equal(state.room,'east');
+  assert.equal(readPlayer(state).name,'Hero');
+  assert.equal(state.actors.find(actor=>actor.player===1)?.name,'Guest');
+  assert.equal(decodeSave(travel.save_game()).globals.initializations,'2','Keep existing players initialized across rooms');
+  travel.load_game(travel.save_game());
+  assert.equal(readPlayer(decodeFrame(travel.snapshot())).name,'Hero');
+}finally{travel.free();}
+console.log('Passed controller-gated placement and carrying players into an empty room');

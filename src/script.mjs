@@ -48,6 +48,9 @@ export function parseParameters(text) {
 }
 export const tileSizes = [8,16,24,32];
 export const variableName = name => typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name);
+const reservedRoutines=new Set(['if','while','repeat','end','else','elif','wait','wait_seconds','item_key','init_properties',
+  'apply_shaders','apply_background_shaders',...controlTransfers]);
+export const routineName=name=>variableName(name)&&!reservedRoutines.has(name);
 export function constantType(value){
   if(Number.isSafeInteger(value))return 'integer';
   if(value&&typeof value==='object'&&Object.keys(value).length===1&&Number.isFinite(value.real))return 'real';
@@ -98,7 +101,7 @@ function validateScriptDefinition(script,modules,routines,registry) {
   }
   for(const name of script.imports??[])if(!Object.hasOwn(modules,name))throw Error('Unknown module '+name);
   for(const [name,r] of routines){
-    if(!variableName(name) || Object.hasOwn(Blocks,name) || name==='wait' || controlTransfers.includes(name) || !Array.isArray(r.params) ||
+    if(!routineName(name) || !Array.isArray(r.params) ||
        r.params.some(p=>!variableName(p)) || new Set(r.params).size!==r.params.length ||
        r.params.length>maxParameters || (r.paramTypes!=null && (!Array.isArray(r.paramTypes) || r.paramTypes.length!==r.params.length ||
        r.paramTypes.some(type=>!types.includes(type)))))throw Error('Invalid routine '+name);
@@ -125,7 +128,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     return result;
   }
   try {
-  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,tileSensing=false;
+  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,tileSensing=false,assignsPlayer=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -524,8 +527,11 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           patch(end,bytes.length);
           patchAll(loop.breaks);
           repeatDepth--;
-        } else if (block.op === 'wait') {
-          requireType(expression(block.ticks===undefined?1:block.ticks,0,depth+1),'integer','wait');
+        } else if (block.op === 'wait' || block.op === 'wait_seconds') {
+          const duration=block.op==='wait_seconds'
+            ? {calc:'ceil',left:{calc:'multiply',left:block.seconds===undefined?1:block.seconds,right:60}}
+            : block.ticks===undefined?1:block.ticks;
+          requireType(expression(duration,0,depth+1),'integer',block.op);
           emit(commands.wait,0);
         } else {
           if (!Object.hasOwn(Blocks,block.op)) throw Error(`Unknown block: ${block.op}`);
@@ -534,6 +540,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(block.op==='follow_player'&&typeof block.player==='number'&&(!Number.isInteger(block.player)||block.player<1||block.player>4))throw Error('Select player 1 to 4.');
           if(block.op==='jump'||block.op==='jump_force')scriptJump=true;
           if(block.op==='apply_gravity')scriptGravity=true;
+          if(block.op==='assign_entity_player')assignsPlayer=true;
           if(Opcodes[block.op]>=87)requiresAbi10=true;
           if(Opcodes[block.op]>=92)requiresAbi12=true;
           if(Opcodes[block.op]>=139)requiresAbi13=true;
@@ -626,6 +633,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, tileSensing };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

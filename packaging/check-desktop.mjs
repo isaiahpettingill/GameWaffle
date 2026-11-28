@@ -9,9 +9,12 @@ const temp=await mkdtemp(join(tmpdir(),'gamewaffle-update-'));
 process.env.XDG_DATA_HOME=temp;
 process.env.LOCALAPPDATA=temp;
 const {update,exportDesktop,checkUpdate,runtimeAsset,nativeTarget}=await import('../src/desktop.mjs');
+const {readCartridgeCard}=await import('../src/cartridge.mjs');
+const cartridge=await readFile('web-built/demo.waffle');
+const {runtimeAbi}=readCartridgeCard(cartridge);
 try{
   for(const platform of ['linux-x64','windows-x64']){
-    const data=Buffer.from(platform+'GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_CARTRIDGE_3\0'),name=runtimeAsset(platform);
+    const data=Buffer.from(platform+'GAMEWAFFLE_RUNTIME_ABI_'+runtimeAbi+'\0GAMEWAFFLE_CARTRIDGE_3\0'),name=runtimeAsset(platform);
     const info={tag_name:'v2.1.0',assets:[{name,digest:'sha256:'+createHash('sha256').update(data).digest('hex'),
       browser_download_url:'https://github.com/isaiahpettingill/GameWaffle/releases/download/v2.1.0/'+name}]};
     const request=async url=>url.startsWith('https://api.')?Response.json(info):new Response(data);
@@ -26,7 +29,6 @@ try{
     const installed=await update('runtime',platform,request);
     assert.deepEqual(await readFile(installed.path),data);
     assert.equal((await checkUpdate('runtime',platform,request)).available,false);
-    const cartridge=await readFile('web-built/demo.waffle');
     const zip=unzipSync(await exportDesktop(cartridge,platform));
     assert.deepEqual(Buffer.from(zip['game.waffle']),cartridge);
     assert.deepEqual(Buffer.from(zip[platform==='linux-x64'?'gamewaffle-player':'gamewaffle-player.exe']),data);

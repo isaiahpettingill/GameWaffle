@@ -233,6 +233,8 @@ pub struct Spawn {
     pub y: f32,
     pub layer: Option<i32>,
     pub player: Option<usize>,
+    #[serde(default, rename = "spawnWhenConnected")]
+    pub spawn_when_connected: bool,
     pub sprite: Option<String>,
     pub name: Option<String>,
     pub animation: Option<String>,
@@ -240,6 +242,12 @@ pub struct Spawn {
     pub flip_x: Option<bool>,
     pub clip: Option<Vec<Frame>>,
     pub physics: Option<Physics>,
+}
+
+impl Spawn {
+    pub(crate) fn is_gated(&self) -> bool {
+        self.spawn_when_connected || !self.conditions.is_empty()
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -353,6 +361,8 @@ pub struct Menu {
 pub struct Game {
     #[serde(default, rename = "pixelUnits")]
     pub pixel_units: bool,
+    #[serde(default, rename = "carryPlayers")]
+    pub carry_players: bool,
     #[serde(default)]
     pub camera: crate::Camera,
     #[serde(default)]

@@ -9,7 +9,7 @@ import { Events, Blocks, buttons, controlTransfers, inputEvent, receivedEvent, t
 import {roomShaders} from '../src/room-shaders.mjs';
 import {physicsArgumentDefault} from '../src/physics-units.mjs';
 import {initScope,initialFieldsFor,instanceFields,layerFields,physicsModes} from '../src/init-properties.mjs';
-import { conditionalBranches, constantType, parseParameters, variableName } from '../src/script.mjs';
+import { conditionalBranches, constantType, parseParameters, routineName, variableName } from '../src/script.mjs';
 import {callArguments, callBlock, definitionBlock, enclosingRoutine, registerRoutineBlocks, routineParameters, routineSignature} from './routine-blocks.js';
 import { argumentInput, logicDefinitions, logicStatements, collectionReporterType, collectionReporters, entityQueryStyle, reporterBlock, reporterBlockType, readValue, slot, numericSlot, queryPicker, referenceSlot, roomReadings } from './logic-blocks.js';
 
@@ -460,7 +460,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       block(isTile?'tile_event':isRoom?'room_event':'world_event',{event:isTile?'begin_contact':'start'}),
       ...(!isRoom&&!isTile?[block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
     control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},
-      block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait',null,{ticks:1}),
+      block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait_seconds',null,{seconds:1}),block('wait',null,{ticks:1}),
       ...controlTransfers.map(id=>block(id))],
     input:[...(isGame?[block('bind_input'),block('input_binding'),block('controller_event')]:[]),
       ...(!isModule?[block('input_event',{action:'a',edge:'pressed'})]:[]),
@@ -885,6 +885,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           value('value',variableDefault(data.scope,op==='change'?1:0));
         }
         if (op==='wait') value('ticks',1);
+        if (op==='wait_seconds') value('seconds',1);
         if (op==='while') { value('condition',false); stack('body'); }
         if (op==='repeat') { value('times',1); stack('body'); }
         if(op==='if'){
@@ -928,6 +929,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       else if(op==='call')result.push({op,name:field('name'),args:callArguments(block)});
       else if (op==='set' || op==='change') result.push({op,scope:field('scope'),name:field('name'),value:value('value',variableDefault(field('scope'),op==='change'?1:0))});
       else if (op==='wait') result.push({op,ticks:value('ticks',1)});
+      else if (op==='wait_seconds') result.push({op,seconds:value('seconds',1)});
       else if (controlTransfers.includes(op)) result.push({op});
       else if (op==='repeat') result.push({op,times:value('times',1),body:stack('body')});
       else if(op==='if'||op==='if_then'){
@@ -996,7 +998,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
   function editRoutine(id,name,parameters){
     const definition=workspace.getBlockById(id);
     if(!definitionBlock(definition))return;
-    if(!variableName(name)||Object.hasOwn(Blocks,name)||['wait','item_key',...controlTransfers].includes(name))throw Error('Enter a valid routine name');
+    if(!routineName(name))throw Error('Choose a routine name that is not a WaffleScript keyword');
     if(declarations().some(block=>block!==definition&&block.getFieldValue('name')===name))throw Error('This routine name is already used');
     const oldName=definition.getFieldValue('name');
     const rename=new Map(parameters.filter(param=>param.original&&param.original!==param.name).map(param=>[param.original,param.name]));

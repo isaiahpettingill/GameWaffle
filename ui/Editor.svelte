@@ -45,7 +45,7 @@
   import { instanceNames, newInstanceName, spriteDragType } from '../src/instances.mjs';
 
   let project=$state(null), assets=$state([]), art=$state({}), tab=$state('room'), roomId=$state(''), spriteId=$state(''),
-    roomCode=$state(''), scriptMode=$state('blocks'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
+    scriptMode=$state('blocks'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
     dirty=$state(false), busy=$state(false), error=$state(''), status=$state('Opening project…'), newId=$state(''),
     newSource=$state('');
   let importFile=$state.raw(null), filePicker=$state(), assetError=$state('');
@@ -76,7 +76,7 @@
   let sprite=$derived(project?.sprites?.[spriteId]), tile=$derived(project?.tiles?.[tileId]);
   let artFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png)$/i.test(file)));
   let nameDialog=$state.raw(null),newName=$state(''),resourceDialog=$state.raw(null);
-  let codeOpened=$state(false),mobilePane=$state('Editor');
+  let codeOpened=$state(false),mobilePane=$state('Editor'),sidebarSelection=$state(null);
   const tabs=[['world','World'],['room','Room'],['actors','Entities'],['blocks','Code'],['assets','Assets'],['shaders','Shaders'],['resources','Resources'],['game','Game']];
 
   const historyStatus=$derived.by(()=>{
@@ -142,7 +142,7 @@
     fontsLabels:{builtin:'Built-in',...Object.fromEntries(Object.entries(project?.bitfonts??{}).map(([id,font])=>[id,font.name??id]))},
     flags:Object.keys(gameFlags),
   });
-  const codeRoomId=$derived(roomCode||(!codeSpriteId?roomId:''));
+  const codeRoomId=$derived(!codeSpriteId?roomId:'');
   const codeRoom=$derived(project?.rooms[codeRoomId]);
   const activeRoomCode=$derived(!gameCode&&!activeTileCode&&Boolean(codeRoom));
   const roomScripts=$derived(Object.entries(project?.rooms??{}).map(([id,room])=>({id,title:room.title??id})));
@@ -409,9 +409,9 @@
       roomId=project.start??Object.keys(project.rooms)[0];
       hiddenLayers=new Set();
     }else if(project.rooms[roomId].layers?.length!==previousLayerCount)hiddenLayers=new Set();
-    if(roomCode&&!project.rooms[roomCode])roomCode=roomId;
+    if(sidebarSelection?.kind==='room'&&!project.rooms[sidebarSelection.id])sidebarSelection=null;
     if(!project.sprites?.[spriteId])spriteId=Object.keys(project.sprites??{})[0]??'';
-    if(!project.sprites?.[codeSpriteId])codeSpriteId=spriteId;
+    if(codeSpriteId&&!project.sprites?.[codeSpriteId])codeSpriteId='';
     if(!project.tiles?.[tileId])tileId=Object.keys(project.tiles??{})[0]??'';
     layerIndex=chooseInitialLayer(project.rooms[roomId]);
     placementSprite=spriteId;selectedEntity=-1;dimensions=null;
@@ -422,6 +422,22 @@
     const next=JSON.parse(JSON.stringify(room));
     change(next);
     replaceRoom(next,label);
+  }
+  async function placeRoomPlayer(id,placement,slot){
+    if(busy)return;
+    busy=true;
+    try{
+      if(!await finishScript()||!await saveProject())return;
+      const result=await request('./api/room-player/'+encodeURIComponent(id),'POST',{slot,placement});
+      project.rooms[id]=result.room;
+      savedProject=JSON.stringify(project);
+      roomAuthoring=result.roomAuthoring;
+      recordFile(result.edit,'place player '+slot+' in '+(result.room.title??id));
+      updateDirty(undefined,false);
+      if(roomId===id)selectedEntity=result.room.entities.length-1;
+      scriptVersion++;
+      status='Player '+slot+' placed';
+    }catch(err){error=err.message;}finally{busy=false;}
   }
   function recordFile(id,label='file edit'){
     if(!id)return;
@@ -652,15 +668,24 @@
     shaderTarget={session:++shaderSession,template};
   }
   async function selectEntityScript(id){
-    if(!gameCode&&!activeTileCode&&!activeRoomCode&&codeSpriteId===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
+    if(tab==='blocks'&&!gameCode&&!activeTileCode&&!activeRoomCode&&codeSpriteId===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
     if((gameCode||activeTileCode||activeRoomCode||codeSpriteId!==id) && !await finishScript())return false;
-    gameCode=false;codeTile='';roomCode='';codeSpriteId=id;error='';
+    gameCode=false;codeTile='';codeSpriteId=id;error='';
+    spriteId=placementSprite=id;
+    sidebarSelection={kind:'entity',id};
     return true;
   }
   async function selectRoomScript(id){
-    if(!project.rooms[id] || ((gameCode||activeTileCode||codeRoomId!==id) && !await finishScript()))return false;
-    if(!gameCode&&!activeTileCode&&codeRoomId===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
-    gameCode=false;codeTile='';roomCode=id;error='';
+    const changed=gameCode||activeTileCode||codeRoomId!==id;
+    if(!project.rooms[id] || (changed&&!await finishScript()))return false;
+    if(tab==='blocks'&&!changed&&scriptPanel&&!await scriptPanel.selectBase())return false;
+    if(id!==roomId){
+      roomPanel='layers';selectedEntity=-1;dimensions=null;mapTool='select';hiddenLayers=new Set();
+      roomId=id;layerIndex=chooseInitialLayer(project.rooms[id]);
+      inlinePlaytest=false;
+    }
+    gameCode=false;codeTile='';codeSpriteId='';error='';
+    sidebarSelection={kind:'room',id};
     return true;
   }
   async function openRoomScript(){
@@ -702,9 +727,10 @@
     if(kind==='tile')return openTileScript(id,variant);
     return kind==='room'?selectRoomScript(id):selectEntityScript(id);
   }
-  function chooseDefinition(id){
+  async function chooseDefinition(id){
     if(tab==='room'){
-      mobilePane='Editor';placementSprite=id;
+      if(!await selectEntityScript(id))return;
+      mobilePane='Editor';
       mapTool='spawn';
       return;
     }
@@ -715,8 +741,7 @@
     event.dataTransfer.effectAllowed='copy';
   }
   async function openDefinition(id,view='actors'){
-    if(view==='actors')spriteId=id;
-    else if(!await selectEntityScript(id))return;
+    if(!await selectEntityScript(id))return;
     openTab(view);
   }
   function openEntityForm(){
@@ -728,6 +753,7 @@
     openTab('assets');
   }
   async function selectTileset(path,id){
+    sidebarSelection={kind:'tileset',id:path};
     openTiles();
     tileId=id;
     editTileVariant='0';
@@ -740,15 +766,7 @@
       || (b.item.order??b.index)-(a.item.order??a.index)).at(0)?.index??0;
   }
   async function selectRoom(id,from='open'){
-    if(tab==='blocks'&&from==='sidebar'){
-      if(await selectRoomScript(id))mobilePane='Editor';
-      return;
-    }
-    if(id!==roomId){
-      roomPanel='layers';selectedEntity=-1;dimensions=null;mapTool='select';hiddenLayers=new Set();
-      roomId=id;layerIndex=chooseInitialLayer(project.rooms[id]);
-      inlinePlaytest=false;
-    }
+    if(!await selectRoomScript(id))return;
     if(from==='open')openTab('room');
     if(from==='sidebar'&&authoringView)mobilePane='Editor';
   }
@@ -1198,8 +1216,8 @@
         <div class="heading row"><h3>Rooms</h3><button class="small-button icon-button" title="New room" aria-label="New room" disabled={busy}
           onclick={()=>{newRoomName='';newRoomView='platformer';roomOperation='create';}}><Plus size={14}/></button></div>
         <PagedList items={Object.entries(project.rooms)} label="rooms" query={filter} text={entry=>entry[0]+' '+(entry[1].title??'')}>{#snippet children([id,item])}
-          <button class="item" class:selected={tab==='blocks'?activeRoomCode&&codeRoomId===id:roomId===id}
-            aria-pressed={tab==='blocks'?activeRoomCode&&codeRoomId===id:roomId===id} onclick={()=>selectRoom(id,'sidebar')}>
+          {@const selected=sidebarSelection?sidebarSelection.kind==='room'&&sidebarSelection.id===id:roomId===id}
+          <button class="item" class:selected aria-pressed={selected} onclick={()=>selectRoom(id,'sidebar')}>
             <RoomIcon size={14}/><span>{item.title??id}</span>
           </button>
         {/snippet}</PagedList>
@@ -1207,9 +1225,9 @@
       {#if tab!=='actors'}<div class="category">
         <div class="heading row"><h3>Entities</h3></div>
         <PagedList items={Object.keys(project.sprites??{})} label="entities" query={filter} text={id=>project.sprites[id].title??id}>{#snippet children(id)}
-          {@const selected=tab==='room'?mapTool==='spawn'&&placementSprite===id:tab==='blocks'&&!gameCode&&!activeTileCode&&!activeRoomCode&&codeSpriteId===id}
+          {@const selected=sidebarSelection?.kind==='entity'&&sidebarSelection.id===id}
           <button class="item" class:selected
-            aria-pressed={authoringView?selected:undefined}
+            aria-pressed={selected}
             draggable={tab==='room' && ['spawn','select'].includes(mapTool)} ondragstart={event=>dragDefinition(event,id)}
             title={tab==='room'?'Choose entity for placement':tab==='blocks'?'Open entity script':'Open entity type'}
             onclick={()=>chooseDefinition(id)}>
@@ -1221,7 +1239,8 @@
         <div class="heading row"><h3>Tile sets</h3></div>
         <PagedList items={Object.keys(tileSets)} label="tile sets" query={filter} text={path=>setName(path)+' '+path}>{#snippet children(path)}
           {@const first=tileSets[path][0]}
-          <button class="item" title={path} class:selected={tab==='assets' && assetKind==='tile' && tile?.source===path} onclick={()=>selectTileset(path,first)}>
+          <button class="item" title={path} class:selected={sidebarSelection?.kind==='tileset'&&sidebarSelection.id===path}
+            aria-pressed={sidebarSelection?.kind==='tileset'&&sidebarSelection.id===path} onclick={()=>selectTileset(path,first)}>
             {#if tileArt[first]?.[0]}<img src={tileArt[first][0]} alt="">{:else}<Layers3 size={14}/>{/if}<span>{setName(path)}</span>
           </button>
         {/snippet}</PagedList>
@@ -1237,7 +1256,7 @@
         {#key roomId}
           <RoomMap {room} {roomId} {projectPath} size={project.tileSize??24} tiles={project.tiles??{}} sprites={project.sprites??{}}
             {tileArt} {spriteArt} {previewModes} {authoredVariants} {previewImage} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
-            {hiddenLayers} onEdit={replaceRoom}
+            active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
             onPlay={playtest} />
         {/key}

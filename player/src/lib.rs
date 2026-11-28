@@ -54,7 +54,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2]) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0",
         );
         let mut runtime = Runtime::from_cartridge_with_view(bytes, None, connected, gamepads, window[0], window[1], false)?;
         runtime.set_seed(
@@ -1321,6 +1321,16 @@ fn run_player(
                     ..
                 } if network.is_none() => lobby_requested = true,
                 Event::KeyDown {
+                    scancode: Some(Key::F11),
+                    repeat: false,
+                    ..
+                } if !cfg!(target_os = "android") => {
+                    let fullscreen = canvas.window().fullscreen_state() != sdl3::video::FullscreenType::Off;
+                    if let Err(error) = canvas.window_mut().set_fullscreen(!fullscreen) {
+                        status = error.to_string();
+                    }
+                }
+                Event::KeyDown {
                     scancode: Some(Key::F2),
                     repeat: false,
                     ..
@@ -1639,12 +1649,11 @@ fn run_player(
         }
         display = game
             .as_ref()
-            .and_then(|g| g.runtime.game_settings().display.unwrap_or(g.media.camera).fixed_resolution())
+            .map(|g| g.runtime.game_settings().display.unwrap_or(g.media.camera).display_size())
             .unwrap_or([view[2], view[3]]);
         let layout = game.as_ref().zip(snapshot.as_ref()).map_or_else(split::Layout::default, |(g, s)| {
             let camera = s.game_settings.display.unwrap_or(g.media.camera);
-            let window = if networked { [640, 480] } else { [output.0, output.1] };
-            let split_display = camera.view_size(window, None);
+            let split_display = camera.display_size();
             split::Layout::for_frame(s, g.runtime.connected_player_mask(), split_display, [view[2], view[3]])
         });
         let split = layout.is_split();

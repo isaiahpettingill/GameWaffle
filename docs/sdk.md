@@ -115,7 +115,7 @@ Run `node packaging/sdk-reference.mjs` after you change the schema.
 
 Use `instance_property("Guard", "remember_state", true)` in **Init room properties** to retain a named placement’s position, velocity, health, animation, facing direction, and local variables when returning to its room. Use `instance_property("Guard", "respawn_mode", "never")` to keep it absent after removal. Keep placement names stable across game updates. In a tile variant’s initialization, `property remember_removal = true` keeps removed tiles absent at their layer and cell.
 
-In **Game → Display**, set **Resolution** to **Fixed** and enter a width and height in pixels. **Adapt to window** uses the window size, pixel zoom, and resolution limits. Camera zoom changes how much of the room is visible. Follow stops at room edges and can show adjoining terrain at seamless connections. Use **Camera bottom inset** in a room’s Camera settings to leave unused rows below the screen.
+Set the logical width and height in the Game script with `set_display_resolution(width, height)`. The default is 320 × 224. Window size and fullscreen change presentation scale. Camera zoom changes how much of the room is visible, and follow stops at room edges. Use **Camera bottom inset** in a room’s Camera settings to leave unused rows below the screen.
 
 In **Game → Camera**, choose **All players** to center the view between the outermost players. A room can choose its initial target. Room scripts can change the target, zoom, gravity, background color, depth sorting, music, ambience, and shaders during play. See [Room scripts](wafflescript.md#room-scripts).
 Use **Set checkpoint** and **Return to checkpoint** to retry within the current
@@ -146,4 +146,4 @@ button states before each simulation tick. A dropped connection ends the session
 
 ## Libretro video
 
-The core uses the Game script's fixed or adaptive display size for the output aspect ratio. The camera and split-screen panes fit inside that display with nearest-neighbor scaling. HD pixel smoothing doubles the output dimensions in both shared and split-screen play. Camera zoom and pane changes keep the same output aspect ratio.
+The core uses the Game script's logical display size for the output aspect ratio. The camera and split-screen panes fit inside that display with nearest-neighbor scaling. HD pixel smoothing doubles the output dimensions in both shared and split-screen play. Camera zoom and pane changes keep the same output aspect ratio.

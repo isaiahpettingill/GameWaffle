@@ -394,7 +394,7 @@ impl Scene {
                 == room
                     .entities
                     .iter()
-                    .filter(|spawn| !spawn.conditions.is_empty())
+                    .filter(|spawn| spawn.is_gated())
                     .count()
             && self.actors.iter().all(|actor| {
                 actor
@@ -773,126 +773,174 @@ impl Runtime {
     }
 }
 
+struct RoomEdge {
+    side: &'static str,
+    offset: f32,
+    adjacent: bool,
+    preview: Option<[f32; 2]>,
+}
+
+impl RoomEdge {
+    fn arrival(&self, position: [f32; 2], width: f32, height: f32, bounds: [f32; 4]) -> Vec2 {
+        let [x, y] = position;
+        if let Some([old_width, old_height]) = self.preview {
+            return Vec2::new(
+                (x + match self.side {
+                    "left" => width, "right" => -old_width, _ => -self.offset,
+                }).clamp(0., width - 0.01),
+                (y + match self.side {
+                    "up" => height, "down" => -old_height, _ => -self.offset,
+                }).clamp(0., height - 0.01),
+            );
+        }
+        let horizontal = matches!(self.side, "left" | "right");
+        Vec2::new(
+            entry_axis(x - if horizontal { 0. } else { self.offset }, width, bounds[0], bounds[2],
+                horizontal.then_some(self.side == "left")),
+            entry_axis(y - if horizontal { self.offset } else { 0. }, height, bounds[1], bounds[3],
+                (!horizontal).then_some(self.side == "up")),
+        )
+    }
+}
+
+fn entry_axis(position: f32, extent: f32, min: f32, max: f32, far: Option<bool>) -> f32 {
+    let first = -min;
+    let last = extent - max;
+    if first > last {
+        return extent / 2.;
+    }
+    match far {
+        Some(false) => (first + 2.).min(last),
+        Some(true) => (last - 2.).max(first),
+        None => position.clamp(first, last),
+    }
+}
+
 impl Runtime {
+    pub(super) fn change_room(&mut self, id: &str, inputs: &[Input; 4]) -> Result<(), String> {
+        self.enter_room(id, None, inputs)
+    }
+
+    fn enter_room(&mut self, id: &str, edge: Option<RoomEdge>, inputs: &[Input; 4]) -> Result<(), String> {
+        let adjacent = edge.as_ref().is_some_and(|edge| edge.adjacent);
+        let carry = self.game.carry_players && id != self.room;
+        let incoming: BTreeMap<_, _> = self.actors.values().filter_map(|actor| {
+            let slot = actor.player?;
+            let connected = self.connected_players & (1 << slot) != 0;
+            (adjacent || (carry && connected && actor.active()))
+                .then(|| (slot, SavedActor::capture(actor, &self.world)))
+        }).collect();
+
+        self.load(id)?;
+        let destination = &self.game.rooms[id];
+        let width = destination.size * destination.cols as f32;
+        let height = destination.height;
+        for (slot, mut player) in incoming {
+            if let Some(actor) = self.actors.values_mut().find(|actor| actor.player == Some(slot)) {
+                if adjacent {
+                    let arrival = edge.as_ref().unwrap().arrival(player.xy, width, height, actor.collider_bounds);
+                    actor.teleport(&mut self.world, arrival);
+                    actor.velocity(&mut self.world, Vec2::from_array(player.velocity));
+                    if actor.sprite == player.sprite {
+                        actor.animation = player.animation;
+                        actor.animation_start = player.animation_start;
+                        actor.animation_once = player.animation_once;
+                        actor.animation_finished = player.animation_finished;
+                        actor.facing = player.facing;
+                        actor.visual_flip_x = player.visual_flip_x;
+                        actor.visual_flip_y = player.visual_flip_y;
+                        actor.visual_rotation = player.visual_rotation;
+                    }
+                }
+            } else if carry && self.connected_players & (1 << slot) != 0
+                && player.sprite.is_some() && !player.dormant
+                && self.actors.len() < MAX_ACTORS + self.static_ids.len()
+            {
+                let colliders = player.sprite.as_ref()
+                    .and_then(|sprite| self.game.sprites.get(sprite))
+                    .map_or(&[][..], |sprite| sprite.collider.as_slice());
+                let [w, h] = player.dimensions;
+                let bounds = physics::bounds(colliders, w, h);
+                let arrival = edge.as_ref().map_or_else(|| Vec2::new(
+                    entry_axis(player.xy[0], width, bounds[0], bounds[2], None),
+                    entry_axis(player.xy[1], height, bounds[1], bounds[3], None),
+                ), |edge| edge.arrival(player.xy, width, height, bounds));
+
+                player.id = self.next;
+                player.spawn = arrival.to_array();
+                player.xy = player.spawn;
+                if let Some(origin) = &mut player.origin {
+                    origin.x = arrival.x;
+                    origin.y = arrival.y;
+                    origin.player = Some(slot);
+                    origin.conditions.clear();
+                    origin.blocker = None;
+                    origin.spawn_when_connected = false;
+                }
+                // Pending jobs may hold actor IDs from the previous room.
+                player.scripts.clear();
+                player.tick_script = None;
+                player.last_spawn = 0;
+                player.last_clone = 0;
+                player.clone_source = None;
+                let actor_id = player.id;
+                player.restore(self)?;
+                self.pending_start.retain(|&id| id != actor_id);
+            }
+        }
+        self.start_room(inputs);
+        Ok(())
+    }
+
     pub(super) fn cross_exit(&mut self, inputs: &[Input; 4]) -> Result<(), String> {
         let room = &self.game.rooms[&self.room];
         if room.exits.is_empty() {
             return Ok(());
         }
-        for actor in self.actors.values().filter(|a| a.player.is_some()) {
+        let old_width = room.size * room.cols as f32;
+        let old_height = room.height;
+        for actor in self.actors.values().filter(|a| a.player.is_some() && a.active()) {
             let input = inputs[actor.player.unwrap()];
+            let [left, top, right, bottom] = actor.collider_bounds;
             let edges = [
-                ("left", input.left && actor.p.x - actor.width / 2. <= 1.),
-                (
-                    "right",
-                    input.right
-                        && actor.p.x + actor.width / 2. >= room.size * room.cols as f32 - 1.,
-                ),
-                ("up", input.up && actor.p.y - actor.height / 2. <= 1.),
-                (
-                    "down",
-                    input.down && actor.p.y + actor.height / 2. >= room.height - 1.,
-                ),
+                ("left", input.left, actor.v.x < 0., actor.p.x + left <= 1., actor.p.x < 0.),
+                ("right", input.right, actor.v.x > 0., actor.p.x + right >= old_width - 1., actor.p.x >= old_width),
+                ("up", input.up, actor.v.y < 0., actor.p.y + top <= 1., actor.p.y < 0.),
+                ("down", input.down, actor.v.y > 0., actor.p.y + bottom >= old_height - 1., actor.p.y >= old_height),
             ];
-            for (edge, hit) in edges {
-                let old_width = room.size * room.cols as f32;
-                let old_height = room.height;
-                let crossed = match edge {
-                    "left" => actor.p.x < 0.,
-                    "right" => actor.p.x >= old_width,
-                    "up" => actor.p.y < 0.,
-                    _ => actor.p.y >= old_height,
+            for (edge, pressed, moving, touching, crossed) in edges {
+                let Some(exit) = room.exits.get(edge) else { continue };
+                let horizontal = matches!(edge, "left" | "right");
+                let along = if horizontal { actor.p.y } else { actor.p.x };
+                let preview = exit.adjacent && room.seams.contains_key(edge);
+                let aligned = exit.adjacent && exit.seam_span.is_some();
+                let opening = exit.seam_span.is_none_or(|[_, start, end]| {
+                    (start as f32..end as f32).contains(&along)
+                });
+                let hit = if preview {
+                    crossed && opening
+                } else {
+                    touching && opening && (pressed || (aligned && moving))
                 };
-                let Some(exit) = room
-                    .exits
-                    .get(edge)
-                    .filter(|exit| if exit.adjacent && room.seams.contains_key(edge) {
-                        let along = if matches!(edge, "left" | "right") { actor.p.y } else { actor.p.x };
-                        crossed && exit.seam_span.is_none_or(|[_, start, end]| (start as f32..end as f32).contains(&along))
-                    } else { hit })
-                else {
-                    continue;
-                };
-                if exit.targets.is_empty()
-                    || exit
-                        .flag
-                        .as_ref()
-                        .is_some_and(|flag| self.flag(flag) != exit.when)
+                if !hit || exit.targets.is_empty()
+                    || exit.flag.as_ref().is_some_and(|flag| self.flag(flag) != exit.when)
                 {
                     continue;
                 }
                 let key = match exit.mode.as_str() {
-                    "save" => self
-                        .room
-                        .bytes()
-                        .chain(edge.bytes())
+                    "save" => self.room.bytes().chain(edge.bytes())
                         .fold(self.seed, |h, b| (h ^ b as u32).wrapping_mul(16777619)),
                     "crossing" => Self::next_random_u32(&mut self.rng),
                     _ => 0,
                 };
                 let target = exit.targets[key as usize % exit.targets.len()].clone();
-                let adjacent = exit.adjacent;
-                let seam = adjacent && room.seams.contains_key(edge);
-                let offset = exit.seam_span.map_or(0., |span| span[0] as f32);
-                let positions: Vec<_> = self
-                    .actors
-                    .values()
-                    .filter_map(|a| Some((a.player?, a.p, a.v)))
-                    .collect();
-                self.load(&target)?;
-                if adjacent {
-                    let dest = &self.game.rooms[&target];
-                    for a in self.actors.values_mut() {
-                        if let Some((_, p, v)) = positions
-                            .iter()
-                            .find(|(slot, _, _)| Some(*slot) == a.player)
-                        {
-                            if seam {
-                                let pos = Vec2::new(
-                                    p.x + match edge {
-                                        "left" => dest.size * dest.cols as f32,
-                                        "right" => -old_width,
-                                        _ => -offset,
-                                    },
-                                    p.y + match edge {
-                                        "up" => dest.height,
-                                        "down" => -old_height,
-                                        _ => -offset,
-                                    },
-                                );
-                                a.teleport(
-                                    &mut self.world,
-                                    Vec2::new(
-                                        pos.x.clamp(0., dest.size * dest.cols as f32 - 0.01),
-                                        pos.y.clamp(0., dest.height - 0.01),
-                                    ),
-                                );
-                                a.velocity(&mut self.world, *v);
-                                continue;
-                            }
-                            let x = match edge {
-                                "right" => a.width / 2. + 2.,
-                                "left" => dest.cols as f32 * dest.size - a.width / 2. - 2.,
-                                _ => p.x,
-                            };
-                            let y = match edge {
-                                "down" => a.height / 2. + 2.,
-                                "up" => dest.height - a.height / 2. - 2.,
-                                _ => p.y,
-                            };
-                            a.teleport(
-                                &mut self.world,
-                                Vec2::new(
-                                    x.max(a.width / 2.)
-                                        .min(dest.cols as f32 * dest.size - a.width / 2.),
-                                    y.max(a.height / 2.).min(dest.height - a.height / 2.),
-                                ),
-                            );
-                            a.velocity(&mut self.world, *v);
-                        }
-                    }
-                }
-                return Ok(());
+                let arrival = RoomEdge {
+                    side: edge,
+                    offset: exit.seam_span.map_or(0., |span| span[0] as f32),
+                    adjacent: exit.adjacent,
+                    preview: preview.then_some([old_width, old_height]),
+                };
+                return self.enter_room(&target, Some(arrival), inputs);
             }
         }
         Ok(())

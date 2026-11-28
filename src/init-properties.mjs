@@ -17,7 +17,8 @@ const roomFields={room_view:['Room view',['platformer','top_down']]};
 const gameFields={default_font:['Default bitfont','string']};
 export const instanceFields={...spawnFields,...respawnFields,remember_state:entityFields.remember_state,
   layer:['Draw layer','integer'],health:['Starting health','number'],animation:['Starting animation','string'],
-  flip_x:['Face left at start','boolean'],standard_movement:['Built-in movement','boolean'],player:['Player slot (0 for none)','integer']};
+  flip_x:['Face left at start','boolean'],standard_movement:['Built-in movement','boolean'],player:['Player slot (0 for none)','integer'],
+  spawn_when_connected:['Spawn only when the player is connected','boolean']};
 export const layerFields={...spawnFields,collidable:['Enable layer collision','boolean']};
 const definitionFields={entity:entityFields,tile:tileFields,room:roomFields,game:gameFields};
 const allDefinitionFields={...entityFields,...tileFields,...roomFields,...gameFields};
@@ -27,7 +28,7 @@ export function initialFieldsFor(scope){
   return {...physics,...Object.fromEntries(Object.entries(definitionFields[scope]??{}).map(([name,[label]])=>[name,label]))};
 }
 const placementKeys={spawn_flag:'flag',spawn_when:'when',remember_state:'rememberState',
-  remember_removal:'persistRemoval',flip_x:'flipX',standard_movement:'standardMovement',layer:'layer',animation:'animation',
+  remember_removal:'persistRemoval',flip_x:'flipX',standard_movement:'standardMovement',spawn_when_connected:'spawnWhenConnected',layer:'layer',animation:'animation',
   width:'width',height:'height',gravity_mode:'gravityMode',collider:'collider',always_active:'alwaysActive',collidable:'collidable'};
 const respawnKeys={respawn_mode:'mode',respawn_ticks:'ticks',respawn_flag:'flag',respawn_when:'when'};
 

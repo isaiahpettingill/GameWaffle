@@ -29,7 +29,7 @@ export const Blocks = {
   ]],
   alternate_exit:['Add %2 as an alternate %1 exit',[['edge',roomEdges,'right'],['room','text','']]],
   set_display_resolution:['Set game resolution to %1 × %2',[['width','integer',320],['height','integer',224]]],
-  set_adaptive_display:['Set adaptive display min %1 × %2 max %3 × %4 pixel zoom %5',[
+  set_adaptive_display:['Set display bounds min %1 × %2 max %3 × %4 base zoom %5',[
     ['min_width','integer',128],['min_height','integer',128],['max_width','integer',512],['max_height','integer',512],['zoom','integer',2],
   ]],
   set_default_camera:['Set default camera to %1',[['target',['player','group'],'player']]],

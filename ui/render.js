@@ -129,7 +129,8 @@ function drawMinimap(ctx,map,snapshot,width,height){
 export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, presentation, runPasses=runShaderPipeline) {
   const room = cart?.rooms[snapshot?.room];
   const atlas = cart?.atlases[snapshot?.room];
-  if (!room || !atlas) return;
+  const image = atlasImages[snapshot?.room];
+  if (!room || !atlas || !image) return;
   const box = canvas.parentElement.getBoundingClientRect();
   const settings=snapshot.roomSettings??{};
   const player=snapshot.actors.find(actor=>actor.player===0);
@@ -154,8 +155,6 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   let ctx=scene.getContext('2d');
   ctx.setTransform(1,0,0,1,0,0);
   ctx.imageSmoothingEnabled = false;
-  const image = atlasImages[snapshot.room];
-  if (!image) return;
   drawBackground(ctx,canvas,[x,y,width,height],settings,room);
   const backdrop=settings.backgroundImage==null ? room.baked.find(layer=>layer.image==='room/background') :
     settings.backgroundImage ? {image:'room/background/'+settings.backgroundImage,

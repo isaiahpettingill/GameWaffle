@@ -4,8 +4,6 @@ import {compileShaderGraph} from './compile-shader-graph.mjs';
 import {createHash} from 'node:crypto';
 import {atmospherePresets,bakeRoomShader,bakeShaderPreset} from './room-shaders.mjs';
 import {compileColliders} from './colliders.mjs';
-import {addSeams} from './seams.mjs';
-import {initialBackdrop} from './seam-background.mjs';
 import {roomMapPositions,seamlessNeighbor,sharedRoomEdge,validMapPosition} from './room-geometry.mjs';
 import {generateMinimap} from './minimap.mjs';
 import {byteCache} from './compile-cache.mjs';
@@ -239,7 +237,7 @@ function tileClips(id,tile,ase,size) {
   const name = resolveTileTag(ase.tags.map(tag=>tag.name),tile.tag);
   if (tile.tag && name===undefined) throw Error(`Missing or ambiguous tile tag "${tile.tag}" for ${id} in ${tile.source}`);
   const tag = ase.tags.find(entry=>entry.name===name);
-  const flags = (name ?? '').split(':').slice(1, -1);
+  const flags = (name ?? '').split(':').slice(1);
   const indices = tag ? tagFrames(tag) : ase.frames.map((_, i) => i);
   const fluid=flags.includes('fluid');
   const clips = flags.includes('animated') || fluid ? [indices] : indices.map(i => [i]);
@@ -249,6 +247,14 @@ function tileClips(id,tile,ase,size) {
     const flip=(transform,axis)=>transform.includes(axis)?transform.filter(flag=>flag!==axis):[...transform,axis];
     const x=flip(transforms,'mirror-x'),y=flip(transforms,'mirror-y');
     groups.push(x,y,flip(x,'mirror-y'));
+  }
+  // Keep the existing group indices used by painted cells and tile scripts.
+  const enabled=['mirror-x','mirror-y','rot-90'].filter(flag=>transforms.includes(flag)||
+    (flag!=='rot-90'&&flags.includes('mirror-all')));
+  for(let mask=0;mask<(1<<enabled.length);mask++){
+    const group=enabled.filter((_,index)=>mask&(1<<index));
+    if(!groups.some(existing=>existing.length===group.length&&group.every(flag=>existing.includes(flag))))
+      groups.push(group);
   }
   return {groups,clips,mode:fluid?'fluid':'static'};
 }
@@ -352,6 +358,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const scriptAbi=script=>script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0);
   let tileSensing=Boolean(gameScript?.tileSensing);
+  let assignsPlayer=Boolean(gameScript?.assignsPlayer);
   for(const id of gameScript?.shaderUses??[])usedShaders.add(id);
   const sprites = Object.create(null), dependencies = new Map(), spriteFonts = new Map(), entityTypes=new Map();
   const hudSprites=new Set(gameScript?.hudSprites);
@@ -383,6 +390,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     runtimeAbi=Math.max(runtimeAbi,scriptAbi(script));
     for(const target of script.hudSprites)hudSprites.add(target);
     tileSensing||=script.tileSensing;
+    assignsPlayer||=script.assignsPlayer;
     dependencies.set(id,script.dependencies);
     spriteFonts.set(id,script.fontUses);
     sprites[id] = { clips, components:components(sprite.components), respawn:respawnRule(sprite.respawn,flagValues), scriptJump:sprite.legacyBuiltInJump==null?script.scriptJump:!sprite.legacyBuiltInJump, scriptGravity:sprite.gravityMode!=null?sprite.gravityMode==='script':Boolean(sprite.scriptGravity||script.scriptGravity), program:script.events, physics: props({...sprite.physics,...script.initPhysics}, 'none',pixelUnits), width: sprite.width ?? ase.width,
@@ -450,6 +458,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       const unit=scripts.get(key)??(bytes?decodeCbor(bytes):null);
       if(!unit)continue;
       const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true});
+      assignsPlayer||=script.assignsPlayer;
       for(const target of script.hudSprites)hudSprites.add(target);
       if(script.definition)compiled.settings[variant]=placementProperties(tile,script.definition);
       if(script.initPhysics)compiled.variantPhysics[variant]=props({...compiled.physics,...script.initPhysics},compiled.physics.mode,pixelUnits);
@@ -527,6 +536,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const unit=scripts.get(scriptKey)??(data==null?null:isText?parseScript(data):decodeCbor(data));
     if(unit){
       const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,roomScript:true});
+      assignsPlayer||=script.assignsPlayer;
       roomScripts.set(id,{unit,script});
       for(const target of script.hudSprites)hudSprites.add(target);
     }
@@ -543,6 +553,16 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       rows:integer(room.rows,1,Math.floor(4096/size),'room rows'),mapPosition:room.mapPosition,exits:roomExits.get(id)}];
   }));
   const mapPositions=roomMapPositions(mapRooms,mapRooms,project.start);
+  const playerSprites=new Set(assignsPlayer?Object.keys(project.sprites??{}):[]);
+  if(!assignsPlayer)for(const [id,room] of Object.entries(project.rooms??{})){
+    const names=instanceNames(room.entities??[]);
+    for(const [index,entry] of (room.entities??[]).entries()){
+      const placement=placementProperties(entry,roomScripts.get(id)?.script.instances?.get(names[index]));
+      if(placement.player!=null)playerSprites.add(placement.sprite);
+    }
+  }
+  const carryPlayers=Object.keys(mapRooms).length>1&&playerSprites.size>0;
+  if(carryPlayers)runtimeAbi=Math.max(runtimeAbi,23);
   function includeLayerSprites(images,ids){
     for(const id of ids){
       const sprite=sprites[id];
@@ -568,7 +588,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       const route=mapRooms[id].exits[edge];
       const back=seamlessNeighbor(mapRooms,target,{left:'right',right:'left',up:'down',down:'up'}[edge]);
       if(span&&(route.flag||back!==id||span.offset||span.start||span.end!==(edge==='left'||edge==='right'?rows:cols)))
-        runtimeAbi=Math.max(runtimeAbi,22);
+        runtimeAbi=Math.max(runtimeAbi,23);
     }
     const view = authored?.script.definition?.room_view ?? room.view ?? (Math.abs(room.gravity ?? platformGravity) < .01 ? 'top_down' : 'platformer');
     if (!['platformer','top_down'].includes(view)) throw Error(`Unknown room view: ${view}`);
@@ -604,6 +624,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       }
     }
     await includeBackgrounds(gameScript?.backgroundUses??[]);
+    if(carryPlayers)for(const sprite of playerSprites)includeSprite(sprite);
     for(const sprite of gameScript?.dependencies??[])includeSprite(sprite);
     for(const font of gameScript?.fontUses??[])usedFonts.add(font);
     for(const kind of gameScript?.shaderPresets??[])bakeShaderPreset(kind,images);
@@ -651,6 +672,10 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         if (players.has(entry.player)) throw Error(`Duplicate player slot in ${id}`);
         players.add(entry.player);
         playerSlots[name]=entry.player;
+      }
+      if(entry.spawnWhenConnected){
+        if(entry.player==null)throw Error('Assign a player slot to '+name+' before using spawn_when_connected');
+        runtimeAbi=Math.max(runtimeAbi,23);
       }
       const physics = entry.physics ? props({ ...definition.physics, ...entry.physics }, definition.physics.mode,pixelUnits) : undefined;
       const type=entityTypes.get(entry.sprite);
@@ -781,14 +806,14 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     }
     atlases[id] = atlas(images);
     const layoutKey=createHash('sha256').update(JSON.stringify({size,gravity,cols,rows,solids,entities,scriptHost})).digest('hex');
-    rooms[id] = { layoutKey, scriptHost, title: room.title ?? id, ripple, shader, hd:settings.shader?.kind==='hd'?(settings.shader.strength??35):0, exits:runtimeExits, cols, rows, width, height, size, baked, solids, entities,
+    const neighbors=[...new Set(Object.values(runtimeExits).filter(exit=>exit.seamSpan).map(exit=>exit.targets[0]))];
+    rooms[id] = { layoutKey, scriptHost, title: room.title ?? id, ripple, shader, hd:settings.shader?.kind==='hd'?(settings.shader.strength??35):0, exits:runtimeExits, cols, rows, width, height, size, baked, solids, entities, neighbors, seams:{},
       ...(tileCells.size?{tileCells}:{}),
       blockers: [...blockers], background: settings.background ?? '#101a23', music: settings.music,
       ambience: settings.ambience, group_camera:(settings.groupCamera??legacyCamera?.groupCamera)===true,
       groupCameraOverride:settings.groupCamera,
       ...(cameraZoom===1?{}:{cameraZoom}), ...(bottomInset?{cameraHeight:height-bottomInset*size}:{}), gravity, view, ySort };
   }
-  await addSeams(rooms,atlases,sprites,atlas,id=>initialBackdrop(roomScripts.get(id)?.unit,rooms[id]));
   const start = project.start ?? Object.keys(rooms)[0];
   if (!Object.hasOwn(rooms, start)) throw Error('Choose a valid starting room');
   const minimapMode=gameUnit?'off':project.minimap??'off';
@@ -806,7 +831,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const coverArt=await compileCover(project.coverImage,project.coverCrop,read);
   const presetProgram=[...usedShaders].some(id=>id.startsWith('preset:'))
     ?await compileShader(await readFile(new URL('./shaders/presets.spv',import.meta.url))):null;
-  return { runtimeAbi, pixelUnits, controls,items,menus,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
+  return { runtimeAbi, pixelUnits, carryPlayers, controls,items,menus,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
     gameProgram:gameScript?.events,initialGlobals,collections,roomPreviewBackgrounds,roomAuthoring,
     shaders:Object.fromEntries([...usedShaders].map(id=>[id,id.startsWith('preset:')?{...presetProgram,...allShaders[id]}:allShaders[id]])),
     shaderDefinitions:Object.fromEntries(Object.entries(allShaders).map(([id,{title,uniformSize,parameters}])=>[id,{title,uniformSize,parameters}])) ,

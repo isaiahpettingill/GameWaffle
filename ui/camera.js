@@ -1,17 +1,17 @@
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 
-export function cameraView(config,room,atlas,window,focus,zoom,cameraHeight=room.cameraHeight){
-  const resolution=config.resolution?.map(axis=>clamp(axis,64,512));
+export function cameraView(config,room,atlas,_window,focus,zoom,cameraHeight=room.cameraHeight){
   const fitting=(pixels,min,max)=>{
     min=clamp(min??128,128,512);
     return clamp(Math.floor(pixels/Math.max(1,config.zoom??2)),min,clamp(max??512,min,512));
   };
   const fullHeight=Math.max(1,room.height);
   const extent=[Math.max(1,room.width),clamp(cameraHeight??room.height,1,fullHeight)];
-  const [width,height]=(resolution??[
-    fitting(window[0],config.min_width,config.max_width),
-    fitting(window[1],config.min_height,config.max_height),
-  ]).map((axis,i)=>Math.min(zoom?clamp(Math.floor(axis/zoom),64,512):axis,extent[i]));
+  const resolution=config.resolution?.map(axis=>clamp(axis,64,512))??[
+    fitting(640,config.min_width,config.max_width),
+    fitting(448,config.min_height,config.max_height),
+  ];
+  const [width,height]=resolution.map((axis,i)=>Math.min(zoom?clamp(Math.floor(axis/zoom),64,512):axis,extent[i]));
   const seam=(edge,axis)=>room.seams?.[edge]?(atlas.entries['seam/'+edge]?.[axis]??0):0;
   const origin=(center,size,limit,before,after)=>{
     const half=Math.floor(size/2);

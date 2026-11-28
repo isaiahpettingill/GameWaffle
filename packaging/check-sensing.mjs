@@ -168,10 +168,11 @@ end
 `);
 const adaptive=await compileProject('demo',{project,scripts:new Map([['game',startupCamera]])});
 const adaptiveRuntime=Runtime.from_cartridge_with_view(pack(adaptive),undefined,1,undefined,400,300,false);
-assert.equal(decodeSave(adaptiveRuntime.save_game()).globals.startup_width,'200');
-assert.deepEqual(decodeFrame(adaptiveRuntime.snapshot()).viewport.slice(2),[200,150]);
-adaptiveRuntime.set_camera_window(520,320,false);
-assert.deepEqual(decodeFrame(adaptiveRuntime.snapshot()).viewport.slice(2),[260,160]);
+assert.equal(decodeSave(adaptiveRuntime.save_game()).globals.startup_width,'320');
+const cameraBeforeFullscreen=decodeFrame(adaptiveRuntime.snapshot()).viewport;
+assert.deepEqual(cameraBeforeFullscreen.slice(2),[320,224]);
+adaptiveRuntime.set_camera_window(1920,1080,false);
+assert.deepEqual(decodeFrame(adaptiveRuntime.snapshot()).viewport,cameraBeforeFullscreen);
 adaptiveRuntime.free();
 console.log('Passed viewport geometry, tile contact, Unicode text, numeric reporters, saved random state, and shared Blockly reporter conversion');
 

@@ -50,8 +50,7 @@ impl Video {
             .game_settings()
             .display
             .unwrap_or(game.media.camera);
-        let zoom = camera.zoom.clamp(1, 16);
-        camera.view_size([320 * zoom, 240 * zoom], None)
+        camera.display_size()
     }
 
     pub fn new(game: &Game) -> Result<Self, Error> {

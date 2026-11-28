@@ -32,6 +32,12 @@ export function parseScript(source){
     const token=match[1];
     if(token!==undefined)tokens.push({s:token,at:pattern.lastIndex-token.length});
   }
+  const procedures=new Set();
+  for(const [index,token] of tokens.entries()){
+    if(token.s==='proc'&&(!index||tokens[index-1].s==='\n')&&
+      identifier.test(tokens[index+1]?.s??'')&&['(','\n'].includes(tokens[index+2]?.s))
+      procedures.add(tokens[index+1].s);
+  }
   let i=0;
   const peek=()=>tokens[i]?.s;
   const fail=msg=>error(msg,tokens[i]?.at??source.length,(tokens[i]?.at??source.length)+(peek()?.length??0));
@@ -164,10 +170,15 @@ export function parseScript(source){
         }else {
           const values=args();
           if(name==='wait' && values.length===1)row={op:'wait',ticks:values[0]};
-          else if(Object.hasOwn(Blocks,name)){
-            const fields=Blocks[name][1];
-            if(values.length>fields.length || fields.slice(values.length).some(f=>f[3]!=='optional'))error(name+' takes '+fields.length+' arguments',start,tokens[i-1].at+1);
-            row={op:name,...Object.fromEntries(fields.map(([key],j)=>[key,values[j]??null]))};
+          else if(name==='wait_seconds'){
+            if(values.length!==1)fail('wait_seconds takes one duration in seconds');
+            row={op:name,seconds:values[0]};
+          }
+          else if((!procedures.has(name)&&Object.hasOwn(Blocks,name))||
+            (name.startsWith('builtin.')&&Object.hasOwn(Blocks,name.slice(8)))){
+            const op=name.startsWith('builtin.')?name.slice(8):name, fields=Blocks[op][1];
+            if(values.length>fields.length || fields.slice(values.length).some(f=>f[3]!=='optional'))error(op+' takes '+fields.length+' arguments',start,tokens[i-1].at+1);
+            row={op,...Object.fromEntries(fields.map(([key],j)=>[key,values[j]??null]))};
           }else row={op:'call',name,args:values};
         }
       }
@@ -354,9 +365,10 @@ export function formatScript(script){
       if(b.op==='set')line=b.scope+'.'+b.name+' = '+value(b.value);
       else if(b.op==='change')line='change '+b.scope+'.'+b.name+' by '+value(b.value);
       else if(b.op==='wait')line='wait('+value(b.ticks)+')';
+      else if(b.op==='wait_seconds')line='wait_seconds('+value(b.seconds)+')';
       else if(controlTransfers.includes(b.op))line=b.op;
       else if(b.op==='call')line=b.name+'('+b.args.map(value).join(', ')+')';
-      else line=b.op+'('+Blocks[b.op][1].map(([key,,fallback,optional])=>value(Object.hasOwn(b,key)?b[key]:optional?null:fallback)).join(', ')+')';
+      else line=(script.routines?.[b.op]?.body?'builtin.':'')+b.op+'('+Blocks[b.op][1].map(([key,,fallback,optional])=>value(Object.hasOwn(b,key)?b[key]:optional?null:fallback)).join(', ')+')';
       lines.push(pad+line);
     }
   }

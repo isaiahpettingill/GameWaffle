@@ -7,11 +7,13 @@ keeps comments with the text until you change the program in Blocks.
 
 Use the **+** on an **if** block to add **else if** or **else**. Use **−** on a branch to remove it and detach any blocks inside. In Text, write `if condition then` and `elif condition then`. The `then` keyword is optional. The chain runs the first matching branch. Put independent checks in separate `if` blocks to let both run on the same tick.
 
-Long loops yield automatically and resume from the same instruction. A `wait(1)` suspends that invocation until the next tick. Keep movement in `on tick` and use a separate event such as `on pressed.a` for a sequence that waits between actions.
+Long loops yield automatically and resume from the same instruction. Use `wait_seconds(1.5)` or the **Wait seconds** block for timed sequences, and `wait(1)` to resume on the next tick. Fractional durations round up to the next simulation tick. Keep movement in `on tick` and use a separate event such as `on pressed.a` for a sequence that waits between actions.
 
 ## Couch and LAN players
 
 In the Room script's initial properties, assign each playable instance a different slot with `instance_property("Goose", "player", 1)`. Slots run from 1 to 4. Use 0 to clear an existing assignment. Input checks and button events use the assigned slot for both couch and LAN players. Use `controller_connected(1)` through `controller_connected(4)` to check the current roster. In the Game script, use `on controller connected 2` or `on controller disconnected 2` to react to changes. These events work for all four slots.
+
+In the Room editor, select an entity, choose **Place as → Player 1–4**, and click the map. Studio writes the slot assignment and `instance_property("Goose", "spawn_when_connected", true)` into that Room script. The placement activates when the slot connects.
 
 Players share one screen by default. To enable split-screen in the native player, add **Game settings → Split screen** to **On game startup** in the Game script, or use text.
 
@@ -23,7 +25,7 @@ end
 
 Choose a merge distance in room pixels. The cameras combine into a shared view when every pair of players is within that distance and all players fit on screen. They split again as the players move apart. Use `set_split_screen(true, 0)` to keep separate views whenever there are two or more players, and `set_split_screen(false, 0)` to use the room's shared camera. You can change this setting in any Game script event.
 
-Two players get equal panes. With three players, Player 1 gets half the screen and the other players share the remaining half. Four players get equal quadrants. The layout uses connected slots with visible player entities in the current room. The browser player uses one shared view. Use `set_default_camera("group")` in the Game script to center that view on the connected players.
+Two players get equal panes. With three players, Player 1 gets a larger pane. Four players get equal quadrants. Every pane shows the same logical camera area at the game's aspect ratio. The layout uses connected slots with visible player entities in the current room. The browser player uses one shared view. Use `set_default_camera("group")` in the Game script to center that view on the connected players.
 
 For couch play, use `set_first_controller(1)` to start assigning gamepads at Player 1. Use `set_first_controller(2)` to let Player 1 use the keyboard while gamepads control Players 2 through 4.
 
@@ -73,9 +75,9 @@ Room view sets the defaults for gravity, borders, and depth sorting. Explicit se
 
 In **World**, drag the room previews to line up their terrain. Rooms snap to the tile grid and nearby edges. Use the wheel to zoom, drag empty space to pan, and use the arrow keys on a focused room to move it one tile.
 
-Select the source room and choose an edge below the map. Set its destination and enable **Seamless scrolling** for a shared edge. Saving writes a `room_exit` statement to the Room script. The usable opening is the overlap between the two facing edges, including when the rooms have different sizes. An exit with a gap needs alignment before it can be crossed.
+Select the source room and choose an edge below the map. Set its destination and enable **Align to shared edge**. Saving writes a `room_exit` statement to the Room script. The usable opening is the overlap between the facing edges, including when the rooms have different sizes. An exit with a gap needs alignment before it can be crossed.
 
-The visible neighboring terrain uses the starting background color, gradient, and artwork from its Room script. Neighboring water animates and affects the player across the opening. Live background shaders and later script changes take effect when the room becomes active.
+Reaching the opening switches rooms on the same tick. The player arrives at the matching position along the destination edge with their current movement and, for the same sprite, animation. The destination runs its startup scripts before the first frame is drawn. Only the active room's background, fluids, and entities are simulated.
 
 Every exit is directional. To add a locked return, declare `flag return_open = false` in the Game script, then choose that flag on the destination room's return edge. World writes the equivalent of `room_exit("left", "meadow", "fixed", "return_open", true, true)`. In the event that unlocks it, write `flag.return_open = true`.
 
@@ -83,7 +85,7 @@ To use an imported bitfont by default, set `property default_font = "my_font"` i
 
 ### Across room changes
 
-A player controls the entity assigned to their slot in the destination room. Place and assign an entry for each slot you want in that room. Adjacent exits transfer position and velocity to the matching slot. Local variables and health start from that placement's defaults. Enable `remember_state` to restore a named entity's state when returning to its room. Use Game globals or player inventory for data shared across rooms. HUD sprites also cross rooms.
+Connected players carry their entities, health, and local variables into rooms with no placement for their slot. An authored placement supplies an explicit destination entity for that slot. Aligned exits preserve position along the opening and carry the player's velocity. Use `remember_state` for named room entities that should recover their state when the room is revisited. HUD sprites also cross rooms.
 
 ## Entity sounds and contact
 
@@ -288,6 +290,8 @@ Start an event with `on`. End it with `end`. Use `if`, `elif`, `else`, and `whil
 for control flow. Use `wait(1)` to resume on the next tick. Use a number,
 a true or false value, or an expression for a numeric block input. Put text
 and engine options in double quotes. Start a comment with `#`.
+
+A local procedure can share a name with a built-in command. If you define `proc walk()`, `walk()` calls your procedure and `builtin.walk(4)` invokes the built-in D-pad movement.
 
 ```ruby
 on tick
