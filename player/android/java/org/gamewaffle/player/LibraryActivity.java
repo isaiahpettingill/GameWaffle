@@ -48,7 +48,7 @@ import java.util.concurrent.Executors;
 
 public final class LibraryActivity extends Activity {
     static final String ACTIVE_GAME = "active.waffle";
-    private static final int FOLDER_REQUEST = 1, FILE_REQUEST = 2, GAME_REQUEST = 3;
+    private static final int FOLDER_REQUEST = 1, FILE_REQUEST = 2, GAME_REQUEST = 3, ONLINE_FILE_REQUEST = 4;
     private static final int BACKGROUND = 0xff14141e, SURFACE = 0xff222233;
     private static final int TEXT = 0xffedf0ff, MUTED = 0xffb3b3cd, ACCENT = 0xffc9acff;
     private final ExecutorService storage = Executors.newSingleThreadExecutor();
@@ -111,7 +111,9 @@ public final class LibraryActivity extends Activity {
         options.setPadding(0, 0, 0, 0);
         options.setOnClickListener(view -> {
             PopupMenu menu = new PopupMenu(this, view);
-            menu.getMenu().add("Open cartridge…").setOnMenuItemClickListener(item -> { chooseFile(); return true; });
+            menu.getMenu().add("Open cartridge…").setOnMenuItemClickListener(item -> { chooseFile(FILE_REQUEST); return true; });
+            menu.getMenu().add("Online play").setOnMenuItemClickListener(item -> { launch(true, false); return true; });
+            menu.getMenu().add("Online play with cartridge…").setOnMenuItemClickListener(item -> { chooseFile(ONLINE_FILE_REQUEST); return true; });
             menu.getMenu().add("Refresh folder").setEnabled(folder != null && !scanning)
                 .setOnMenuItemClickListener(item -> { refresh(); return true; });
             menu.show();
@@ -152,7 +154,14 @@ public final class LibraryActivity extends Activity {
         grid.setEmptyView(empty);
         adapter = new GamesAdapter();
         grid.setAdapter(adapter);
-        grid.setOnItemClickListener((parent, view, position, id) -> open(visibleGames.get(position).uri));
+        grid.setOnItemClickListener((parent, view, position, id) -> open(visibleGames.get(position).uri, false));
+        grid.setOnItemLongClickListener((parent, view, position, id) -> {
+            Game selected = visibleGames.get(position);
+            new android.app.AlertDialog.Builder(this).setTitle(selected.title)
+                .setItems(new String[]{"Play", "Online play with this cartridge"},
+                    (dialog, which) -> open(selected.uri, which == 1)).show();
+            return true;
+        });
         content.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -165,12 +174,12 @@ public final class LibraryActivity extends Activity {
         startActivityForResult(intent, FOLDER_REQUEST);
     }
 
-    private void chooseFile() {
+    private void chooseFile(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.setType("*/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, FILE_REQUEST);
+        startActivityForResult(intent, request);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -181,8 +190,8 @@ public final class LibraryActivity extends Activity {
         }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (request == FILE_REQUEST) {
-            open(uri);
+        if (request == FILE_REQUEST || request == ONLINE_FILE_REQUEST) {
+            open(uri, request == ONLINE_FILE_REQUEST);
         } else if (request == FOLDER_REQUEST) {
             try {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -280,7 +289,15 @@ public final class LibraryActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    private void open(Uri uri) {
+    private void launch(boolean online, boolean cartridge) {
+        if (opening || isFinishing() || isDestroyed()) return;
+        Intent intent = new Intent(this, PlayerActivity.class);
+        intent.putExtra("online", online);
+        intent.putExtra("cartridge", cartridge);
+        startActivityForResult(intent, GAME_REQUEST);
+    }
+
+    private void open(Uri uri, boolean online) {
         if (opening) return;
         opening = true;
         storage.execute(() -> {
@@ -302,8 +319,7 @@ public final class LibraryActivity extends Activity {
                 if (!temporary.renameTo(new File(getCacheDir(), ACTIVE_GAME))) throw new IOException("Could not stage the cartridge");
                 runOnUiThread(() -> {
                     opening = false;
-                    if (!isFinishing() && !isDestroyed())
-                        startActivityForResult(new Intent(this, PlayerActivity.class), GAME_REQUEST);
+                    launch(online, true);
                 });
             } catch (IOException | SecurityException error) {
                 runOnUiThread(() -> { opening = false; if (!isDestroyed()) message(error.getMessage()); });

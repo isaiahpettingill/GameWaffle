@@ -2,6 +2,8 @@ mod gradient;
 mod lan;
 mod mapping;
 mod media;
+mod relay;
+mod relay_lobby;
 mod shaders;
 #[cfg(feature = "libretro")]
 mod retro;
@@ -60,6 +62,15 @@ impl Game {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .subsec_nanos(),
         );
+        Self::with_media(runtime, bytes)
+    }
+
+    fn from_relay(bytes: &[u8], seed: u32) -> Result<Self, Error> {
+        let runtime = Runtime::from_network_cartridge(bytes, 1, seed)?;
+        Self::with_media(runtime, bytes)
+    }
+
+    fn with_media(runtime: Runtime, bytes: &[u8]) -> Result<Self, Error> {
         let media = Media::read(&bytes[..bytes.len() - gamewaffle_runtime::cartridge::SIGNATURE_SIZE])?;
         for name in media.rooms.keys() {
             if !media.atlases.contains_key(name) {
@@ -90,6 +101,10 @@ const KEYS: [[Key; 2]; 8] = [
     [Key::C, Key::Space],
     [Key::Return, Key::Return],
 ];
+
+fn button_mask(keys: [bool; 8]) -> u8 {
+    keys.into_iter().enumerate().fold(0, |mask, (index, down)| mask | (u8::from(down) << index))
+}
 
 fn buttons(keys: [bool; 8]) -> Input {
     let [up, down, left, right, a, b, x, menu] = keys;
@@ -1023,6 +1038,20 @@ pub fn run_network(
     connection: Option<(String, Option<usize>)>,
     touch_requested: bool,
 ) -> Result<(), Error> {
+    run_player(path, verify, connection, touch_requested, false)
+}
+
+pub fn run_online(path: Option<PathBuf>) -> Result<(), Error> {
+    run_player(path, false, None, false, true)
+}
+
+fn run_player(
+    mut path: Option<PathBuf>,
+    verify: bool,
+    connection: Option<(String, Option<usize>)>,
+    touch_requested: bool,
+    online_at_start: bool,
+) -> Result<(), Error> {
     let mut network = connection
         .map(|(address, n)| {
             lan::Session::connect(
@@ -1079,7 +1108,9 @@ pub fn run_network(
         (1, Some(controllers.len().min(4) as u8)),
         |(session, _)| (session.connected(), None),
     );
-    let mut game = path.as_deref().map(|path| Game::open(path, connected, gamepads, initial_view)).transpose()?;
+    let mut game = if online_at_start { None } else {
+        path.as_deref().map(|path| Game::open(path, connected, gamepads, initial_view)).transpose()?
+    };
     let mut controller_slots = [None; 4];
     let mut first_controller_slot = None;
     if let (Some((_, seed)), Some(game)) = (&network, &mut game) {
@@ -1112,10 +1143,62 @@ pub fn run_network(
 
     let mut frames = 0;
     let mut particle_rects = Vec::new();
+    let mut lobby_requested = online_at_start;
+    let mut relay_session: Option<relay::Session> = None;
+    let mut lobby_notice = String::new();
     'running: loop {
+        if lobby_requested {
+            lobby_requested = false;
+            if let Some(session) = relay_session.take() {
+                session.close();
+                game = None;
+                mixer.reset();
+            }
+            set_online_playing(false);
+            match relay_lobby::open(&mut canvas, &mut pump, &video, path.clone(), &lobby_notice)? {
+                relay_lobby::Outcome::Quit => break,
+                relay_lobby::Outcome::Back(local) => {
+                    if online_at_start { break; }
+                    if local != path || game.is_none() {
+                        if let Some(local) = local {
+                            let _ = sender.send(local);
+                        }
+                    }
+                }
+                relay_lobby::Outcome::Playing(active, local) => {
+                    match Game::from_relay(&active.bytes, active.seed) {
+                        Ok(new) => {
+                            path = local;
+                            let title = format!("GameWaffle — {} · Player {}", new.media.name.replace('\0', ""), active.session.slot + 1);
+                            canvas.window_mut().set_title(&title)?;
+                            game = Some(new);
+                            relay_session = Some(active.session);
+                            texture = None;
+                            atlas_id.clear();
+                            status.clear();
+                            mixer.reset();
+                            set_online_playing(true);
+                        }
+                        Err(error) => {
+                            lobby_notice = error.to_string();
+                            lobby_requested = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            lobby_notice.clear();
+            previous = Instant::now();
+            lag = Duration::ZERO;
+            taps.fill(false);
+            fingers.clear();
+            controller_taps.clear();
+            mouse.fill(false);
+        }
+        let networked = network.is_some() || relay_session.is_some();
         let frame_started = Instant::now();
         for event in pump.poll_iter() {
-            if setup.is_none() && network.is_none() {
+            if setup.is_none() && !networked {
                 let command = match event {
                     Event::KeyDown {
                         scancode: Some(Key::F5),
@@ -1227,18 +1310,23 @@ pub fn run_network(
                     scancode: Some(Key::F1),
                     repeat: false,
                     ..
-                } => {
+                } if !networked => {
                     if let Err(error) = request_file(canvas.window(), &sender) {
                         status = error.to_string();
                     }
                 }
+                Event::KeyDown {
+                    scancode: Some(Key::F7),
+                    repeat: false,
+                    ..
+                } if network.is_none() => lobby_requested = true,
                 Event::KeyDown {
                     scancode: Some(Key::F2),
                     repeat: false,
                     ..
                 } => {
                     if let Some(game) = &mut game {
-                        if network.is_none() {
+                        if !networked {
                             game.runtime.reset()?;
                         }
                         mixer.reset();
@@ -1338,17 +1426,19 @@ pub fn run_network(
                 _ => {}
             }
         }
-        for path in files.try_iter() {
-            if network.is_some() {
+        if lobby_requested { continue; }
+        for selected in files.try_iter() {
+            if networked {
                 continue;
             }
             let (width, height) = canvas.output_size()?;
             let gamepads = controllers.iter().filter(|pad| pad.connected()).count().min(4) as u8;
-            match Game::open(&path, 1, Some(gamepads), [width, height]) {
+            match Game::open(&selected, 1, Some(gamepads), [width, height]) {
                 Ok(new) => {
                     let title = format!("GameWaffle — {}", new.media.name.replace('\0', ""));
                     canvas.window_mut().set_title(&title)?;
                     game = Some(new);
+                    path = Some(selected);
                     texture = None;
                     atlas_id.clear();
                     status.clear();
@@ -1365,14 +1455,14 @@ pub fn run_network(
         lag = (lag + now.duration_since(previous)).min(TICK * MAX_CATCH_UP);
         previous = now;
         if let Some(game) = &mut game {
-            let [width, height] = if network.is_some() { [640, 480] } else { [output.0, output.1] };
+            let [width, height] = if networked { [640, 480] } else { [output.0, output.1] };
             game.runtime.set_camera_window(width, height, false);
             if setup.is_some() {
                 lag = Duration::ZERO;
             }
             let deadline = Instant::now() + UPDATE_BUDGET;
             let mut stepped = false;
-            while lag >= TICK {
+            while lag >= TICK || relay_session.as_ref().is_some_and(|session| session.backlog() > 5) {
                 if stepped && Instant::now() >= deadline {
                     lag = lag.min(TICK);
                     break;
@@ -1386,8 +1476,8 @@ pub fn run_network(
                 }
                 states[0][4] |= mouse[0];
                 states[0][5] |= mouse[1];
-                let first_pad = if network.is_some() { 0 } else { game.runtime.first_controller_slot() };
-                let last_pad = if network.is_some() { 1 } else { 4 };
+                let first_pad = if networked { 0 } else { game.runtime.first_controller_slot() };
+                let last_pad = if networked { 1 } else { 4 };
                 if first_controller_slot != Some(first_pad) {
                     first_controller_slot = Some(first_pad);
                     controller_slots.fill(None);
@@ -1416,7 +1506,31 @@ pub fn run_network(
                     slot[2] |= x < -16000;
                     slot[3] |= x > 16000;
                 }
-                if let Some((net, _)) = &mut network {
+                let mut replay = false;
+                if let Some(session) = &mut relay_session {
+                    let held = button_mask(states[0]);
+                    let pressed = button_mask(taps) | controller_slots[0]
+                        .and_then(|id| controller_taps.get(&id)).map_or(0, |buttons| button_mask(*buttons));
+                    session.controls(held, pressed);
+                    taps.fill(false);
+                    controller_taps.clear();
+                    let frame = match session.poll() {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => {
+                            lag = lag.min(TICK);
+                            break;
+                        }
+                        Err(error) => {
+                            lobby_notice = error.to_string();
+                            lobby_requested = true;
+                            continue 'running;
+                        }
+                    };
+                    replay = session.backlog() > 8;
+                    game.runtime.set_connected_players(frame.connected);
+                    game.runtime.set_view_size(320, 240);
+                    game.runtime.step_inputs(frame.buttons.map(Input::from_bits))?;
+                } else if let Some((net, _)) = &mut network {
                     if net.request(states[0])? {
                         taps.fill(false);
                         controller_taps.clear();
@@ -1433,9 +1547,12 @@ pub fn run_network(
                     taps.fill(false);
                     controller_taps.clear();
                 }
-                lag -= TICK;
+                lag = lag.saturating_sub(TICK);
                 stepped = true;
-                game.runtime.step_inputs(states.map(buttons))?;
+                if relay_session.is_none() {
+                    game.runtime.step_inputs(states.map(buttons))?;
+                }
+                if replay { continue; }
                 let room_id = game.runtime.room();
                 let room = game
                     .media
@@ -1526,7 +1643,7 @@ pub fn run_network(
             .unwrap_or([view[2], view[3]]);
         let layout = game.as_ref().zip(snapshot.as_ref()).map_or_else(split::Layout::default, |(g, s)| {
             let camera = s.game_settings.display.unwrap_or(g.media.camera);
-            let window = if network.is_some() { [640, 480] } else { [output.0, output.1] };
+            let window = if networked { [640, 480] } else { [output.0, output.1] };
             let split_display = camera.view_size(window, None);
             split::Layout::for_frame(s, g.runtime.connected_player_mask(), split_display, [view[2], view[3]])
         });
@@ -1648,6 +1765,7 @@ pub fn run_network(
                     };
                     canvas.draw_debug_text(help, (12., 34.))?;
                     canvas.draw_debug_text("F4 Map controller", (12., 52.))?;
+                    canvas.draw_debug_text("F7 Online play", (12., 70.))?;
                 }
                 Ok(())
             })();
@@ -1709,7 +1827,9 @@ pub fn run_network(
             }
             canvas.set_blend_mode(BlendMode::None);
         }
-        let visible_status = shader_pipeline.error.as_deref().unwrap_or(&status);
+        let catching_up = relay_session.as_ref().is_some_and(|session| session.backlog() > 8);
+        let visible_status = if catching_up { "Catching up with the host..." }
+            else { shader_pipeline.error.as_deref().unwrap_or(&status) };
         if !visible_status.is_empty() {
             canvas.set_draw_color(Color::RGB(255, 163, 153));
             let text: String = visible_status
@@ -1741,13 +1861,34 @@ pub fn run_network(
         }
         std::thread::sleep(TICK.saturating_sub(frame_started.elapsed()));
     }
+    if let Some(session) = relay_session {
+        session.close();
+    }
+    set_online_playing(false);
     Ok(())
+}
+
+#[cfg(target_os = "android")]
+static ONLINE_PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_online_playing(_playing: bool) {
+    #[cfg(target_os = "android")]
+    ONLINE_PLAYING.store(_playing, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_gamewaffle_player_PlayerActivity_isOnlinePlaying(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> u8 {
+    u8::from(ONLINE_PLAYING.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -> i32 {
-    if argc != 2 || argv.is_null() {
+    if !(2..=3).contains(&argc) || argv.is_null() {
         return 1;
     }
     let path = unsafe { *argv.add(1) };
@@ -1755,7 +1896,17 @@ pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -
         return 1;
     }
     let path = unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy();
-    match run(Some(PathBuf::from(path.as_ref())), false) {
+    let result = if path == "--online" {
+        let local = if argc == 3 {
+            let argument = unsafe { *argv.add(2) };
+            if argument.is_null() { return 1; }
+            Some(PathBuf::from(unsafe { std::ffi::CStr::from_ptr(argument) }.to_string_lossy().as_ref()))
+        } else { None };
+        run_online(local)
+    } else {
+        run(Some(PathBuf::from(path.as_ref())), false)
+    };
+    match result {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("{error}");

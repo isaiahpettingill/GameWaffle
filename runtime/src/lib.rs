@@ -48,6 +48,12 @@ const SCRIPT_FUEL: usize = RESUME_FUEL + EVENT_FUEL + TICK_FUEL + LATE_FUEL + CO
 type SpritePrograms = BTreeMap<String, vm::Programs>;
 
 fn read_cartridge_game(bytes: &[u8]) -> Result<Game, String> {
+    let data = cartridge::Sections::read(verify_cartridge(bytes)?)?.simulation()?;
+    ciborium::from_reader(data.as_slice()).map_err(|error| error.to_string())
+}
+
+/// Verify the signature and return the signed cartridge payload.
+pub fn verify_cartridge(bytes: &[u8]) -> Result<&[u8], String> {
     if bytes.len() < 111 || bytes.len() > cartridge::MAX_CARTRIDGE {
         return Err("Invalid cartridge size".into());
     }
@@ -59,8 +65,7 @@ fn read_cartridge_game(bytes: &[u8]) -> Result<Game, String> {
         &ed25519_dalek::Signature::from_bytes(signature[32..].try_into().unwrap()),
     )
     .map_err(|_| "Invalid cartridge signature")?;
-    let data = cartridge::Sections::read(bytes)?.simulation()?;
-    ciborium::from_reader(data.as_slice()).map_err(|error| error.to_string())
+    Ok(bytes)
 }
 
 fn decode_programs(game: &mut Game) -> Result<SpritePrograms, String> {
@@ -367,7 +372,7 @@ impl Runtime {
         width: u32, height: u32, seams: bool,
     ) -> Result<Runtime, String> {
         let game = read_cartridge_game(bytes)?;
-        Self::from_game_with_controllers(game, room, connected, gamepads, [width, height], seams, &[])
+        Self::from_game_with_controllers(game, room, connected, gamepads, [width, height], seams, &[], 1)
     }
 
     /// Start an embedded web game with its trusted, export-generated companion module.
@@ -379,7 +384,7 @@ impl Runtime {
         let module = aot.strip_prefix(AOT_VERSION)
             .and_then(|data| data.strip_prefix(&bytes[bytes.len() - 64..]))
             .unwrap_or_default();
-        Self::from_game_with_controllers(game, room, 1, gamepads, [width, height], true, module)
+        Self::from_game_with_controllers(game, room, 1, gamepads, [width, height], true, module, 1)
     }
 
     pub fn enable_debug(&mut self) {
@@ -769,12 +774,18 @@ impl Runtime {
     }
 
     fn from_game(game: Game, room: Option<String>) -> Result<Self, String> {
-        Self::from_game_with_controllers(game, room, 1, None, [640, 480], false, &[])
+        Self::from_game_with_controllers(game, room, 1, None, [640, 480], false, &[], 1)
+    }
+
+    /// Start network peers with the same seed before any scripts run.
+    pub fn from_network_cartridge(bytes: &[u8], connected: u8, seed: u32) -> Result<Self, String> {
+        let game = read_cartridge_game(bytes)?;
+        Self::from_game_with_controllers(game, None, connected, None, [640, 480], false, &[], seed)
     }
 
     fn from_game_with_controllers(
         mut game: Game, room: Option<String>, connected: u8, gamepads: Option<u8>,
-        camera_window: [u32; 2], camera_seams: bool, _aot: &[u8],
+        camera_window: [u32; 2], camera_seams: bool, _aot: &[u8], seed: u32,
     ) -> Result<Self, String> {
         game.collections.validate()?;
         if !game.rooms.contains_key(&game.start) {
@@ -855,8 +866,8 @@ impl Runtime {
             programs,
             timer_schedules,
             game_properties: GameProperties::default(),
-            seed: 1,
-            rng: 1,
+            seed: seed.max(1),
+            rng: seed.max(1),
             camera_actor: None,
             group_camera: false,
             camera_slot: 0,

@@ -1274,6 +1274,11 @@
         <section class="card asseteditor" aria-label="Game settings">
           <div class="row heading"><h2>Game</h2><button type="button" onclick={openGameScript}><Blocks size={15}/>Open game script</button></div>
           <div class="project-options">
+            <section aria-label="Cartridge sharing">
+              <h3>Online play</h3>
+              <label><input type="checkbox" checked={project.shareable!==false}
+                onchange={event=>set(project,'shareable',event.currentTarget.checked)}> Let players download this cartridge when they join</label>
+            </section>
             <section aria-label="Tile grid">
               <h3>Tile grid</h3>
               <div class="row"><span>Tile size</span><strong>{project.tileSize??24} × {project.tileSize??24} px</strong>

@@ -35,7 +35,7 @@ export function preparePack(cart, locale = cart.localization?.locale) {
   const compressed = deflateRawSync(metadata, {level:6});
   const views = Object.fromEntries(Object.entries(rooms).map(([id,room])=>[id,
     Object.fromEntries(['neighbors','seams','ripple','hd','shader','title','width','height','cameraHeight','size','background','baked','ySort','music','ambience'].map(key=>[key,room[key]??null]))]));
-  const card = encodeCbor({name,...(locale?{locale}:{}),...(cart.coverArt?{coverArt:cart.coverArt}:{}),runtimeAbi:cart.runtimeAbi??4});
+  const card = encodeCbor({name,...(locale?{locale}:{}),...(cart.coverArt?{coverArt:cart.coverArt}:{}),runtimeAbi:cart.runtimeAbi??4,shareable:cart.shareable!==false});
   if (card.length > MAX_CARD) throw Error('Cartridge display data is too large');
   const media = {start,...(Object.keys(cart.shaders??{}).length?{shaders:cart.shaders}:{}),rooms:views,atlases,audio,camera,...(cart.minimap?{minimap:cart.minimap}:{}),fontGlyphs:cart.fontGlyphs??{},fonts:cart.fonts??{},...(cart.fontLayout?{fontLayout:cart.fontLayout}:{}),...(cart.fontFallbackGlyphs?{fontFallbackGlyphs:cart.fontFallbackGlyphs}:{})};
   return editor => bundle(card,compressed,simulationSize,

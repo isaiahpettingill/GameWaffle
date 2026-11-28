@@ -22,7 +22,7 @@ function inflateSection(bytes, size) {
   return plain;
 }
 
-export function unpack(bytes, { simulation = false } = {}) {
+function sections(bytes) {
   if (bytes.length > MAX_CARTRIDGE || !CARTRIDGE_MAGIC.every((value,index)=>bytes[index]===value)) {
     throw Error('Invalid GameWaffle cartridge');
   }
@@ -42,16 +42,30 @@ export function unpack(bytes, { simulation = false } = {}) {
       !simulationSize || simulationSize > MAX_SIMULATION || mediaStart >= end || mediaSize > MAX_CARTRIDGE) {
     throw Error('Invalid cartridge section lengths');
   }
+  return {legacy, headerSize, end, simulationSize, simulationStart, mediaStart, mediaSize};
+}
+
+function card(bytes, headerSize, simulationStart) {
+  const {name, locale, coverArt, runtimeAbi, shareable} = decodeCbor(bytes.subarray(headerSize, simulationStart));
+  if (shareable !== undefined && typeof shareable !== 'boolean') throw Error('Invalid cartridge sharing setting');
+  return {name, runtimeAbi, shareable:shareable ?? true,
+    ...(locale === undefined ? {} : {locale}), ...(coverArt === undefined ? {} : {coverArt})};
+}
+
+export function readCartridgeCard(bytes) {
+  const {legacy, headerSize, simulationStart} = sections(bytes);
+  return legacy ? {shareable:true} : card(bytes, headerSize, simulationStart);
+}
+
+export function unpack(bytes, { simulation = false } = {}) {
+  const {legacy, headerSize, end, simulationSize, simulationStart, mediaStart, mediaSize} = sections(bytes);
   const media = bytes.subarray(mediaStart, end);
   let mediaData = mediaSize ? inflateSection(media, mediaSize) : media;
   if (mediaSize && typeof Buffer !== 'undefined' && Buffer.isBuffer(media)) {
     mediaData = Buffer.from(mediaData.buffer, mediaData.byteOffset, mediaData.byteLength);
   }
   const cart = decodeCbor(mediaData);
-  if (!legacy) {
-    const {name, locale, coverArt, runtimeAbi} = decodeCbor(bytes.subarray(headerSize, simulationStart));
-    Object.assign(cart, {name, runtimeAbi}, locale === undefined ? {} : {locale}, coverArt === undefined ? {} : {coverArt});
-  }
+  Object.assign(cart, legacy ? {shareable:true} : card(bytes, headerSize, simulationStart));
   if (simulation) {
     const data = inflateSection(bytes.subarray(simulationStart, mediaStart), simulationSize);
     Object.assign(cart, decodeCbor(data));

@@ -18,11 +18,28 @@ public final class PlayerActivity extends SDLActivity {
     private TouchPad pad;
     private Button menu;
     private boolean showPad = true;
+    private boolean online;
+    private boolean onlinePlaying;
     private int slot = 1;
     private AlertDialog pause;
+    private static native boolean isOnlinePlaying();
+    private final Runnable updateOnline = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            boolean playing = isOnlinePlaying();
+            if (playing != onlinePlaying) {
+                onlinePlaying = playing;
+                if (!playing) pad.release();
+                layoutPad();
+            }
+            pad.postDelayed(this, 150);
+        }
+    };
 
     @Override protected String[] getArguments() {
-        return new String[]{new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).getAbsolutePath()};
+        String path = new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).getAbsolutePath();
+        if (!getIntent().getBooleanExtra("online", false)) return new String[]{path};
+        return getIntent().getBooleanExtra("cartridge", false) ? new String[]{"--online", path} : new String[]{"--online"};
     }
 
     @Override protected void main() {
@@ -33,7 +50,9 @@ public final class PlayerActivity extends SDLActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (mLayout == null) return;
-        if (!new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).isFile()) {
+        online = getIntent().getBooleanExtra("online", false);
+        if ((!online || getIntent().getBooleanExtra("cartridge", false)) &&
+                !new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).isFile()) {
             setResult(RESULT_FIRST_USER);
             finish();
             return;
@@ -68,10 +87,18 @@ public final class PlayerActivity extends SDLActivity {
             if (right-left != oldRight-oldLeft || bottom-top != oldBottom-oldTop) layoutPad();
         });
         layoutPad();
+        if (online) pad.post(updateOnline);
     }
 
     private void layoutPad() {
         if (pad == null) return;
+        if (online && !onlinePlaying) {
+            pad.setVisibility(View.GONE);
+            menu.setVisibility(View.GONE);
+            gameSurface.setLayoutParams(new RelativeLayout.LayoutParams(-1, -1));
+            return;
+        }
+        menu.setVisibility(View.VISIBLE);
         int width = mLayout.getWidth(), height = mLayout.getHeight();
         boolean portrait = width == 0 || height == 0
             ? getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT : height >= width;
@@ -100,11 +127,27 @@ public final class PlayerActivity extends SDLActivity {
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
-    @Override public void onBackPressed() { openMenu(); }
+    @Override public void onBackPressed() {
+        if (online && !onlinePlaying) finish();
+        else openMenu();
+    }
 
     private void openMenu() {
         if (pad == null || pause != null || isFinishing()) return;
         pad.release();
+        if (online) {
+            pause = new AlertDialog.Builder(this).setTitle("Online game")
+                .setItems(new String[]{showPad ? "Hide touch controls" : "Show touch controls"}, (dialog, index) -> {
+                    showPad = !showPad;
+                    getSharedPreferences("player", MODE_PRIVATE).edit().putBoolean("touch", showPad).apply();
+                    layoutPad();
+                })
+                .setNeutralButton("Leave game", (dialog, index) -> finish())
+                .setPositiveButton("Resume", (dialog, index) -> {}).create();
+            pause.setOnDismissListener(dialog -> pause = null);
+            pause.show();
+            return;
+        }
         pauseNativeThread();
         final String[] actions = {
             "Save to slot " + slot, "Load slot " + slot, "Change save slot", "Restart game",
@@ -144,6 +187,11 @@ public final class PlayerActivity extends SDLActivity {
     @Override protected void onPause() {
         if (pad != null) pad.release();
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (pad != null) pad.removeCallbacks(updateOnline);
+        super.onDestroy();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {

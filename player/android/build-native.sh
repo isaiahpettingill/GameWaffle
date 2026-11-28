@@ -17,7 +17,10 @@ cmake -S "$SDL_SOURCE" -B "$build" -G Ninja \
     -DSDL_SHARED=ON -DSDL_STATIC="$([[ ${BUILD_LIBRETRO:-0} == 1 ]] && echo ON || echo OFF)" \
     -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
 cmake --build "$build" --parallel "${JOBS:-4}"
-env "$linker_variable=$toolchain/${target}24-clang" \
+compiler="$toolchain/${target}24-clang"
+compiler_variable="CC_${target//-/_}"
+archiver_variable="AR_${target//-/_}"
+env "$linker_variable=$compiler" "$compiler_variable=$compiler" "$archiver_variable=$toolchain/llvm-ar" \
     RUSTFLAGS="-L native=$build -C link-arg=-Wl,-z,max-page-size=16384" \
     cargo build --locked --release --lib --manifest-path player/Cargo.toml --target "$target"
 mkdir -p "$stage/lib/$abi"
@@ -25,7 +28,7 @@ cp "$build/libSDL3.so" "$stage/lib/$abi/"
 cp "player/target/$target/release/libmain.so" "$stage/lib/$abi/"
 "$toolchain/llvm-strip" "$stage/lib/$abi/"*.so
 if [[ ${BUILD_LIBRETRO:-0} == 1 ]]; then
-    env "$linker_variable=$toolchain/${target}24-clang" \
+    env "$linker_variable=$compiler" "$compiler_variable=$compiler" "$archiver_variable=$toolchain/llvm-ar" \
         RUSTFLAGS="-L native=$build -C link-arg=-Wl,-z,max-page-size=16384" \
         cargo rustc --locked --release --lib --features libretro --manifest-path player/Cargo.toml --target "$target" -- \
         -C link-arg=-landroid -C link-arg=-llog -C link-arg=-lOpenSLES -C link-arg=-lGLESv1_CM -C link-arg=-lGLESv2 -C link-arg=-lEGL -C link-arg=-ldl

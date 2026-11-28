@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut verify = false;
     let mut touch = false;
     let mut network = None;
+    let mut online = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--host" || arg == "--join" {
@@ -36,14 +37,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             network = Some((address, guests));
             continue;
         }
-        if arg == "--verify" {
+        if arg == "--online" {
+            online = true;
+        } else if arg == "--verify" {
             verify = true;
         } else if arg == "--touch" {
             touch = true;
         } else if path.is_none() {
             path = Some(PathBuf::from(arg));
         } else {
-            return Err("Usage: gamewaffle-player [--verify] [--touch] [cartridge.waffle]".into());
+            return Err("Usage: gamewaffle-player [--online] [--verify] [--touch] [cartridge.waffle]".into());
         }
     }
     if path.is_none() {
@@ -54,5 +57,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    main::run_network(path, verify, network, touch)
+    if online {
+        if verify || network.is_some() {
+            return Err("--online cannot be combined with --verify, --host or --join".into());
+        }
+        main::run_online(path)
+    } else {
+        main::run_network(path, verify, network, touch)
+    }
 }

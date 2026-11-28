@@ -272,9 +272,11 @@ npm run studio:browser -- --cart path/to/game.waffle --lan
 
 On each device, open `http://HOST_IP:4871/player.html`. Select the number of players on that device. Then select **Join LAN**. All devices share the same room. The host assigns a total of four player slots.
 
+For internet multiplayer on desktop and Android, see the [hosted relay setup](docs/relay.md).
+
 ## Use the runtime
 
-Use the [SDK reference](docs/sdk.md) for cartridge layout, block source, and host APIs. Cartridges use format version 2.
+Use the [SDK reference](docs/sdk.md) for cartridge layout, block source, and host APIs. Cartridges use format version 3.
 
 LAN clients connect to `/lan` with WebSocket. Send a `join` message to request player slots. The host returns their slot numbers in `slots`. Send an `input` message with the button states for each client slot. The host sends binary snapshots at 30 Hz. Get the matching cartridge from `/lan.waffle`.
 
