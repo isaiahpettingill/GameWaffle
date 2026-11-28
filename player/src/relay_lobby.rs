@@ -506,7 +506,7 @@ impl Lobby {
             });
             canvas.fill_rect(row.area)?;
             canvas.set_draw_color(Color::RGB(243, 231, 255));
-            let count = ((row.area.w - 12.) / 8.) as usize;
+            let count = ((row.area.w - 10.) / 8.) as usize;
             let label = if matches!(row.action, Action::Edit)
                 && !self.input.is_empty()
                 && self.input.len() > count
