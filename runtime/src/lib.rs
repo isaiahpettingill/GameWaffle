@@ -34,6 +34,7 @@ use wasm_bindgen::prelude::*;
 const STEP: f32 = 1.0 / 60.0;
 const MAX_ACTORS: usize = 4096;
 const GAME_SCRIPT: &str = "@game";
+const YES_NO_CONTROLS: &str = "  A: Yes  B: No";
 const MAX_ACTIONS: usize = MAX_ACTORS * 8;
 const MAX_BROADCASTS: usize = 128;
 const MAX_EVENT_DELIVERIES: usize = MAX_ACTORS * 2;
@@ -246,6 +247,7 @@ impl Actor {
 
 enum ScriptPayload {
     Numbers([i64; 2]),
+    Damage { source: u32, amount: f32 },
     UsedItem(String),
 }
 
@@ -256,6 +258,8 @@ enum Action {
         amount: Option<f32>,
     },
     Heal(u32, f32),
+    SetHealth(u32, f64),
+    SetMaxHealth(u32, f64),
     Remove(u32),
     Used(u32, String),
     Fire(u32, Option<String>, String, f32, f32),
@@ -436,7 +440,8 @@ impl Runtime {
         self.inputs = [Input::default(); 4];
         self.tick = 0;
         self.sounds.clear();
-        self.hud_sprites.clear();
+        self.clear_hud();
+        self.shapes.clear();
         self.transition = None;
         self.game_properties.player_items = Default::default();
         self.checkpoint = None;
@@ -649,6 +654,10 @@ impl Runtime {
                 }
             })
             .collect();
+        let dialog = self.dialog.front();
+        let dialog_controls = dialog.map(|(_, owner)| {
+            if owner.is_some() { YES_NO_CONTROLS.trim_start() } else { "A: Continue" }
+        });
         Snapshot {
             room_settings: &self.room_settings,
             game_settings: &self.game_settings,
@@ -660,7 +669,14 @@ impl Runtime {
             actors,
             focus,
             viewport: self.viewport_with_focus(focus),
-            dialog: self.dialog.front().map(|d| d.0.as_str()),
+            dialog: dialog.map(|(text, owner)| {
+                if owner.is_some() {
+                    text.strip_suffix(YES_NO_CONTROLS).unwrap_or(text)
+                } else {
+                    text
+                }
+            }),
+            dialog_controls,
             menu: self.menu.as_ref(),
             hud_font: &self.hud_font,
             hud_text: &self.hud_text,
@@ -946,6 +962,16 @@ impl Runtime {
         Ok(())
     }
 
+    fn clear_hud(&mut self) {
+        self.counters.clear();
+        self.hud_font.clear();
+        self.hud_text.clear();
+        self.hud_sprites.clear();
+        self.icons.clear();
+        self.bars.clear();
+        self.room_settings.text_color = None;
+    }
+
     fn load(&mut self, id: &str) -> Result<(), String> {
         let room = self.game.rooms.get(id).ok_or("Unknown room")?.clone();
         self.sounds.retain(|command| !matches!(command, SoundCommand::Play { .. }));
@@ -966,7 +992,7 @@ impl Runtime {
         self.named_entities.clear();
         self.entry_removed.clear();
         self.particles.clear();
-        self.shapes.clear();
+        self.shapes.retain(|shape| shape.style.hud);
         self.world = World::new(room.gravity, self.game.pixel_units);
         self.contacts = Contacts::default();
         self.room = id.into();
@@ -978,6 +1004,7 @@ impl Runtime {
         self.room_settings = RoomSettings {
             zoom: room.camera_zoom,
             audio_restarts: self.room_settings.audio_restarts,
+            text_color: self.room_settings.text_color,
             ..RoomSettings::default()
         };
         self.room_script_id = None;
@@ -987,12 +1014,7 @@ impl Runtime {
         self.seam_gates.clear();
         self.dialog.clear();
         self.menu = None;
-        self.counters.clear();
-        self.hud_font.clear();
-        self.hud_text.clear();
         self.background_sprites.clear();
-        self.icons.clear();
-        self.bars.clear();
         self.restored = false;
         self.pending_start.clear();
         self.broadcasts.clear();
@@ -2032,6 +2054,10 @@ impl Runtime {
                 }
                 match payload {
                     ScriptPayload::Numbers(values) => vm::Machine::new(program.clone(), values),
+                    ScriptPayload::Damage { source, amount } => {
+                        vm::Machine::new(program.clone(), [i64::from(source), amount.round() as i64])
+                            .with_damage(amount)
+                    }
                     ScriptPayload::UsedItem(item) => {
                         vm::Machine::new(program.clone(), [0; 2]).with_used_item(item)
                     }
@@ -2311,7 +2337,7 @@ impl Runtime {
             32 => self.retry = true,
             33 if self.dialog.len() < 32 => self
                 .dialog
-                .push_back((format!("{name}  A: Yes  B: No"), Some(id))),
+                .push_back((format!("{name}{YES_NO_CONTROLS}"), Some(id))),
             34..=36 => {
                 let slot = args[1] as i32;
                 if !(1..=4).contains(&slot) {
@@ -2690,7 +2716,9 @@ impl Runtime {
             && owner.id != target.id
             && !self.static_ids.contains(&target.id)
             && target.bullet.is_none()
-            && (target.sprite.is_some() || target.physics.mode == Mode::Breakable)
+            && (target.physics.mode == Mode::Breakable || target.sprite.as_deref().is_some_and(|sprite| {
+                target.physics.mode != Mode::None || !sprite.starts_with("@tile/")
+            }))
             && (owner.team == 0 || target.team == 0 || owner.team != target.team)
     }
 
@@ -2707,6 +2735,20 @@ impl Runtime {
                     if let Some(actor) = self.actors.get_mut(&id).filter(|actor| actor.health > 0.0)
                     {
                         actor.health = (actor.health + amount).min(actor.physics.health);
+                    }
+                }
+                Action::SetHealth(id, health) => {
+                    if let Some(actor) = self.actors.get_mut(&id).filter(|actor| actor.health > 0.0) {
+                        actor.health = health.clamp(0.0, f64::from(actor.physics.health)) as f32;
+                        if actor.health == 0.0 {
+                            actions.push(Action::Remove(id));
+                        }
+                    }
+                }
+                Action::SetMaxHealth(id, max) => {
+                    if let Some(actor) = self.actors.get_mut(&id) {
+                        actor.physics.health = max.clamp(0.001, 1000000.0) as f32;
+                        actor.health = actor.health.min(actor.physics.health);
                     }
                 }
                 Action::Used(id, item) => {
@@ -2742,8 +2784,11 @@ impl Runtime {
                     if actor.health <= 0.0 {
                         continue;
                     }
-                    let amount = amount.unwrap_or(actor.health);
-                    actor.health -= amount;
+                    let amount = amount.unwrap_or(actor.health).clamp(0.0, f32::MAX);
+                    if amount == 0.0 {
+                        continue;
+                    }
+                    actor.health = (actor.health - amount).max(0.0);
                     self.events.push(RuntimeEvent::Damage {
                         source,
                         target: id,
@@ -2756,7 +2801,7 @@ impl Runtime {
                         inputs,
                         actions,
                         true,
-                        ScriptPayload::Numbers([i64::from(source), amount.round() as i64]),
+                        ScriptPayload::Damage { source, amount },
                     );
                     if dead {
                         actions.push(Action::Remove(id));

@@ -128,7 +128,7 @@ end
 `);
 assert.equal(formatScript(parseScript(formatScript(tile))),formatScript(tile));
 const room=initialRoomScript(project.rooms.yard,{cameraZoom:1.5, cameraBottomInset:2, background:'#223344', backgroundImage:'assets/sprites/key.png',border:'open'});
-const scripts=new Map([['game',game],['tile:stone:0',tile],['hero',hero],['room:yard',room]]);
+const scripts=new Map([['game',game],['tile:stone',tile],['hero',hero],['room:yard',room]]);
 const typeInit=(body,event='init')=>parseScript('on '+event+'\n  init_properties\n'+body+'\n  end\nend\n');
 const wall=typeInit('    property mode = "static"\n    property friction = 0.8');
 const water=typeInit('    property mode = "fluid"\n    property density = 2.5\n    property drag = 3');
@@ -143,7 +143,7 @@ const definitions=structuredClone(project);
 definitions.tiles.water=sample.tiles.stone;
 definitions.rooms.yard.layers[0].cells.push([1,3,'water',0],[2,3,'water',1]);
 const initial=await compileProject('demo',{project:definitions,scripts:new Map([
-  ['hero',entity],['tile:stone:0',wall],['tile:water:0',water],['room:yard',room],
+  ['hero',entity],['tile:stone',wall],['tile:water',water],['room:yard',room],
 ])});
 assert.equal(initial.sprites.hero.physics.mode,'static');
 assert.equal(initial.sprites.hero.physics.density,4);
@@ -152,7 +152,7 @@ assert.ok(!Object.hasOwn(initial.sprites,'@tile/stone/0'));
 assert.ok(!Object.hasOwn(initial.sprites,'@tile/water/0'));
 assert.ok(initial.rooms.yard.solids.some(solid=>solid.physics.mode==='static'&&solid.physics.friction===0.8));
 assert.equal(initial.rooms.yard.entities.find(entry=>entry.tile==='water').physics.density,2.5);
-assert.deepEqual(initial.tilePreviews.water.variantModes.slice(0,2),['fluid','static']);
+assert.deepEqual(initial.tilePreviews.water.variantModes.slice(0,2),['fluid','fluid']);
 assert.equal(initial.roomPreviewBackgrounds.yard,'assets/sprites/key.png');
 const scriptFirst=structuredClone(project);
 scriptFirst.flags={gate:false};

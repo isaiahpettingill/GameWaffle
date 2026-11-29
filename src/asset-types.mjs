@@ -43,7 +43,7 @@ export function assetCatalog(project, files) {
       linked.push({kind,id,label:names(value)??id});
     }
   }
-  link('tile',project.tiles,value=>value.tag||value.title);
+  link('tile',project.tiles,value=>value.tag?.split(':')[0].trim()||value.title);
   link('sprite',project.sprites,value=>value.title);
   link('font',project.bitfonts,value=>value.name);
   link('sound',project.audio,value=>value.title);

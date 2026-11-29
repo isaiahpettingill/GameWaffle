@@ -8,7 +8,7 @@
 | `apply_gravity(modifier)` | Apply gravity with modifier modifier | 43 |
 | `ask(text)` | Ask yes or no text | 33 |
 | `bar(label, value, maximum)` | Show bar label value value maximum maximum | 37 |
-| `break_entity(entity)` | Break entity entity | 91 |
+| `break_entity(entity)` | Legacy command. Use Set health to 0 for direct defeat. | 91 |
 | `burst(effect, count)` | Burst effect with count particles | 27 |
 | `burst_at(effect, x, y)` | Burst effect at X x Y y offset | 68 |
 | `camera(x, y)` | Point camera at X x Y y | 24 |
@@ -57,9 +57,11 @@
 | `say(text)` | Say text | 20 |
 | `set_entity_boolean(entity, field, value)` | Set entity entity boolean field to value | 62 |
 | `set_entity_integer(entity, field, value)` | Set entity entity integer field to value | 60 |
+| `set_entity_max_health(entity, health)` | Set max health of entity | 132 |
 | `set_entity_real(entity, field, value)` | Set entity entity real field to value | 61 |
 | `set_entity_string(entity, field, value)` | Set entity entity string field to value | 63 |
 | `set_health_bar(enabled, fill, track)` | Show health bar enabled with fill fill and background track | 88 |
+| `set_health(entity, health)` | Set health of entity | 156 |
 | `set_hud_font(font)` | Set HUD font to font | 86 |
 | `set_position(x, y)` | Go to X x Y y | 41 |
 | `set_respawn(entity, mode, ticks)` | Set entity entity respawn to mode, delay ticks ticks | 65 |

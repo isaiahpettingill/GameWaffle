@@ -7,7 +7,9 @@ import {runCodec} from '../src/asset-codec.mjs';
 import {readAseprite} from '../src/ase.mjs';
 import {compileProject,previewTiles} from '../src/compiler.mjs';
 import {resolveTileTag} from '../src/tile-tag.mjs';
-import {unpack} from '../src/cartridge.mjs';
+import {encodeCbor,unpack} from '../src/cartridge.mjs';
+import {initialTileScript} from '../src/tile-script.mjs';
+import {parseScript} from '../src/wafflescript.mjs';
 import {pack,preparePack} from '../src/pack.mjs';
 import {decodePng} from '../src/png.mjs';
 
@@ -153,6 +155,23 @@ const mirroredGame=await compileProject('demo',{project:tileProject,store:{read:
 }}});
 assert.deepEqual(mirroredGame.tilePreviews.corner.variants,preview.variants);
 assert.equal(tileProject.tiles.corner.tag,'corner');
+const inertProject=structuredClone(tileProject);
+inertProject.tiles.corner.physics={mode:'fluid',damage:100};
+inertProject.rooms.room.border='open';
+inertProject.rooms.room.layers[0].collidable=true;
+const tileAnimation=parseScript('on start\n  set_tile_playback("still")\nend');
+const inertGame=await compileProject('demo',{project:inertProject,store:{read:async name=>{
+  if(name===tileSource)return tileBytes('corner:mirror-all:inert:animated:');
+  if(name==='scripts/tiles/corner/0.cbor')return encodeCbor(initialTileScript(inertProject.tiles.corner));
+  if(name==='scripts/tiles/corner/1.cbor')return encodeCbor(tileAnimation);
+  throw Object.assign(Error('Missing fixture file'),{code:'ENOENT'});
+}}});
+assert.deepEqual(inertGame.tilePreviews.corner.variantModes,['none','none','none','none']);
+assert.deepEqual(inertGame.rooms.room.entities.map(tile=>[tile.sprite,tile.physics.mode,tile.physics.damage]),[
+  ['@tile/corner/0','none',0],['@tile/corner/2','none',0],
+]);
+assert.equal(inertGame.rooms.room.solids.length,0);
+assert.deepEqual(inertGame.sprites['@tile/corner/0'].program,inertGame.sprites['@tile/corner/2'].program);
 
 function wavFixture({bits=16,channels=2,float=false,extended=false,frames=5151}={}){
   const sampleRate=32000, bytes=bits/8, format=extended?40:16;

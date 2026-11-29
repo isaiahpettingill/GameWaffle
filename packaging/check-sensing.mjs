@@ -309,6 +309,10 @@ const tracks=parseScript(`
 on start
   set_room_music("music")
   set_room_ambience("hit")
+  draw_hud_sprite("portrait", "partner", "top_right", 8, 8, 2)
+  draw_background_sprite("cloud", "partner", 8, 8, 0.5, 1)
+  counter("berries", 4)
+  bar("stamina", 3, 10)
   set_text_color("#123456")
   draw_text("first", "First", "", "top_left", 4, 4)
   set_text_color("#f9e2af")
@@ -318,10 +322,14 @@ on a
   set_room_music("music", "restart")
 end
 on b
+  draw_space("hud")
+  rect(12, 10, 8, 9)
+  draw_space("world")
+  rect(12, 10, 8, 9)
   room("other")
 end`);
 assert.deepEqual(parseScript(formatScript(tracks)),tracks);
-const otherTracks=parseScript('on start\n  set_room_music("music")\nend\non a\n  set_room_ambience("hit", "restart")\nend');
+const otherTracks=parseScript('on start\n  set_room_music("music")\nend\non a\n  set_room_ambience("hit", "restart")\n  hide("first")\nend');
 const trackCart=await compileProject('demo',{project:trackProject,scripts:new Map([['room:yard',tracks],['room:other',otherTracks]])});
 assert.equal(trackCart.runtimeAbi,25);
 const trackRuntime=Runtime.from_cartridge(pack(trackCart));
@@ -335,9 +343,21 @@ assert.deepEqual(trackFrame(16).roomSettings.audioRestarts,[1,0]);
 const across=trackFrame(32);
 assert.equal(across.room,'other');
 assert.equal(across.roomSettings.music,'music');
-assert.equal(across.roomSettings.textColor,undefined);
+assert.deepEqual(across.roomSettings.textColor,entered.roomSettings.textColor);
+assert.deepEqual(across.hudText,entered.hudText);
+assert.deepEqual(across.hudSprites.portrait.offset,entered.hudSprites.portrait.offset);
+assert.deepEqual(across.counters,{berries:4});
+assert.deepEqual(across.bars,{stamina:[3,10]});
+assert.equal(across.backgroundSprites,undefined);
+assert.deepEqual(across.shapes.map(shape=>shape.hud),[true]);
 assert.deepEqual(across.roomSettings.audioRestarts,[1,0]);
-assert.deepEqual(trackFrame(16).roomSettings.audioRestarts,[1,1]);
+const changed=trackFrame(16);
+assert.deepEqual(changed.roomSettings.audioRestarts,[1,1]);
+assert.equal(changed.hudText.first,undefined);
+trackRuntime.load_game(trackRuntime.save_game());
+assert.deepEqual(decodeFrame(trackRuntime.snapshot()).hudText,changed.hudText);
+trackRuntime.reset();
+assert.equal(decodeFrame(trackRuntime.snapshot()).hudSprites,undefined);
 trackRuntime.free();
 
 const voices=[];

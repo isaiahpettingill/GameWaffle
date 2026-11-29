@@ -129,6 +129,7 @@ impl Program {
 
 pub struct Machine {
     payload: [i64; 2],
+    damage: Option<f32>,
     used_item: Option<Rc<str>>,
     program: Rc<Program>,
     registers: Vec<Value>,
@@ -142,6 +143,8 @@ pub struct Machine {
 pub struct SavedMachine {
     fingerprint: u64,
     payload: [i64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    damage: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used_item: Option<String>,
     registers: Vec<SavedRegister>,
@@ -231,7 +234,7 @@ impl Program {
                 127 => "NW",
                 128 => "W",
                 129 => "N",
-                130..=133 | 139 | 140 => "WW",
+                130..=133 | 139 | 140 | 156 => "WW",
                 134 => "NWWW",
                 135 => "",
                 136 => "Nu",
@@ -305,7 +308,7 @@ impl Program {
                     b'k' => index < raw.k.len(),
                     b'f' => index < raw.f.len(),
                     b'N' => index < raw.n.len(),
-                    b'n' if opcode == 11 && args[1] == 5 => index < 32,
+                    b'n' if opcode == 11 && args[1] == 5 => index < 33,
                     b'n' if opcode == 11 && args[1] == 3 => index < 8,
                     b'n' => index < raw.n.len(),
                     b's' => {
@@ -477,6 +480,7 @@ impl Machine {
     pub fn new(program: Rc<Program>, payload: [i64; 2]) -> Self {
         Self {
             payload,
+            damage: None,
             used_item: None,
             registers: vec![Value::default(); program.registers],
             program,
@@ -492,10 +496,16 @@ impl Machine {
         self
     }
 
+    pub fn with_damage(mut self, amount: f32) -> Self {
+        self.damage = Some(amount);
+        self
+    }
+
     pub fn save(&self) -> SavedMachine {
         SavedMachine {
             fingerprint: self.program.fingerprint,
             payload: self.payload,
+            damage: self.damage,
             used_item: self.used_item.as_deref().map(str::to_owned),
             registers: self
                 .registers
@@ -540,6 +550,7 @@ impl Machine {
             program,
             registers,
             payload: saved.payload,
+            damage: saved.damage.filter(|amount| amount.is_finite()),
             used_item: saved
                 .used_item
                 .filter(|item| item.len() <= 4096)
@@ -610,7 +621,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 156] = [
+const HANDLERS: [Handler; 157] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -767,6 +778,7 @@ const HANDLERS: [Handler; 156] = [
     execute::<153>,
     execute::<154>,
     execute::<155>,
+    execute::<156>,
 ];
 fn execute<const OP: u8>(
     i: &Instruction,
@@ -926,7 +938,7 @@ fn execute<const OP: u8>(
             }
             Ok(())
         }
-        51..=54 | 58..=63 | 65 | 66 | 89..=91 | 130..=133 | 139 | 140 => entity_command::<OP>(i, m, cx),
+        51..=54 | 58..=63 | 65 | 66 | 89..=91 | 130..=133 | 139 | 140 | 156 => entity_command::<OP>(i, m, cx),
         _ => engine::<OP>(i, m, cx),
     }?;
     if count > 1 && m.wake <= cx.runtime.tick {
@@ -1052,6 +1064,7 @@ fn load(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &'
             29 => Value::from(i64::from(a.clone_source.unwrap_or(0))),
             30 => Value::from(i64::from(a.clone_source.is_some())),
             31 => Value::Real(cx.runtime.script_mass(a)),
+            32 => Value::Real(m.damage.map_or(0.0, f64::from)),
             _ => Value::from(match key {
                 0 => i64::from(cx.id),
                 1 => a.p.x.round() as i64,
@@ -1958,16 +1971,16 @@ fn entity_command<const OP: u8>(
                 actor.components.push(name.to_string());
             }
         }
-        130..=133 => {
+        132 | 156 => {
+            let value = m.registers[i.args[1] as usize].float();
+            cx.actions.push(if OP == 132 { Action::SetMaxHealth(id, value) } else { Action::SetHealth(id, value) });
+        }
+        130 | 131 | 133 => {
             let value = m.registers[i.args[1] as usize].float();
             let actor = cx.runtime.actors.get_mut(&id).unwrap();
             match OP {
                 130 => actor.layer = value.clamp(-10000.0, 10000.0) as i32,
                 131 => actor.team = value.clamp(i32::MIN as f64, i32::MAX as f64) as i32,
-                132 => {
-                    actor.physics.health = value.clamp(0.001, 1000000.0) as f32;
-                    actor.health = actor.health.min(actor.physics.health);
-                }
                 133 => {
                     actor.physics.friction = value.clamp(0.0, 1.0) as f32;
                     if let Some(body) = actor.body {

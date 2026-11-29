@@ -296,10 +296,13 @@
   </Modal>
 {/if}
 {#if destinations}
-  <Modal title={'Open '+destinations.asset.name} onClose={()=>destinations=null}>
+  <Modal title={(destinations.asset.kind==='tile'?'Edit tile script · ':'Open ')+destinations.asset.name} onClose={()=>destinations=null}>
     <div class="destinations">
       {#each destinations.links as link}
-        <button type="button" onclick={()=>{destinations=null;onOpen(link);}}>{link.label}</button>
+        <button type="button" onclick={()=>{destinations=null;onOpen(link);}}>
+          {@render thumbnail({...destinations.asset,linked:[link]})}
+          {link.label}
+        </button>
       {/each}
     </div>
     <div class="dialog-actions"><button type="button" onclick={()=>destinations=null}>Cancel</button></div>
@@ -398,6 +401,7 @@
   .metadata-heading{display:flex;align-items:center;gap:.5rem}
   .file-path{overflow-wrap:anywhere}
   .destinations{display:grid;gap:.3rem}
+  .destinations button{justify-content:flex-start;text-align:start;gap:.5rem;}
   h3{font-size:.82rem;margin:0}
   .uniforms{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem;font-size:.75rem;margin:0}
   .uniforms dt{overflow-wrap:anywhere}

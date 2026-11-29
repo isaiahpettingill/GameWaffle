@@ -789,7 +789,7 @@
         title={`${label} (${shortcut})`} onclick={()=>chooseTool(id)}><Icon size={15}/></button>
     {/each}
     {#if tool==='spawn'}
-      <label>Place as <select aria-label="Place as" bind:value={placementSlot}>
+      <label class="placement-mode">Place as <select aria-label="Place as" bind:value={placementSlot}>
         <option value={0}>Entity</option>
         {#each [1,2,3,4] as slot}<option value={slot} disabled={assignedSlots.includes(slot-1)}>Player {slot}</option>{/each}
       </select></label>
@@ -867,6 +867,23 @@
         {#if tileIds.length}<input type="search" aria-label="Find a tile" placeholder="Find a tile" bind:value={query}>{/if}
         <button onclick={onAssets}>Manage tiles</button>
       </div>
+      {#if tileArt[tileId]?.length > 1}
+        {#key tileId}
+          <div class="variants" role="group" aria-label="Tile variants">
+            <span>Variants</span>
+            <button class:selected={variant==='auto'} aria-pressed={variant==='auto'} onclick={()=>chooseTile(tileId)}>Random</button>
+            <PagedList items={tileArt[tileId].map((_,index)=>index)} label="tile variants" size={16}>{#snippet children(index)}
+              <button class="swatch" class:selected={variant===String(index)} aria-pressed={variant===String(index)}
+                aria-label={'Variant '+(index+1)} draggable={tilePainter}
+                ondragstart={event=>dragTile(event,tileId,String(index))}
+                onpointerdown={event=>selectTilePointer(event,tileId,String(index))}
+                onclick={()=>chooseTile(tileId,String(index))}>
+                <img src={tileArt[tileId][index]} alt="" draggable="false"><span>{index+1}</span>
+              </button>
+            {/snippet}</PagedList>
+          </div>
+        {/key}
+      {/if}
       {#if tileChoices.length}
         <div class="tile-list">
           <PagedList items={tileChoices} query={query} label="tile choices" size={12}>{#snippet children(id)}
@@ -877,23 +894,7 @@
           {/snippet}</PagedList>
         </div>
       {:else if query}<p class="muted">No tiles match the search.</p>{/if}
-      {#if tileIds.length}<div class="brush-options field-row">
-        {#if hiddenLayers.has(layerIndex)}<small>Show the layer in Layers to paint it.</small>{/if}
-        {#if tileArt[tileId]?.length > 1}
-          <div class="tile-list variants" role="group" aria-label="Tile variants">
-            <button aria-pressed={variant==='auto'} onclick={()=>chooseTile(tileId)}>Random</button>
-            <PagedList items={tileArt[tileId].map((_,index)=>index)} label="tile variants" size={12}>{#snippet children(index)}
-              <button class="swatch" class:selected={variant===String(index)} aria-pressed={variant===String(index)}
-                aria-label={'Variant '+(index+1)} draggable={tilePainter}
-                ondragstart={event=>dragTile(event,tileId,String(index))}
-                onpointerdown={event=>selectTilePointer(event,tileId,String(index))}
-                onclick={()=>chooseTile(tileId,String(index))}>
-                <img src={tileArt[tileId][index]} alt="" draggable="false"><span>{index+1}</span>
-              </button>
-            {/snippet}</PagedList>
-          </div>
-        {/if}
-      </div>{/if}
+      {#if tileIds.length&&hiddenLayers.has(layerIndex)}<small>Show the layer in Layers to paint it.</small>{/if}
     </div>
   {/if}{/if}
 </section>
@@ -911,6 +912,8 @@
   .map-toolbar{display:flex;align-items:center;justify-content:space-between;gap:.3rem;flex-wrap:wrap;
     flex:none;padding:.25rem .45rem;border-top:1px solid var(--line)}
   .map-toolbar :is(.row,.tools,.view-tools){gap:.2rem}
+  .placement-mode{flex:none;white-space:nowrap;}
+  .placement-mode select{width:auto;}
   .tools button.selected,.view-tools button[aria-pressed=true]{background:#313244;border-color:#b4befe;color:#cba6f7;}
   .map-stage{position:relative;flex:1 1 0;min-height:4rem;overflow:hidden;background:var(--well)}
   .viewport{position:relative;box-sizing:border-box;width:100%;height:100%;overflow:auto;overscroll-behavior:contain;touch-action:none;overflow-anchor:none;border-block:1px solid var(--line);}
@@ -940,10 +943,11 @@
   .palette-head input{width:min(11rem,40%);margin-left:auto;}
   .tile-list{display:flex;flex-wrap:wrap;gap:.4rem;overflow:visible;margin:.5rem 0;padding:.2rem 0;}
   .tile-list button{display:grid;place-items:center;gap:.25rem;min-width:58px;max-width:110px;overflow-wrap:anywhere;padding:.26rem .4rem;font-size:.74rem;}
-  .tile-list img{width:25px;height:25px;image-rendering:pixelated;object-fit:contain;}
-  .brush-options{margin-top:.4rem;}
-  .variants{margin:.15rem 0 0;}
-  .variants button{min-width:36px;}
+  :is(.tile-list,.variants) img{width:25px;height:25px;image-rendering:pixelated;object-fit:contain;}
+  .variants{display:flex;align-items:center;gap:.25rem;overflow-x:auto;margin:.15rem 0;padding:.25rem;}
+  .variants button{flex:none;min-width:36px;gap:.2rem;padding-inline:.3rem;}
+  .variants .swatch{font-size:.74rem;}
+  .variants>span{color:var(--muted);}
   label{display:flex;gap:.35rem;align-items:center;color:var(--muted);}
   @container(max-width:380px){
     .room-play span{display:none}

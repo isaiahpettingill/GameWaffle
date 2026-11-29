@@ -291,6 +291,8 @@ export function parseScript(source){
         const edge=id(),player=peek();
         if(!/^[1-4]$/.test(player??''))fail('Choose player 1 to 4.');
         i++;name='controller_'+edge+'.'+player;
+      }else if(eat('take')){
+        need('damage');name='damage';
       }else name=eat('game')?(need('startup'),'game_startup'):eat('collide')?'begin_contact':eat('clone')?'clone_start':qualified();
       if(!Events.includes(name)&&!inputEvent(name)&&!receivedEvent(name)&&!timerEvent(name)&&!controllerEvent(name)||Object.hasOwn(events,name))error('Unknown or duplicate event '+name,start,tokens[i-1].at+name.length);
       eol();events[name]=body();
@@ -438,7 +440,7 @@ export function formatScript(script){
   }
   for(const [name,rows] of Object.entries(script.events??{})){
     const [kind,ticks]=name.split('.');
-    const label=name==='game_startup'?'game startup':name==='clone_start'?'clone':controllerEvent(name)?kind.replace('_',' ')+' '+ticks:
+    const label=name==='game_startup'?'game startup':name==='clone_start'?'clone':name==='damage'?'take damage':controllerEvent(name)?kind.replace('_',' ')+' '+ticks:
       timerEvent(name)?kind+' '+Number((Number(ticks)/60).toFixed(6))+' seconds':name;
     lines.push('on '+label);body(rows,1);lines.push('end','');
   }

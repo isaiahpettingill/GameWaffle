@@ -155,7 +155,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     return result;
   }
   try {
-  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,tileSensing=false,assignsPlayer=false;
+  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,tileSensing=false,assignsPlayer=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -396,6 +396,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         if(index<0)throw Error('Unknown actor property '+value.actor);
         if(index>=28)requiresAbi14=true;
         if(value.actor==='mass')requiresAbi19=true;
+        if(value.actor==='damage_amount')requiresAbi26=true;
         emit(commands.load,target,5,...word(index));
         return actorReadings[value.actor];
       } else if (value?.button != null) {
@@ -605,6 +606,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(Opcodes[block.op]>=144)requiresAbi16=true;
           if(block.op==='set_split_screen')requiresAbi18=true;
           if(block.op==='stop_sound')requiresAbi20=true;
+          if(block.op==='set_health')requiresAbi26=true;
           if(block.op==='set_text_color'){
             requiresAbi25=true;
             if(typeof block.color==='string'&&!/^#[0-9a-f]{6}$/i.test(block.color))
@@ -710,6 +712,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

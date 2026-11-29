@@ -13,7 +13,7 @@ import {compileColliders} from '../src/colliders.mjs';
 import {pack} from '../src/pack.mjs';
 import {decodeCbor,encodeCbor,unpack} from '../src/cartridge.mjs';
 import {encodePng} from '../src/png.mjs';
-import {readBitfont} from '../src/font.mjs';
+import {defaultFont,readBitfont} from '../src/font.mjs';
 import {drawRoom} from '../ui/render.js';
 import {cameraView} from '../ui/camera.js';
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
@@ -198,6 +198,31 @@ console.log('Passed room shader cartridge and parameter checks');
 
 // Two physical controls can hold one action across several input frames.
 const {parseScript}=await import('../src/wafflescript.mjs');
+const dialogUnit=parseScript('on start\n  ask("Open the door?")\n  say("Choose a route.")\nend');
+const dialogCart=await compileProject('demo',{project:{name:'Dialogue controls',start:'room',tileSize:16,rooms:{room:{cols:12,rows:8}}},
+  scripts:new Map([['room:room',dialogUnit]])});
+const dialogue=Runtime.from_cartridge(pack(dialogCart));
+const question=decodeFrame(dialogue.step_buttons(0));
+assert.equal(question.dialog,'Open the door?');
+assert.equal(question.dialogControls,'A: Yes  B: No');
+dialogue.load_game(dialogue.save_game());
+assert.equal(decodeFrame(dialogue.snapshot()).dialog,question.dialog);
+const statement=decodeFrame(dialogue.step_buttons(32));
+assert.equal(statement.dialog,'Choose a route.');
+assert.equal(statement.dialogControls,'A: Continue');
+assert.equal(decodeFrame(dialogue.step_buttons(16)).dialog,null);
+dialogue.free();
+const fontSheet=defaultFont();
+const glyph=character=>{
+  const i=character.charCodeAt(0)-32;
+  const x=i%16*6,y=Math.floor(i/16)*8;
+  return Array.from({length:8},(_,row)=>{
+    const offset=((y+row)*fontSheet.width+x)*4;
+    return fontSheet.rgba.subarray(offset,offset+24).toString('hex');
+  }).join('');
+};
+assert.equal(new Set(['?', '[', ']'].map(glyph)).size,3);
+
 const inputProject=structuredClone(arena);
 inputProject.controls={dash:['a','x']};
 const inputScript=parseScript(`proc count(amount)
@@ -687,6 +712,10 @@ objectsProject.rooms.yard.entities=objectsProject.rooms.yard.entities.filter(e=>
 objectsProject.rooms.yard.entities.push({name:'Crate',sprite:'crate',x:98,y:323},{name:'Vase',sprite:'vase',x:240,y:323});
 const objectsScript=parseScript(`
 const strength = 3.0
+on start
+  set_entity_max_health(entity.named("Crate"), 5)
+  set_health(entity.named("Crate"), 4.5)
+end
 on tick
   if action.right
     velocity(4, entity.vy_real)
@@ -696,25 +725,41 @@ on a
   push_entity(entity.find("Crate"), const.strength, 0)
 end
 on b
-  damage_entity(entity.find("Vase"), 2)
-  heal_entity(entity.find("Vase"), 1)
+  damage_entity(entity.named("Vase"), 1.5)
+  heal_entity(entity.named("Vase"), 0.5)
+  set_health(entity.named("Crate"), 20)
+  set_entity_max_health(entity.named("Crate"), 7)
 end
 on x
   break_entity(entity.find("Vase"))
+  set_health(entity.named("Crate"), 0)
 end`);
-const objects=Runtime.from_cartridge(pack(await compileProject('demo',{project:objectsProject,scripts:new Map([['maker',objectsScript]])})));
+const vaseScript=parseScript(`on take damage
+  global_real.vase_hit = entity.damage_amount
+end`);
+const crateScript=parseScript(`on destroy
+  change global.crates_destroyed by 1
+end`);
+const objectsCart=await compileProject('demo',{project:objectsProject,scripts:new Map([['maker',objectsScript],['vase',vaseScript],['crate',crateScript]])});
+assert.equal(objectsCart.runtimeAbi,26);
+const objects=Runtime.from_cartridge(pack(objectsCart));
 const object=(name)=>decodeFrame(objects.snapshot()).actors.find(actor=>actor.name===name);
 for(let tick=0;tick<30;tick++)objects.step_buttons(8);
 assert.ok(object('Crate').x>100,'A moving player can push a dynamic crate');
+assert.equal(object('Crate').health,4.5);
 const crateX=object('Crate').x;
 objects.step_buttons(16);
 for(let tick=0;tick<10;tick++)objects.step_buttons(0);
 assert.ok(object('Crate').x>crateX,'A scripted impulse pushes the crate');
 objects.step_buttons(32);
 assert.equal(object('Vase').health,2);
+assert.equal(Number(decodeSave(objects.save_game()).globals['real.vase_hit']),1.5);
+assert.equal(object('Crate').health,5,'Health assignments use the maximum in effect when queued');
 assert.equal(object('Vase').x,240);
 objects.step_buttons(64);
 assert.equal(object('Vase'),undefined);
+assert.equal(object('Crate'),undefined);
+assert.equal(decodeSave(objects.save_game()).globals.crates_destroyed,'1');
 objects.free();
 console.log('Passed physical pushing, scripted impulses, damage, healing, and breakable entities');
 
@@ -861,7 +906,7 @@ const signalBytes=pack(await compileProject('demo',{
 const signalMedia=unpack(signalBytes);
 assert.equal(signalMedia.fonts.paper.layout.width,5);
 assert.ok(signalMedia.atlases.yard.entries['ui/font/paper']);
-assert.equal(signalMedia.atlases.vault.entries['ui/font/paper'],undefined);
+assert.ok(signalMedia.atlases.vault.entries['ui/font/paper'],'HUD fonts travel with the HUD to every room');
 const signalRun=Runtime.from_cartridge(signalBytes);
 const emitted=decodeFrame(signalRun.step_buttons(0));
 assert.equal(emitted.hudFont,'paper');

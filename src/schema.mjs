@@ -103,8 +103,9 @@ export const Blocks = {
   set_entity_string:['Set entity %1 string %2 to %3',[['entity','number',0],['field','text','label'],['value','string','']]],
   move_entity:['Move entity %1 by X %2 Y %3',[['entity','number',0],['x','number',1],['y','number',0]]],
   entity_velocity:['Set entity %1 velocity X %2 Y %3',[['entity','number',0],['x','number',0],['y','number',0]]],
-  damage_entity:['Damage entity %1 by %2',[['entity','number',0],['amount','number',1]]],
-  heal_entity:['Heal entity %1 by %2',[['entity','number',0],['amount','number',1]]],
+  damage_entity:['Damage %1 by %2',[['entity','number',0],['amount','number',1]]],
+  heal_entity:['Heal %1 by %2',[['entity','number',0],['amount','number',1]]],
+  set_health:['Set health of %1 to %2',[['entity','integer',{actor:'id'}],['health','number',1]]],
   push_entity:['Push entity %1 with impulse X %2 Y %3',[['entity','number',0],['x','number',4],['y','number',0]]],
   break_entity:['Break entity %1',[['entity','number',0]]],
   remove_entity:['Remove entity %1',[['entity','number',0]]],
@@ -134,7 +135,7 @@ export const Blocks = {
   set_room_background_image: ['Set background image to %1\nat %2 scroll (0–1)', [['image','text',''],['scroll','number',1]]],
   set_entity_layer: ['Set draw layer of %1 to %2', [['entity','integer',0],['layer','integer',0]]],
   set_entity_team: ['Set team of %1 to %2', [['entity','integer',0],['team','integer',0]]],
-  set_entity_max_health: ['Set health limit of %1 to %2', [['entity','integer',0],['health','number',1]]],
+  set_entity_max_health: ['Set max health of %1 to %2', [['entity','integer',0],['health','number',1]]],
   set_entity_friction: ['Set friction of %1 to %2', [['entity','integer',0],['friction','number',{real:0.5}]]],
   set_emitter: ['Emit %1 at %2 particles per second\noffset X %3 Y %4', [['effect',effects,'smoke'],['rate','integer',16],['x','number',0],['y','number',0]]],
   set_room_border: ['Set room borders to %1', [['border',['open','sides','closed'],'sides']]],
@@ -204,6 +205,7 @@ export const Opcodes = Object.freeze({
   draw_background_sprite:153,
   restart_room_track:154,
   set_text_color:155,
+  set_health:156,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
 export const collectionCommands=['inventory_append','inventory_remove','inventory_set','inventory_create_child','inventory_remove_child','array_append','array_set','array_remove'];
@@ -220,9 +222,10 @@ const instanceCommands=new Set([
   'animate','animate_once','flip_sprite_x','flip_sprite_y','set_sprite_rotation','rotate_sprite',
   'damage','fire','fire_projectile','follow','remove_self','set_sprite_shadow','set_health_bar',
 ]);
-export function commandScopeError(op,{gameScript,roomScript,tileScript}){
+export function commandScopeError(op,{gameScript,roomScript,tileScript,inertTile}){
   if(gameCommands.includes(op)&&!gameScript)return 'Use '+op+' in the Game script';
   if(tileCommands.includes(op)&&!tileScript)return 'Use '+op+' in a tile script';
+  if(op==='set_tile_body'&&inertTile)return 'The :inert: tag disables tile physics';
   if(roomCommands.includes(op)&&roomScript===false)return 'Use '+op+' in a room script';
   if(gameScript&&gradientCommands.includes(op))return 'Use '+op+' in a Room script';
   if(gameScript&&op==='draw_background_sprite')return 'Use '+op+' in a Room script';
@@ -240,7 +243,7 @@ export const actorReadings = {
   last_spawn:'integer',answer:'integer',item_count:'integer',moving:'boolean',is_player:'boolean',facing:'integer',
   x_real:'real',y_real:'real',vx_real:'real',vy_real:'real',health_real:'real',
   menu_choice:'integer',menu_item:'string',menu_id:'string',used_item:'string',event_sender:'integer',event_entity:'integer',
-  last_clone:'integer',clone_source:'integer',is_clone:'boolean',mass:'real',
+  last_clone:'integer',clone_source:'integer',is_clone:'boolean',mass:'real',damage_amount:'real',
 };
 const readingNames=Object.keys(actorReadings);
 export const readings=readingNames.filter(name=>['integer','boolean'].includes(actorReadings[name]));
@@ -262,7 +265,7 @@ export const entityQueries = {
   boolean: ['Entity %1 boolean %2','boolean',[['integer',0],['string','ready']]],
   string: ['Entity %1 string %2','string',[['integer',0],['string','label']]],
   controller_connected: ['Player %1 controller connected?','boolean',[['integer',2]]],
-  is_player: ['Entity %1 is a player?','boolean',[['integer',0]]],
+  is_player: ['Is %1 a player?','boolean',[['integer',0]]],
   player: ['Player controlling entity %1','integer',[['integer',0]]],
   has_property: ['Entity %1 has property %2?','boolean',[['integer',0],['string','ready']]],
   on_tile_top: ['Entity %1 touches the top of this tile?','boolean',[['integer',0]]],

@@ -23,7 +23,7 @@ const readingLabels = {
   event_entity: 'entity from event',
   damage: 'damage received', last_spawn: 'last spawned entity', last_clone:'last clone', clone_source:'clone source', is_clone:'a clone', answer: 'dialogue answer',
   menu_choice:'menu choice', menu_item:'selected inventory item', menu_id:'last menu ID', used_item:'item just used', item_count: 'item count result', moving: 'moving', is_player: 'player-controlled',
-  x_real:'X position', y_real:'Y position', vx_real:'X velocity', vy_real:'Y velocity', health_real:'health',
+  x_real:'X position', y_real:'Y position', vx_real:'X velocity', vy_real:'Y velocity', health_real:'health', damage_amount:'damage amount',
 };
 export const roomReadings = ['last_spawn','answer','item_count','menu_choice','menu_item','menu_id'];
 const scopeLabels = {
@@ -79,6 +79,7 @@ const definitions = {
   entity_field_ref:['entities','%1',[text('value','')],'value'],
   entity_type_ref:['entities','%1',[text('value','')],'value'],
   contact_entity:['entities','Current contact entity',[],'value','The other entity in the innermost For each entity touching me block.'],
+  damage_amount:['combat','Damage amount',[],'value','The amount dealt by this hit in a When I take damage event.'],
   function_call:['routines','%1 %2 %3',[text('name','score'),input('a'),input('b')],'value'],
   param:['routines','Parameter %1',[text('name','amount')],'value'],
   call:['routines','Call %1 %2 %3',[text('name','apply'),input('a'),input('b')]],
@@ -222,6 +223,7 @@ export function readValue(block) {
     case 'conversion': return {call:'math.'+field('operation'),args:[child('left')]};
     case 'bool': return field('value') === 'true';
     case 'get': return {scope:field('scope'),get:field('name')};
+    case 'damage_amount': return {actor:'damage_amount'};
     case 'actor_condition':
     case 'actor_real':
     case 'room_reading':
@@ -292,6 +294,7 @@ export function writeValue(value,imports) {
   if (value.item != null) return {type:prefix+'item',fields:{item:value.item}};
   if (value.get != null) return {type:prefix+'get',fields:{scope:value.scope,name:value.get}};
   if(value.actor){
+    if(value.actor==='damage_amount')return {type:prefix+'damage_amount'};
     const type=conditions.includes(value.actor)?'actor_condition':realReadings.includes(value.actor)?'actor_real':'actor';
     return {type:prefix+type,fields:{actor:value.actor}};
   }

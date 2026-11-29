@@ -9,7 +9,7 @@ import {generateMinimap} from './minimap.mjs';
 import {byteCache} from './compile-cache.mjs';
 import {compileMidi} from './midi.mjs';
 import {readGameScript} from './game-script.mjs';
-import {tileScriptPath} from './tile-script.mjs';
+import {readTileScript,tileTagFlags} from './tile-script.mjs';
 import {resolveTileTag} from './tile-tag.mjs';
 import {pixelsPerMeter} from './physics-units.mjs';
 import {roomScriptPath} from './room-script.mjs';
@@ -237,9 +237,10 @@ function tileClips(id,tile,ase,size) {
   const name = resolveTileTag(ase.tags.map(tag=>tag.name),tile.tag);
   if (tile.tag && name===undefined) throw Error(`Missing or ambiguous tile tag "${tile.tag}" for ${id} in ${tile.source}`);
   const tag = ase.tags.find(entry=>entry.name===name);
-  const flags = (name ?? '').split(':').slice(1);
+  const flags = tileTagFlags(name);
   const indices = tag ? tagFrames(tag) : ase.frames.map((_, i) => i);
-  const fluid=flags.includes('fluid');
+  const inert=flags.includes('inert');
+  const fluid=!inert&&flags.includes('fluid');
   const clips = flags.includes('animated') || fluid ? [indices] : indices.map(i => [i]);
   const transforms=flags.filter(flag=>['mirror-x','mirror-y','rot-90'].includes(flag));
   const groups=[transforms];
@@ -256,7 +257,7 @@ function tileClips(id,tile,ase,size) {
     if(!groups.some(existing=>existing.length===group.length&&group.every(flag=>existing.includes(flag))))
       groups.push(group);
   }
-  return {groups,clips,mode:fluid?'fluid':'static'};
+  return {groups,clips,inert,mode:inert?'none':fluid?'fluid':'static'};
 }
 
 export async function previewTiles(tiles,size,read) {
@@ -265,8 +266,8 @@ export async function previewTiles(tiles,size,read) {
     key(id,'tile');
     if(!sources.has(tile.source))sources.set(tile.source,await readArt(tile.source,read));
     const ase=sources.get(tile.source);
-    const {groups,clips,mode}=tileClips(id,tile,ase,size);
-    result[id]={mode:tile.physics?.mode??mode,authoredVariants:clips.length,variants:groups.flatMap(flags=>clips.map(([index])=>{
+    const {groups,clips,inert,mode}=tileClips(id,tile,ase,size);
+    result[id]={mode:inert?mode:tile.physics?.mode??mode,authoredVariants:clips.length,variants:groups.flatMap(flags=>clips.map(([index])=>{
       const base={width:ase.width,height:ase.height,rgba:ase.frames[index].rgba};
       const image=flags.length?transformed(base,flags):base;
       return encodePng(image.width, image.height, image.rgba);
@@ -357,13 +358,14 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0);
   let tileSensing=Boolean(gameScript?.tileSensing);
   let assignsPlayer=Boolean(gameScript?.assignsPlayer);
   for(const id of gameScript?.shaderUses??[])usedShaders.add(id);
-  const sprites = Object.create(null), dependencies = new Map(), spriteFonts = new Map(), entityTypes=new Map();
+  const sprites = Object.create(null), dependencies = new Map(), entityTypes=new Map();
   const hudSprites=new Set(gameScript?.hudSprites);
+  const hudFonts=new Set(gameScript?.fontUses);
   if(Object.keys(gameScript?.events??{}).length)sprites['@game']={clips:{},program:gameScript.events,
     physics:props(undefined,'none'),width:1,height:1,layer:0,animation:'default',team:0};
   for (const [id, asset] of Object.entries(project.sprites ?? {})) {
@@ -394,7 +396,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     tileSensing||=script.tileSensing;
     assignsPlayer||=script.assignsPlayer;
     dependencies.set(id,script.dependencies);
-    spriteFonts.set(id,script.fontUses);
+    for(const font of script.fontUses)hudFonts.add(font);
     sprites[id] = { clips, components:components(sprite.components), respawn:respawnRule(sprite.respawn,flagValues), scriptJump:sprite.legacyBuiltInJump==null?script.scriptJump:!sprite.legacyBuiltInJump, scriptGravity:sprite.gravityMode!=null?sprite.gravityMode==='script':Boolean(sprite.scriptGravity||script.scriptGravity), program:script.events, physics: props({...sprite.physics,...script.initPhysics}, 'none',pixelUnits), width: sprite.width ?? ase.width,
       height: sprite.height ?? ase.height, layer: sprite.layer ?? 0, animation: sprite.animation ?? 'default',
       emitter:sprite.emitter?{effect:sprite.emitter.effect,rate:sprite.emitter.rate,offset:sprite.emitter.offset??[0,0]}:null, alwaysActive:sprite.alwaysActive??false, team: sprite.team ?? 0, projectile: sprite.projectile };
@@ -446,38 +448,40 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   for (const [id, tile] of Object.entries(project.tiles ?? {})) {
     key(id, 'tile');
     const ase = await source(tile.source);
-    const {groups,clips,mode}=tileClips(id,tile,ase,size);
+    const {groups,clips,inert,mode}=tileClips(id,tile,ase,size);
     const variantGroups=groups.map((flags,group)=>clips.map((indices,v)=>indices.map((i,f)=>
       register(`tile/${id}/${group*clips.length+v}/${f}`,ase,i,flags))));
     tiles[id] = {
       variants: variantGroups.flat(), authoredVariants:clips.length,
-      physics: props(tile.physics, mode,pixelUnits),
+      physics: props(inert?undefined:tile.physics, mode,pixelUnits),inert,
       hosts:[],variantPhysics:[],settings:[],
     };
     const compiled=tiles[id];
+    const unit=scripts.get('tile:'+id)??await readTileScript(id,tile,compiled.variants.length,read);
+    if(!unit)continue;
+    const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true,inertTile:inert});
+    assignsPlayer||=script.assignsPlayer;
+    for(const target of script.hudSprites)hudSprites.add(target);
+    for(const font of script.fontUses)hudFonts.add(font);
+    const hasEvents=Object.keys(script.events).length>0;
+    if(hasEvents){
+      runtimeAbi=Math.max(runtimeAbi,scriptAbi(script),12);
+      tileSensing||=script.tileSensing;
+    }
     const sequences=variantGroups.map(group=>group.flat());
     for(let variant=0;variant<compiled.variants.length;variant++){
-      const key='tile:'+id+':'+variant;
-      const bytes=scripts.has(key)?null:await read(tileScriptPath(id,variant)).catch(error=>{if(error.code!=='ENOENT')throw error;});
-      const unit=scripts.get(key)??(bytes?decodeCbor(bytes):null);
-      if(!unit)continue;
-      const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true});
-      assignsPlayer||=script.assignsPlayer;
-      for(const target of script.hudSprites)hudSprites.add(target);
       if(script.definition)compiled.settings[variant]=placementProperties(tile,script.definition);
-      if(script.initPhysics)compiled.variantPhysics[variant]=props({...compiled.physics,...script.initPhysics},compiled.physics.mode,pixelUnits);
+      if(script.initPhysics&&!inert)compiled.variantPhysics[variant]=props({...compiled.physics,...script.initPhysics},compiled.physics.mode,pixelUnits);
       // A variant with only baked properties has no runtime script host.
-      if(!Object.keys(script.events).length)continue;
+      if(!hasEvents)continue;
       const name='@tile/'+id+'/'+variant;
       const clip=frames=>({frames,repeat:0,durationMs:frames.reduce((total,frame)=>total+frame.ms,0)});
       const sequence=sequences[Math.floor(variant/compiled.authoredVariants)];
       const animations={default:clip([compiled.variants[variant][0]]),sequence:clip(sequence)};
       for(const [index,frame] of sequence.entries())animations['frame_'+index]=clip([frame]);
       sprites[name]={clips:animations,program:script.events,physics:compiled.variantPhysics[variant]??compiled.physics,width:size,height:size,layer:0,animation:'default',team:0};
-      dependencies.set(name,script.dependencies);spriteFonts.set(name,script.fontUses);
+      dependencies.set(name,script.dependencies);
       compiled.hosts[variant]=name;
-      runtimeAbi=Math.max(runtimeAbi,scriptAbi(script),12);
-      tileSensing||=script.tileSensing;
     }
 
   }
@@ -543,6 +547,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       assignsPlayer||=script.assignsPlayer;
       roomScripts.set(id,{unit,script});
       for(const target of script.hudSprites)hudSprites.add(target);
+      for(const font of script.fontUses)hudFonts.add(font);
     }
     const routes={...room.exits};
     for(const [edge,exit] of roomScripts.get(id)?.script.exits??[]){
@@ -610,7 +615,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       const parallax=number(settings.backgroundParallax??1,0,1,'background scroll');
       baked.push({image:'room/background',layer:-10001,x:0,y:0,width,height,...(parallax===1?{}:{parallax})});
     }
-    const usedSprites = new Set(), usedFonts = new Set();
+    const usedSprites = new Set();
     function includeSprite(sprite) {
       if (usedSprites.has(sprite)) return;
       const definition = sprites[sprite];
@@ -619,7 +624,6 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       for (const clip of Object.values(definition.clips)) for (const frame of clip.frames) images.set(frame.image, frames.get(frame.image));
       if (definition.projectile) includeSprite(definition.projectile);
       for (const target of dependencies.get(sprite)) includeSprite(target);
-      for (const font of spriteFonts.get(sprite)) usedFonts.add(font);
     }
     async function includeBackgrounds(paths){
       for(const path of paths){
@@ -630,7 +634,6 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     await includeBackgrounds(gameScript?.backgroundUses??[]);
     if(carryPlayers)for(const sprite of playerSprites)includeSprite(sprite);
     for(const sprite of gameScript?.dependencies??[])includeSprite(sprite);
-    for(const font of gameScript?.fontUses??[])usedFonts.add(font);
     for(const kind of gameScript?.shaderPresets??[])bakeShaderPreset(kind,images);
     let scriptHost, scriptBorder=gameScript?.scriptBorder,roomTileSensing=tileSensing;
     const tileCells=new Map();
@@ -647,7 +650,6 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         sprites[scriptHost]={clips:{},program:script.events,physics:props(undefined,'none'),
           width:1,height:1,layer:0,animation:'default',team:0};
         for (const sprite of script.dependencies) includeSprite(sprite);
-        for (const font of script.fontUses) usedFonts.add(font);
         await includeBackgrounds(script.backgroundUses);
         for (const kind of script.shaderPresets) bakeShaderPreset(kind,images);
       }
@@ -727,7 +729,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
           includeSprite(host);
           entities.push({x:(x+.5)*size,y:(y+.5)*size,sprite:host,...(tileMark?{tileMark}:{}),
             persistence:settings.persistRemoval?`tile/${index}/${x}/${y}`:null,
-            conditions:gates,layer:order,physics:physics.mode==='none'?{...physics,mode:'sensor'}:physics});
+            conditions:gates,layer:order,physics:physics.mode==='none'&&!tile.inert?{...physics,mode:'sensor'}:physics});
         }else if (bakedCell) {
           const col = Math.floor(x/chunkSize)*chunkSize, row = Math.floor(y/chunkSize)*chunkSize;
           const image = `layer/${index}/${col}/${row}`;
@@ -792,8 +794,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       bakeShaderPreset(shader.kind,images);
     }
     images.set('ui/font',font);
-    if(font.layout||usedFonts.size)images.set('ui/font-fallback',builtinFont);
-    for(const id of usedFonts)images.set('ui/font/'+id,await loadFont(id));
+    if(font.layout||hudFonts.size)images.set('ui/font-fallback',builtinFont);
+    for(const id of hudFonts)images.set('ui/font/'+id,await loadFont(id));
     for(const [id,image] of itemIcons)images.set(id,image);
     const exits={};
     for(const [edge,exit] of Object.entries(roomExits.get(id))){

@@ -1,6 +1,6 @@
 import {assetGroups,assetKinds,tagList,tileAssetTitle} from './asset-types.mjs';
 import {projectBasename,resourceName} from './resource-name.mjs';
-import {initialTileScript,tileScriptPath,tileStartsAnimated} from './tile-script.mjs';
+import {initialTileScript,tileScriptPath,tileStartsAnimated,tileTagFlags} from './tile-script.mjs';
 import {encodeCbor} from './cartridge.mjs';
 import {inspectBitfont,previewRoomArt,previewTiles} from './compiler.mjs';
 import {readAseprite} from './ase.mjs';
@@ -46,12 +46,14 @@ export async function prepareAssetUpload(project, store, upload) {
       let id=key;
       for(let suffix=2;Object.hasOwn(tiles,id);suffix++)id=key+'_'+suffix;
       tiles[id]=imports[id]={source:path,title:tileAssetTitle(title,tag),setPrefix:prefix,tag,physics:{mode:upload.tileCollision===false?'none':'static'}};
-      if(tag.includes(':fluid:')&&upload.tileCollision!==false)tiles[id].physics={};
+      const flags=tileTagFlags(tag);
+      if(flags.includes('inert'))tiles[id].physics={mode:'none'};
+      else if(flags.includes('fluid')&&upload.tileCollision!==false)tiles[id].physics={};
     }
-    const variants=await previewTiles(imports,project.tileSize??24,read);
+    await previewTiles(imports,project.tileSize??24,read);
     for(const [id,config] of Object.entries(imports))if(tileStartsAnimated(config)){
       const unit=encodeCbor(initialTileScript(config));
-      for(let index=0;index<variants[id].variants.length;index++)pending.set(tileScriptPath(id,index),unit);
+      pending.set(tileScriptPath(id),unit);
     }
   }else if(kind==='font'){
     const fonts=project.bitfonts??={};

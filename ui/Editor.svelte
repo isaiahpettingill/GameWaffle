@@ -111,9 +111,8 @@
     return id;
   }
   let shaderDefinitions=$state.raw({});
-  let gameScript=$state.raw(null), gameCode=$state(false), codeTile=$state(''), codeVariant=$state(0), codeSpriteId=$state('');
+  let gameScript=$state.raw(null), gameCode=$state(false), codeTile=$state(''), codeSpriteId=$state('');
   const codeSprite=$derived(project?.sprites?.[codeSpriteId]);
-  let editTileVariant=$state('0');
   const activeTileCode=$derived(!gameCode&&Boolean(codeTile));
   const gameFlags=$derived({...project?.flags,...gameScript?.declarations?.flags});
   const gameGlobals=$derived({...project?.variables,...gameScript?.declarations?.globals});
@@ -147,8 +146,7 @@
   const codeRoom=$derived(project?.rooms[codeRoomId]);
   const activeRoomCode=$derived(!gameCode&&!activeTileCode&&Boolean(codeRoom));
   const roomScripts=$derived(Object.entries(project?.rooms??{}).map(([id,room])=>({id,title:room.title??id})));
-  const tileScripts=$derived(Object.entries(project?.tiles??{}).flatMap(([id,tile])=>
-    (tileArt[id]??[]).map((_,variant)=>({id,variant,title:(tile.title??tile.tag??id)+' · Variant '+(variant+1)}))));
+  const tileScripts=$derived(Object.entries(project?.tiles??{}).map(([id,tile])=>({id,title:tile.title??tileLabel(id)})));
   const entityScripts=$derived(Object.entries(project?.sprites??{}).map(([id,sprite])=>({id,title:sprite.title??id})));
   const authoringView=$derived(tab==='room'||tab==='blocks');
   const hasInspector=$derived(tab==='room'||(tab==='assets'&&assetKind==='tile'));
@@ -721,14 +719,17 @@
     if(!await selectGameScript())return;
     openTab(tab==='blocks'?'blocks':'game');
   }
-  async function openTileScript(id,variant){
-    if(!tileArt[id]?.[variant]||!await finishScript())return false;
-    gameCode=false;codeTile=id;codeVariant=variant;
+  async function openTileScript(id){
+    const definition=project.tiles?.[id];
+    if(!definition||!await finishScript())return false;
+    if(tab==='blocks'&&codeTile===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
+    gameCode=false;codeTile=id;
+    sidebarSelection={kind:'tileset',id:definition.source};
     openTab('blocks');return true;
   }
-  async function selectScriptFile(kind,id,variant){
+  async function selectScriptFile(kind,id){
     if(kind==='game')return openGameScript();
-    if(kind==='tile')return openTileScript(id,variant);
+    if(kind==='tile')return openTileScript(id);
     return kind==='room'?selectRoomScript(id):selectEntityScript(id);
   }
   async function chooseDefinition(id){
@@ -757,10 +758,10 @@
     openTab('assets');
   }
   async function selectTileset(path,id){
+    if(tab==='blocks')return openTileScript(tileSets[path].includes(codeTile)?codeTile:id);
     sidebarSelection={kind:'tileset',id:path};
     openTiles();
     tileId=id;
-    editTileVariant='0';
     await tick();
     assetLibrary?.select(path);
   }
@@ -960,6 +961,7 @@
     return sets;
   }
   function setName(path){return project.assetInfo?.[path]?.name??path.split('/').pop().replace(/\.[^.]+$/,'');}
+  function tileLabel(id){return project.tiles?.[id]?.tag?.split(':')[0].trim()||project.tiles?.[id]?.title||id;}
   function selectSource(path,file=null){
     importFile=file;newSource=path;assetError='';
     if(!newId)newId=path.split('/').at(-1).replace(/\.[^.]+$/,'');
@@ -1097,10 +1099,8 @@
   }
   async function openLibraryAsset(link){
     if(link.kind==='sprite')openDefinition(link.id);
-    else if(link.kind==='tile'){
-      tileId=link.id;editTileVariant='0';assetKind='tile';
-      if(innerWidth<=1100)mobilePane='Settings';
-    }else if(link.kind==='font')bitfontsPanel?.open(link.id);
+    else if(link.kind==='tile')openTileScript(link.id);
+    else if(link.kind==='font')bitfontsPanel?.open(link.id);
   }
   async function editSourceFile(path){
     error='';
@@ -1285,9 +1285,9 @@
             <button type="button" disabled={busy||!room} onclick={startInlinePlaytest}><Play size={15}/>Play room…</button>
           </div>
         {#if gameCode||activeTileCode||activeRoomCode||codeSpriteId}
-          {#key (gameCode?'game':activeTileCode?'tile:'+codeTile+':'+codeVariant:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={activeRoomCode} isGame={gameCode} isTile={activeTileCode} variant={codeVariant}
-            title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile&&tile.variant===codeVariant)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
-            {roomScripts} {entityScripts} {tileScripts} tilePreview={activeTileCode?tileArt[codeTile]?.[codeVariant]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
+          {#key (gameCode?'game':activeTileCode?'tile:'+codeTile:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={activeRoomCode} isGame={gameCode} isTile={activeTileCode}
+            title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
+            {roomScripts} {entityScripts} {tileScripts} tilePreview={activeTileCode?tileArt[codeTile]?.[0]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
             actorDefinition={gameCode||activeTileCode||activeRoomCode?null:codeSprite} newActor={!gameCode&&!activeTileCode&&!Object.hasOwn(JSON.parse(savedProject)[activeRoomCode?'rooms':'sprites']??{},activeRoomCode?codeRoomId:codeSpriteId)} onBeforeSave={async()=>!dirty||await saveProject()} onFileEdit={recordFile} onNewEvent={newEvent} onNewField={newScriptField}
             hasLegacyMovement={Object.values(project.rooms).some(room=>room.entities.some(entity=>entity.sprite===codeSpriteId&&entity.standardMovement))}
             initialMovement={roomView} onMovementPreset={({replaceLegacy})=>{
@@ -1467,13 +1467,12 @@
         {/if}
       {:else}
         <div class="heading row"><h2>Tile script</h2></div>
-        {#if tileArt[tileId]?.length}
-          {@const variant=Math.min(Number(editTileVariant),tileArt[tileId].length-1)}
-          <div class="row">
-            <SearchSelect label="Tile script variant" value={String(variant)}
-              options={tileArt[tileId].map((_,index)=>({value:String(index),label:'Variant '+(index+1)}))}
-              onChange={value=>editTileVariant=value}/>
-            <button class="primary" onclick={()=>openTileScript(tileId,variant)}>Edit tile script</button>
+        {#if tile}
+          <div class="tile-script-actions">
+            <SearchSelect label="Tile tag" value={tileId}
+              options={tileSets[tile.source].map(id=>({value:id,label:tileLabel(id)}))}
+              onChange={value=>tileId=value}/>
+            <button class="primary" onclick={()=>openTileScript(tileId)}>Edit tile script</button>
           </div>
         {/if}
       {/if}
@@ -1557,6 +1556,7 @@
   {/if}
 {/if}
 <style>
+  .tile-script-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem;align-items:end;}
   .layer-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.25rem}
   .room-script-link{margin-bottom:.45rem}
   .update-panel{display:grid;gap:.45rem;padding:.55rem .75rem}.update-panel strong{min-width:8rem}

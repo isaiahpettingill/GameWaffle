@@ -133,15 +133,21 @@ end
 
 ## Health and physics objects
 
-In an entity script, use **Combat → Show health bar** to display that entity’s health above its sprite. Bars start off. Pick the fill and background colors, or pass hex colors in text. The bar fills relative to **Starting health** in the entity’s physics settings.
+In **Combat**, use **Set health** for an exact amount, **Damage** to subtract health, and **Heal** to add it. Health stays between zero and **Set max health**. Reaching zero runs the entity’s destroy handler and its respawn rules. **Show health bar** draws the entity’s health above its sprite.
 
 ```ruby
 on start
+  set_entity_max_health(entity.id, 5)
+  set_health(entity.id, 5)
   set_health_bar(true, "#a6e3a1", "#313244")
+end
+
+on take damage
+  global_real.last_hit = entity.damage_amount
 end
 ```
 
-A **Dynamic** body can be pushed by another moving body. A **Breakable** body stays in place until its health reaches zero. Under **Entities**, use **Push entity** to apply an impulse to a dynamic body, **Damage entity** and **Heal entity** to adjust health, or **Break entity** to run the normal damage and destroy events immediately. Configure respawn rules on the entity or instance.
+**When I take damage** runs for a hit, with its exact amount in **Damage amount**. Use `set_health(entity.id, 0)` to go directly to the destroy handler. A **Breakable** body stays in place until its health reaches zero. Use **Motion → Push** to apply an impulse to a dynamic body.
 
 ## Script constants
 
@@ -192,7 +198,7 @@ end
 
 ## HUD text
 
-Under **Text**, use **Draw HUD text** to give a label a font, a screen anchor, and pixel offsets. Use the same name to update the label or remove it with **Hide HUD element**. Right and bottom offsets move the text inward from those edges. Use **Set HUD font** to choose the font for counters, dialogue, and menus. The font pickers list bitfonts registered in Assets.
+Under **Text & HUD**, use **Draw HUD text** to give a label a font, a screen anchor, and pixel offsets. Use the same name to update the label or remove it with **Hide HUD element**. Text, sprites, counters, bars, icons, and the HUD font and text color carry across room changes. Right and bottom offsets move text inward from those edges. Use **Set HUD font** to choose the font for counters, dialogue, and menus.
 
 ```ruby
 on start
@@ -205,7 +211,7 @@ end
 
 Use **Text & HUD → Set text color** or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
 
-Use **Text & HUD → Draw HUD sprite** to put an animated sprite on the HUD by name. Draw it once in the Game script to keep it across rooms and save loads. Reuse its name to update its position or image, or call `hide("portrait")` to remove it. The anchor sets the origin for the offsets, and scale is a whole-number pixel multiplier from 1 to 8.
+Use **Text & HUD → Draw HUD sprite** to put an animated sprite on the HUD by name. Draw it once to keep it across rooms and save loads. Reuse its name to update its position or image, or call `hide("portrait")` to remove it. The anchor sets the origin for the offsets, and scale is a whole-number pixel multiplier from 1 to 8.
 
 ```ruby
 on game startup

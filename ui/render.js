@@ -411,7 +411,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
         const {title,options,selected,controls}=snapshot.menu, rows=Math.max(1,Math.min(8,visibleRows-2)), start=Math.max(0,selected-rows+1);
         const clip=value=>[...value].slice(0,columns).join('');
         lines=[clip(title),...options.slice(start,start+rows).map((label,i)=>clip((i+start===selected?'> ':'  ')+label)), clip(controls)];
-      }else lines=[...dialogue_lines(snapshot.dialog,columns).split('\n').slice(0,Math.max(1,visibleRows-1)),'[A]'];
+      }else lines=[...dialogue_lines(snapshot.dialog,columns).split('\n').slice(0,Math.max(1,visibleRows-1)),snapshot.dialogControls??'A: Continue'];
       y=Math.max(0,height-lines.length*glyphHeight-10);
       ctx.fillRect(1,y,width-2,height-y-1);
       for(const line of lines){text(line,4,y+1);y+=glyphHeight;}

@@ -14,10 +14,10 @@
   import {formatScript,locations,parseScript,replaceScriptConstants} from '../src/wafflescript.mjs';
   let modules=$state([]),selected=$state(''),newModule=$state(''),dialog=$state('');
   let preset=$state('platformer'),dynamic=$state(false),replaceLegacy=$state(false),dialogError=$state('');
-  const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':isTile?'./api/tile-script/'+encodeURIComponent(sprite)+'/'+variant:(isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
+  const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':(isTile?'./api/tile-script/':isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
   let textHost,textEditor,original;
-  let { sprite, isRoom=false, isGame=false, isTile=false, variant=0, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
-  const baseFile=$derived(isGame?'game':isTile?'tile:'+sprite+':'+variant:(isRoom?'room:':'entity:')+sprite);
+  let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
+  const baseFile=$derived(isGame?'game':(isTile?'tile:':isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
   const registry=()=>({localization,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
   let timer,pendingSave,editNumber=0,saving=$state(false);
@@ -116,13 +116,13 @@
     const next=picker.value;
     if(next===currentFile)return;
     picker.value=currentFile;
-    const [kind,id,variant]=next.split(':');
+    const [kind,id]=next.split(':');
     if(next===baseFile){await selectBase();return;}
     if(kind==='module'){
       if(!await flush())return;
       selected=id;
       await open(sprite);
-    }else await onSelectFile(kind,id,Number(variant));
+    }else await onSelectFile(kind,id);
   }
   export async function flush(){
     while(ready&&dirty){
@@ -285,7 +285,7 @@
             {#each entityScripts as {id,title}}<option value={'entity:'+id}>{title}</option>{/each}
           </optgroup>{/if}
           {#if tileScripts.length}<optgroup label="Tile scripts">
-            {#each tileScripts as {id,variant,title}}<option value={'tile:'+id+':'+variant}>{title}</option>{/each}
+            {#each tileScripts as {id,title}}<option value={'tile:'+id}>{title}</option>{/each}
           </optgroup>{/if}
           {#if modules.length}<optgroup label="Modules">
             {#each modules as name}<option value={'module:'+name}>{name}.ws</option>{/each}

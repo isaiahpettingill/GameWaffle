@@ -67,6 +67,11 @@ async function checkFormRows(page,view){
 (async()=>{
 const fixture=await fs.mkdtemp(path.join(os.tmpdir(),'gw-editor-'));
 const project=path.join(fixture,'demo art');await fs.cp('demo',project,{recursive:true});
+const ledgePath=path.join(project,'assets/tiles/ledge.aseprite');
+const ledgeArt=await fs.readFile(ledgePath), ledgeTag=ledgeArt.indexOf('Ledge:mirror-x:');
+assert.ok(ledgeTag>=0);
+ledgeArt.write('Top:mirror-all:',ledgeTag,'ascii');
+await fs.writeFile(ledgePath,ledgeArt);
 const openLog=process.platform==='linux'&&!process.env.TERMUX_VERSION?path.join(fixture,'opened-asset'):null;
 const studioEnv={...process.env,HOME:fixture};
 if(openLog){
@@ -288,6 +293,12 @@ for(const width of [1280,800,390,320]){
     const crate=page.locator('.map .tile-list').getByRole('button',{name:'crate',exact:true});
     await crate.click();
     assert.equal(await crate.getAttribute('aria-pressed'),'true','Switch to another tile on the first click');
+    await page.locator('.map .tile-list').getByRole('button',{name:'ledge',exact:true}).click();
+    const ledgeVariants=page.getByRole('group',{name:'Tile variants'});
+    assert.equal(await ledgeVariants.getByRole('button',{name:/^Variant \d/}).count(),4);
+    const flippedLedge=ledgeVariants.getByRole('button',{name:'Variant 4',exact:true});
+    await flippedLedge.click();
+    assert.equal(await flippedLedge.getAttribute('aria-pressed'),'true');
     await tile.click();
     assert.equal(await tile.getAttribute('aria-pressed'),'true','Select the tile on the first click');
     await roomMap.scrollIntoViewIfNeeded();
@@ -1220,9 +1231,10 @@ await pastedDrawText.waitFor();
 await authoring.keyboard.press('Control+z');
 await pastedStack.waitFor({state:'detached'});
 assert.equal(await pastedDrawText.count(),0,'Undo removes the whole pasted group');
-await scriptFile.selectOption('tile:water:0');
-await until('Tile script picker',async()=>await scriptFile.inputValue()==='tile:water:0');
-await authoring.getByRole('img',{name:/Preview of .*Variant 1/}).waitFor();
+await authoring.locator('.project').getByRole('button',{name:'water',exact:true}).click();
+await until('Tileset sidebar opens the tag script in Code',async()=>await scriptFile.inputValue()==='tile:water');
+assert.equal(await scriptFile.locator('option[value^="tile:water"]').count(),1);
+await authoring.getByRole('img',{name:/Preview of /}).waitFor();
 const tileCode=authoring.getByRole('region',{name:'Tile code'});
 await checkPalette(tileCode,tileCode.locator('.block-workspace'),'Tiles',{includes:['reporter_tile_touching','entity_on_tile_top','set_tile_playback','set_tile_friction']});
 await tileCode.getByRole('button',{name:'Fit blocks',exact:true}).click();
@@ -1242,7 +1254,7 @@ await authoring.locator('.cm-content').fill(`on init
 end
 `);
 await until('Tile playback saved',async()=>{
-  const unit=await(await authoring.request.get(url+'/api/tile-script/water/0')).json();
+  const unit=await(await authoring.request.get(url+'/api/tile-script/water')).json();
   return unit.events?.init?.[0]?.body?.[2]?.mode==='still';
 });
 await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
@@ -1281,7 +1293,9 @@ const entityWorkspace=entityCode.locator('.block-workspace');
 const entityCategories=await entityWorkspace.locator('.blocklyToolboxCategoryLabel').allTextContents();
 assert.ok(!entityCategories.includes('Legacy items'));
 await checkPalette(entityCode,entityWorkspace,'Control',{includes:['return','break','continue']});
-await checkPalette(entityCode,entityWorkspace,'Combat',{includes:['fire_projectile','damage','damage_entity'],excludes:['fire']});
+await checkPalette(entityCode,entityWorkspace,'Combat',{includes:['fire_projectile','damage','damage_entity','set_health','damage_amount'],excludes:['fire','break_entity']});
+await checkPalette(entityCode,entityWorkspace,'Entities',{includes:['edit_entity_tag','set_entity_field','entity_is_player'],
+  excludes:['add_component','remove_component','set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string']});
 for(const [category,type] of [['Control','if'],['Math & logic','arithmetic']]){
   const flyout=await openPalette(entityCode,entityWorkspace,category);
   assert.equal(await flyout.locator('.blocklyBlockCanvas > .waffle_'+type).count(),1);
@@ -1298,6 +1312,13 @@ await authoring.locator('.cm-content').fill(`on tick
     local_real.scale = 2 + 0.5
   end
 end
+on a
+  set_entity_real(entity.id, "weight", 0.25)
+  remove_component(entity.id, "body")
+end
+on take damage
+  local_real.hit = entity.damage_amount
+end
 `);
 await until('Sensing and operators saved from text',async()=>{
   const unit=await(await authoring.request.get(url+'/api/script/maker')).json();
@@ -1307,10 +1328,20 @@ await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
 const canvas=authoring.locator('.block-workspace:visible .blocklyBlockCanvas:not(.blocklyFlyout *)');
 for(const type of ['camera_touching_edge','tile_touching','string_letter','string_join','math_mod'])
   await canvas.locator('.waffle_reporter_'+type).waitFor();
+await canvas.locator('.waffle_edit_entity_tag').getByText('Remove',{exact:true}).waitFor();
+await canvas.locator('.waffle_damage_amount').waitFor();
 const tileContact=canvas.locator('.waffle_reporter_tile_touching');
 await tileContact.locator('.waffle_self').getByText('This entity',{exact:true}).waitFor();
 await tileContact.locator('.blocklyDropdownText').filter({hasText:/any\s+side/}).waitFor();
 await authoring.getByRole('button',{name:'Fit blocks',exact:true}).click();
+const entitySetter=canvas.locator('.waffle_set_entity_field');
+await entitySetter.locator('.blocklyDropdownText').getByText('real',{exact:true}).click();
+await authoring.getByRole('listbox').getByRole('option',{name:'boolean',exact:true}).click();
+await entitySetter.locator('.waffle_bool').waitFor();
+await until('Changing a field type updates its value shadow and WaffleScript',async()=>{
+  const unit=await(await authoring.request.get(url+'/api/script/maker')).json();
+  return unit.events?.a?.[0]?.op==='set_entity_boolean'&&unit.events.a[0].value===false&&unit.events.a[1]?.op==='remove_component';
+});
 await canvas.locator('.waffle_arithmetic .waffle_integer .blocklyNumberField').click();
 const inlineNumber=authoring.locator('.blocklyHtmlInput');
 await inlineNumber.fill('2.75');
@@ -1476,6 +1507,8 @@ const projectSidebar=authoring.locator('.project');
 await projectSidebar.getByRole('button',{name:'Pump Hall',exact:true}).click();
 await projectSidebar.getByRole('button',{name:'maker',exact:true}).click();
 await authoring.getByLabel('Place as',{exact:true}).selectOption({label:'Player 3'});
+const placeAs=authoring.getByLabel('Place as',{exact:true});
+assert.equal(await placeAs.evaluate(select=>getComputedStyle(select.parentElement).whiteSpace),'nowrap');
 await authoring.getByLabel('Room map',{exact:true}).click();
 await until('Place a connected player and write its Room script',async()=>{
   const script=await(await authoring.request.get(url+'/api/room-script/arena')).json();
@@ -1484,6 +1517,13 @@ await until('Place a connected player and write its Room script',async()=>{
   return player&&rows.some(row=>row.op==='instance_property'&&row.instance===player.instance&&
     row.name==='spawn_when_connected'&&row.value===true);
 });
+await workspaceTabs.getByRole('button',{name:'Assets',exact:true}).click();
+await projectSidebar.getByRole('button',{name:'water',exact:true}).click();
+const tileTag=await authoring.getByRole('button',{name:'Tile tag',exact:true}).boundingBox();
+const editTile=await authoring.getByRole('button',{name:'Edit tile script',exact:true}).boundingBox();
+assert.ok(tileTag&&editTile&&Math.abs(tileTag.y+tileTag.height-editTile.y-editTile.height)<1);
+await assetLibrary.locator('.asset').filter({hasText:'water.aseprite'}).click();
+await until('Tileset asset opens the tag script',async()=>await scriptFile.inputValue()==='tile:water');
 await authoring.close();
 console.log('Passed authoring, Blocks/Text round trips, shader node canvas and wiring, Shaders tab imports, and room gradient scripts');
 

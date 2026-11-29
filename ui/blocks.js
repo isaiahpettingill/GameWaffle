@@ -25,9 +25,8 @@ const groups = {
   motion: {name:'Motion',color:'#315d99',commands:['velocity','entity_velocity','set_position','move_by','move_entity',
     'force','force_entity','impulse','push_entity','set_entity_friction','apply_gravity','jump_force','jump','walk','chase']},
   entities: {name:'Entities',color:'#337479',commands:['spawn','clone_entity','delete_clone','remove_self','remove_entity','set_entity_visible',
-    'set_respawn','respawn_when','set_entity_persistence','set_entity_always_active','add_component','remove_component',
-    'set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string']},
-  combat: {name:'Combat',color:'#933c56',commands:['damage','damage_entity','heal_entity','break_entity','fire_projectile',
+    'set_respawn','respawn_when','set_entity_persistence','set_entity_always_active']},
+  combat: {name:'Combat',color:'#933c56',commands:['set_health','damage_entity','heal_entity','damage','fire_projectile',
     'set_entity_team','set_entity_max_health','set_health_bar']},
   tile: {name:'Tiles',color:'#784f89',commands:tileCommands},
   world: {name:'Room',color:'#345d79',commands:['room','set_room_border','set_room_gravity','checkpoint','retry_checkpoint']},
@@ -45,8 +44,13 @@ const groups = {
 };
 // Older commands still need styling when existing code is opened or pasted.
 const legacyInventory=['show_inventory','use_selected_item','give','take','give_player','take_player','count_player','use_player_item','item_icon'];
-const commandStyles = {release_camera:'camera',fire:'combat',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
+const entityFieldTypes={integer:0,real:{real:0},boolean:false,string:''};
+const entityFieldCommand='waffle_set_entity_field',entityTagCommand='waffle_edit_entity_tag';
+const entityFieldKind=Object.fromEntries(Object.keys(entityFieldTypes).map(kind=>['set_entity_'+kind,kind]));
+const entityTagAction={add_component:'Add',remove_component:'Remove'};
+const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'combat',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
   ...Object.fromEntries(legacyInventory.map(id=>[id,'collections'])),
+  ...Object.fromEntries([...Object.keys(entityFieldKind),...Object.keys(entityTagAction)].map(id=>[id,'entities'])),
   ...Object.fromEntries(Object.entries(groups).flatMap(([style,group])=>(group.commands??[]).map(id=>[id,style])))};
 const eventLabels = {
   start:'room starts', game_startup:'game starts', use_item:'an item is used', restored:'a save loads', tick:'every tick',
@@ -379,6 +383,28 @@ for(const [id,[,fields]] of Object.entries(Blocks)){
     this.jsonInit(spec);
   }};
 }
+Blockly.Blocks[entityFieldCommand]={init(){
+  this.jsonInit({message0:'On %1\nset %2 field %3 to %4',style:'entities',inputsInline:true,
+    previousStatement:'waffle',nextStatement:'waffle',args0:[
+      {type:'input_value',name:'entity',check:'WaffleValue'},
+      {type:'field_dropdown',name:'kind',options:Object.keys(entityFieldTypes).map(kind=>[kind==='string'?'text':kind,kind])},
+      {type:'field_input',name:'field',text:'score'},
+      {type:'input_value',name:'value',check:'WaffleValue'},
+    ]});
+  this.getField('kind').setValidator(kind=>{
+    if(kind!==this.getFieldValue('kind'))this.getInput('value').connection.setShadowState(slot(entityFieldTypes[kind]).shadow);
+    return kind;
+  });
+}};
+Blockly.Blocks[entityTagCommand]={init(){
+  const data=registry(this);
+  this.jsonInit({message0:'%1 tag %2 on %3',style:'entities',inputsInline:true,
+    previousStatement:'waffle',nextStatement:'waffle',args0:[
+      {type:'field_dropdown',name:'operation',options:Object.entries(entityTagAction).map(([op,label])=>[label,op])},
+      menu('component',()=>data.components,'Choose tag',()=>data.componentsLabels),
+      {type:'input_value',name:'entity',check:'WaffleValue'},
+    ]});
+}};
 for(const [id,field,list,empty] of [
   ['pressed','pressed','actions','Select action'],['released','released','actions','Select action'],
   ['action','action','actions','Select action'],['item','item','items','Register an item'],
@@ -445,7 +471,7 @@ const reporterChoices=(group,namedEntity=false)=>Object.entries(reporters).filte
       (type,value)=>type==='entity'&&namedEntity?namedEntitySlot():(type==='numeric'?numericSlot:slot)(value)),
   }));
 const entityChoices=(style,hasTileContext)=>Object.entries(entityQueries)
-  .filter(([id])=>entityQueryStyle(id)===style&&(id!=='on_tile_top'||hasTileContext))
+  .filter(([id])=>id!=='is_player'&&entityQueryStyle(id)===style&&(id!=='on_tile_top'||hasTileContext))
   .map(([id,[,,params]])=>({
     ...block(entityBlockName(id)),
     fields:Object.fromEntries(params.flatMap(([type,value],index)=>Array.isArray(type)?[[argumentInput(index),value]]:[])),
@@ -464,7 +490,7 @@ const commands = (style,scope,pixelUnits) => (groups[style].commands??[])
   kind:'block',type:commandType(id),
   fields:Object.fromEntries(Blocks[id][1].filter(([,type])=>Array.isArray(type)).map(([key,,fallback])=>[key,fallback])),
   inputs:Object.fromEntries(Blocks[id][1].filter(([name,type])=>valueInput(type)||name===messageInputs[id])
-    .map(([key,type,value,optional])=>[key,key==='entity'?value?.actor==='id'&&!scope?.roomScript?slot(value):namedEntitySlot()
+    .map(([key,type,value,optional])=>[key,key==='entity'?value?.actor==='id'&&!scope?.roomScript&&!scope?.gameScript?slot(value):namedEntitySlot()
       :id==='follow_player'?{shadow:playerShadow(value)}
       :colorInput(id,key)?colorSlot(value):(type==='number'?numericSlot:slot)(optional?null:physicsArgumentDefault(id,key,value,pixelUnits))])),
 }));
@@ -495,7 +521,11 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       block('math_unary',{operation:'sin'},{left:{real:45}}),block('math_binary',{operation:'pow'},{left:{real:2},right:{real:2}}),
       block('conversion',{operation:'to_real'},{left:0},numericSlot),block('none')],
     motion:isRoom?[]:[block('grounded')],
-    entities:[...(!isRoom?[block('self'),block('actor',{actor:'x'}),block('actor_real',{actor:'x_real'}),
+    combat:isRoom||isGame?[]:[block(isTile?'tile_event':'world_event',{event:'damage'}),block('damage_amount')],
+    entities:[{kind:'block',type:'waffle_entity_is_player',inputs:{arg0:namedEntitySlot()}},
+      {kind:'block',type:entityFieldCommand,inputs:{entity:namedEntitySlot(),value:slot(0)}},
+      {kind:'block',type:entityTagCommand,inputs:{entity:namedEntitySlot()}},
+      ...(!isRoom?[block('self'),block('actor',{actor:'x'}),block('actor_real',{actor:'x_real'}),
       block('actor_condition',{actor:'moving'}),block('for_contact'),block('contact_entity')]:[]),...(!isTile?[block('last_clone')]:[])],
     shaders:isRoom||isModule?[block('apply_shaders'),...(!isGame?[block('apply_background_shaders')]:[]),block('shader_pass')]:[],
     text:[...(isGame?[block('define_menu'),block('menu_option')]:[]),
@@ -507,7 +537,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       }))],
   };
   const custom={variables:'WAFFLE_VARIABLES',routines:'WAFFLE_ROUTINES'};
-  const startersFirst=['events','input','shaders'];
+  const startersFirst=['events','input','entities','combat','shaders'];
   return Object.keys(groups).flatMap(style=>{
     if(custom[style])return [{...category(style,[]),custom:custom[style]}];
     const blocks=choices[style]??[], statements=commands(style,scope,pixelUnits);
@@ -978,6 +1008,13 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           if(body)inputs.otherwise={block:body};
         }
       } else if (Object.hasOwn(Blocks,op)) {
+        if(Object.hasOwn(entityFieldKind,op)){
+          type=entityFieldCommand;
+          fields.kind=entityFieldKind[op];
+        }else if(Object.hasOwn(entityTagAction,op)){
+          type=entityTagCommand;
+          fields.operation=op;
+        }
         for (const [key,type,fallback,optional] of Blocks[op][1]) {
           const initial=physicsArgumentDefault(op,key,fallback,currentReferences.pixelUnits);
           if(op==='follow_player' && typeof (data[key]??fallback)==='number')inputs[key]={shadow:playerShadow(data[key]??fallback)};
@@ -996,7 +1033,8 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     for (let block=first;block;block=block.getNextBlock()) {
       const kind=block.type.slice(7);
       const messageBlock=kind.endsWith('_text')&&Object.hasOwn(messageInputs,kind.slice(0,-5));
-      const op=messageBlock?kind.slice(0,-5):kind;
+      const op=block.type===entityFieldCommand?'set_entity_'+block.getFieldValue('kind'):
+        block.type===entityTagCommand?block.getFieldValue('operation'):messageBlock?kind.slice(0,-5):kind;
       const field=key=>block.getFieldValue(key);
       const value=(key,fallback)=>block.getInputTargetBlock(key) ? readValue(block.getInputTargetBlock(key)) : fallback;
       const stack=key=>decodeStack(block.getInputTargetBlock(key));
@@ -1120,6 +1158,14 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
 
   function upgradeBlock(block){
     if(!block||typeof block!=='object')return;
+    const command=block.type?.slice(7);
+    if(Object.hasOwn(entityFieldKind,command)){
+      block.type=entityFieldCommand;
+      block.fields={...block.fields,kind:entityFieldKind[command]};
+    }else if(Object.hasOwn(entityTagAction,command)){
+      block.type=entityTagCommand;
+      block.fields={...block.fields,operation:command};
+    }
     if(block.type==='waffle_actor'&&block.fields?.actor==='id'){
       block.type='waffle_self';
       delete block.fields.actor;

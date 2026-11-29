@@ -740,6 +740,8 @@ pub struct Snapshot<'a> {
     pub focus: Option<[f32; 2]>,
     pub viewport: [i32; 4],
     pub dialog: Option<&'a str>,
+    #[serde(rename = "dialogControls", skip_serializing_if = "Option::is_none")]
+    pub dialog_controls: Option<&'a str>,
     pub menu: Option<&'a Menu>,
     #[serde(rename = "hudFont", skip_serializing_if = "str::is_empty")]
     pub hud_font: &'a str,
