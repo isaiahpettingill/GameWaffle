@@ -206,6 +206,7 @@ export const Opcodes = Object.freeze({
   restart_room_track:154,
   set_text_color:155,
   set_health:156,
+  next_entity:157,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
 export const collectionCommands=['inventory_append','inventory_remove','inventory_set','inventory_create_child','inventory_remove_child','array_append','array_set','array_remove'];
@@ -250,9 +251,11 @@ export const readings=readingNames.filter(name=>['integer','boolean'].includes(a
 export const realReadings=readingNames.filter(name=>actorReadings[name]==='real');
 export const stringReadings=readingNames.filter(name=>actorReadings[name]==='string');
 
+export const cloneScopes=['all','non_clones','clones'];
+export const entityGroups=['of_type','with_tag','clones_of'];
 export const entityQueries = {
-  named: ['Placed entity named %1','integer',[['string','enemy']]],
-  nearest: ['Nearest entity tagged %1 within %2 px','integer',[['string','enemy'],['number',96]]],
+  original_named: ['Placed original named %1','integer',[['string','enemy']]],
+  nearest_tagged: ['Nearest %3 tagged %1 within %2 px','integer',[['string','enemy'],['number',96],[cloneScopes,'all']]],
   exists: ['Entity %1 exists?','boolean',[['integer',0]]],
   has: ['Entity %1 has tag %2?','boolean',[['integer',0],['string','enemy']]],
   x: ['X position of entity %1','real',[['integer',0]]],
@@ -270,13 +273,16 @@ export const entityQueries = {
   has_property: ['Entity %1 has property %2?','boolean',[['integer',0],['string','ready']]],
   on_tile_top: ['Entity %1 touches the top of this tile?','boolean',[['integer',0]]],
   is_clone: ['Entity %1 is a clone?','boolean',[['integer',0]]],
-  clone_source: ['Source of clone %1','integer',[['integer',0]]],
+  clone_source: ['Direct source of clone %1','integer',[['integer',0]]],
   mass: ['Mass of entity %1','real',[['integer',0]]],
   touching_me: ['Am I touching %1?','boolean',[['integer',0]]],
   touching_my_side: ['Is %1 touching my %2 side?','boolean',[['integer',0],[['left','right','top','bottom'],'left']]],
   is_type: ['Entity %1 is type %2?','boolean',[['integer',0],['string','']]],
 };
-export const entityQueryAliases = {find:'named',touching:'touching_me'};
+export const entityQueryAliases = {find:'original_named',named:'original_named',nearest:'nearest_tagged',touching:'touching_me'};
+export function entityQueryFor(name,args){
+  return {name:Object.hasOwn(entityQueryAliases,name)?entityQueryAliases[name]:name,args:name==='nearest'&&args.length===2?[...args,'all']:args};
+}
 export const nextContactQuery = 24;
 
 

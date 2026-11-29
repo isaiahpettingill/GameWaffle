@@ -63,9 +63,10 @@ assert.throws(()=>compileScript(parseScript('proc spin()\nspin()\nend')),/Recurs
 assert.throws(()=>compileScript(parseScript('def invalid(n)\nreturn typo\nend')),/parameter/);
 assert.throws(()=>parseScript('on tick\n jump(\nend'),e=>e.from===14);
 for(const keyword of ['break','continue']){
-  assert.throws(()=>compileScript(parseScript(`on tick\n  ${keyword}\nend`)),/inside a repeat or while loop/);
-  assert.throws(()=>compileScript(parseScript(`proc helper()\n  ${keyword}\nend\non tick\n  repeat 1\n    helper()\n  end\nend`)),/inside a repeat or while loop/);
+  assert.throws(()=>compileScript(parseScript(`on tick\n  ${keyword}\nend`)),/inside a loop/);
+  assert.throws(()=>compileScript(parseScript(`proc helper()\n  ${keyword}\nend\non tick\n  repeat 1\n    helper()\n  end\nend`)),/inside a loop/);
 }
+assert.throws(()=>compileScript(parseScript('on tick\n  local.target = each.entity\nend')),/Use each.entity inside for each entity/);
 const earlyExit=parseScript('on tick\n repeat 3\n  if action.a\n   continue()\n  end\n  break\n end\n return\nend');
 assert.deepEqual(parseScript(formatScript(earlyExit)),earlyExit);
 assert.throws(()=>parseScript('on tick\n  return 3\nend'),/without a value/);

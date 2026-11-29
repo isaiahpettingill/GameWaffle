@@ -645,7 +645,7 @@ for(const width of [1280,800,390,320]){
   end
 end
 on tick
-  local.target = entity.named("maker")
+  local.target = entity.original_named("maker")
   velocity(17, 1)
   local_real.speed = math.sin(30.0)
   if entity.touching_me(entity.last_spawn) then
@@ -662,6 +662,9 @@ on tick
       break
     end
   end
+  for each entity clones_of(local.target)
+    stop_sound(each.entity)
+  end
 end
 `;
     await page.locator('.cm-content').fill(typedCode);
@@ -673,6 +676,7 @@ end
     await page.locator('.blocklyBlockCanvas').getByText('Stop playing sounds for',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Script-controlled',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Current contact entity',{exact:true}).first().waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas').getByText('Current selected entity',{exact:true}).waitFor({state:'attached'});
     await page.locator('summary[aria-label="Script actions"]').click();
     await page.getByRole('button',{name:'Auto-format blocks',exact:true}).click();
     await page.getByRole('button',{name:'Text',exact:true}).click();
@@ -684,7 +688,7 @@ end
     const search=page.getByRole('searchbox',{name:'Search options'});
     await search.fill('runner');
     await search.press('Enter');
-    await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.value?.call==='entity.named'&&row.value.args[0]==='runner'));
+    await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.value?.call==='entity.original_named'&&row.value.args[0]==='runner'));
     await page.locator('.blocklyBlockCanvas').getByText('17',{exact:true}).click();
     const inlineNumber=page.locator('.blocklyHtmlInput');
     await inlineNumber.fill('0.75');

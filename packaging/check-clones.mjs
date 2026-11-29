@@ -129,4 +129,87 @@ try{
   initialized.step_buttons(0);
   assert.equal(decodeSave(initialized.save_game()).globals.clone_ticks,'1');
 }finally{initialized.free();}
-console.log('Passed cloning, independent locals, clone startup and deletion, save restoration, and room cleanup');
+
+const selectionProject=structuredClone(project);
+selectionProject.sprites.hero.components=['enemy'];
+const selections=parseScript(`proc count_member(member)
+  if entity.exists(member) then
+    change global.members by 1
+  end
+end
+
+on a
+  local.original = entity.original_named("Original")
+  clone_entity(local.original)
+  global.first = entity.last_clone
+  clone_entity(global.first)
+  global.second = entity.last_clone
+  global.nearest_any = entity.nearest_tagged("enemy", 200, "all")
+  move_entity(global.first, -20, 0)
+  global.nearest_after_move = entity.nearest_tagged("enemy", 200, "all")
+  global.nearest_original = entity.nearest_tagged("enemy", 200, "non_clones")
+  global.nearest_clone = entity.nearest_tagged("enemy", 200, "clones")
+  for each entity with_tag("enemy", "all")
+    count_member(each.entity)
+    if each.entity == local.original then
+      clone_entity(local.original)
+      continue
+    end
+  end
+  for each entity of_type("hero", "non_clones")
+    for each entity clones_of(global.first)
+      global.nested = each.entity
+    end
+    global.outer = each.entity
+  end
+  for each entity clones_of(local.original)
+    global.direct = each.entity
+    break
+  end
+end
+
+on b
+  for each entity of_type("hero", "clones")
+    wait(2)
+    global.after_wait = each.entity
+    change global.resumed by 1
+  end
+end
+
+on x
+  room("next")
+end
+`);
+assert.deepEqual(parseScript(formatScript(selections)),selections);
+const selectionCart=await compileProject('demo',{project:selectionProject,scripts:new Map([['game',selections]])});
+assert.equal(selectionCart.runtimeAbi,27);
+const queryRuntime=Runtime.from_cartridge(pack(selectionCart));
+const queryGlobals=()=>decodeSave(queryRuntime.save_game()).globals;
+try{
+  const initial=decodeFrame(queryRuntime.step_buttons(0));
+  const original=String(initial.actors.find(actor=>actor.name==='Original').id);
+  queryRuntime.step_buttons(16);
+  const selected=queryGlobals();
+  assert.equal(selected.nearest_any,original);
+  assert.equal(selected.nearest_after_move,selected.first);
+  assert.equal(selected.nearest_original,original);
+  assert.equal(selected.nearest_clone,selected.first);
+  assert.equal(selected.members,'3','new clones inside the loop are beyond its starting cursor limit');
+  assert.equal(selected.nested,selected.second);
+  assert.equal(selected.outer,original);
+  assert.equal(selected.direct,selected.first);
+  queryRuntime.step_buttons(32);
+  const waiting=queryRuntime.save_game();
+  queryRuntime.load_game(waiting);
+  queryRuntime.step_buttons(0);
+  queryRuntime.step_buttons(0);
+  assert.equal(queryGlobals().after_wait,selected.first);
+  assert.equal(queryGlobals().resumed,'1');
+  queryRuntime.load_game(waiting);
+  assert.equal(decodeFrame(queryRuntime.step_buttons(64)).room,'next');
+  queryRuntime.step_buttons(0);
+  for(let tick=0;tick<8;tick++)queryRuntime.step_buttons(0);
+  assert.equal(queryGlobals().after_wait,undefined,'an iteration cannot reuse an entity ID after a room change');
+  assert.equal(queryGlobals().resumed,'1','the group stops advancing when the room changes');
+}finally{queryRuntime.free();}
+console.log('Passed cloning, clone-aware selectors, nested entity loops, and save and room transition behavior');

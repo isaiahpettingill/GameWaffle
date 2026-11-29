@@ -1,4 +1,4 @@
-import { actorReadings, Blocks, Events, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, Opcodes, messageInputs, entityQueries, entityQueryAliases, nextContactQuery, reporters, commandScopeError, collectionCommands, collectionQueries, roomTrackCommands, valueInput } from './schema.mjs';
+import { actorReadings, Blocks, Events, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, Opcodes, messageInputs, entityQueries, entityQueryFor, cloneScopes, entityGroups, nextContactQuery, reporters, commandScopeError, collectionCommands, collectionQueries, roomTrackCommands, valueInput } from './schema.mjs';
 import {inventoryTypes,propertyAliases,propertyType,scalarTypes,validateCollections} from './collections.mjs';
 import {validResourceText} from './resource-tables.mjs';
 import {compileInitProperties} from './init-properties.mjs';
@@ -135,7 +135,7 @@ function validateScriptDefinition(script,modules,routines,registry) {
   }
 }
 function compileEvents(script, sourceEvents, modules, trace, registry, {collections,aliases}) {
-  let unit=script, parameters=new Map(), active=new Set(), current, contactRegister;
+  let unit=script, parameters=new Map(), active=new Set(), current, contactRegister, entityRegister;
   function call(name,args,isFunction,run,checkArgument){
     const parts=name.split('.');
     const qualified=parts.length===2;
@@ -146,16 +146,16 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if(!routine || isFunction===Array.isArray(routine.body))throw Error('Unknown '+(isFunction?'function ':'procedure ')+name);
     if(active.has(routine))throw Error('Recursive call to '+name);
     if(args.length!==routine.params.length)throw Error(name+' takes '+routine.params.length+' arguments');
-    const previousUnit=unit, previousParams=parameters, previousContact=contactRegister;
-    const bindings=new Map(routine.params.map((param,index)=>[param,{value:args[index],unit,parameters,active:new Set(active),type:paramType(routine,index),contactRegister}]));
-    active.add(routine);unit=owner;parameters=bindings;contactRegister=undefined;
+    const previousUnit=unit, previousParams=parameters, previousContact=contactRegister, previousEntity=entityRegister;
+    const bindings=new Map(routine.params.map((param,index)=>[param,{value:args[index],unit,parameters,active:new Set(active),type:paramType(routine,index),contactRegister,entityRegister}]));
+    active.add(routine);unit=owner;parameters=bindings;contactRegister=entityRegister=undefined;
     let result;
-    try { result=run(routine); } finally {unit=previousUnit;parameters=previousParams;contactRegister=previousContact;active.delete(routine);}
+    try { result=run(routine); } finally {unit=previousUnit;parameters=previousParams;contactRegister=previousContact;entityRegister=previousEntity;active.delete(routine);}
     for(const [param,binding] of bindings)if(!binding.used)checkArgument(binding.value,binding.type,param);
     return result;
   }
   try {
-  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,tileSensing=false,assignsPlayer=false;
+  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,tileSensing=false,assignsPlayer=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -326,25 +326,27 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           return expression(id,target,depth+1);
         }
         if (value.call.startsWith('entity.') && !unit.imports?.includes('entity')) {
-          const key=value.call.slice(7);
-          const name=Object.hasOwn(entityQueryAliases,key)?entityQueryAliases[key]:key;
+          const {name,args}=entityQueryFor(value.call.slice(7),value.args);
           const query=Object.hasOwn(entityQueries,name)&&entityQueries[name];
           if(name==='on_tile_top'&&registry&&!registry.tileScript)throw Error('Use the tile top query in a tile script');
           if(!query)throw Error('Unknown entity query '+name);
           const index=Object.keys(entityQueries).indexOf(name);
-          const operation=index>=nextContactQuery?index+1:index;
+          const cloneScope=name==='nearest_tagged'?cloneScopes.indexOf(args[2]):0;
+          const operation=cloneScope>0?24+cloneScope:index;
+          if(cloneScope>0)requiresAbi27=true;
           if(operation>=13)requiresAbi12=true;
           if(operation>=18)requiresAbi14=true;
           if(name==='mass')requiresAbi19=true;
           if(name==='touching_me')requiresAbi20=true;
           if(name==='touching_my_side'||name==='is_type')requiresAbi24=true;
           const [,result,params]=query;
-          if(value.args.length!==params.length)throw Error(value.call+' takes '+params.length+' arguments');
+          if(args.length!==params.length)throw Error(value.call+' takes '+params.length+' arguments');
           params.forEach(([expected],index)=>{
             const register=target+index;
-            if(Array.isArray(expected)&&!expected.includes(value.args[index]))
-              throw Error(value.call+' expects '+expected.join(', ')+' for the side');
-            const actual=expression(value.args[index],register,depth+1);
+            if(Array.isArray(expected)&&!expected.includes(args[index]))
+              throw Error(value.call+' expects '+expected.join(', '));
+            if(name==='nearest_tagged'&&index===2)return;
+            const actual=expression(args[index],register,depth+1);
             if(expected==='number'){
               if(actual!=='integer'&&actual!=='real')throw Error(value.call+' requires a radius in pixels');
             }else requireType(actual,Array.isArray(expected)?'string':expected,value.call,register);
@@ -369,16 +371,19 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         const binding=parameters.get(value.param);
         if(!binding)throw Error('Unknown parameter '+value.param);
         binding.used=true;
-        const oldUnit=unit,oldParams=parameters,oldActive=active,oldContact=contactRegister;
-        unit=binding.unit;parameters=binding.parameters;active=binding.active;contactRegister=binding.contactRegister;
+        const oldUnit=unit,oldParams=parameters,oldActive=active,oldContact=contactRegister,oldEntity=entityRegister;
+        unit=binding.unit;parameters=binding.parameters;active=binding.active;contactRegister=binding.contactRegister;entityRegister=binding.entityRegister;
         try {
           requireType(expression(binding.value,target,depth+1),binding.type,'Parameter '+value.param,target);
           return binding.type;
-        } finally {unit=oldUnit;parameters=oldParams;active=oldActive;contactRegister=oldContact;}
-      } else if(value?.contact===true){
-        if(contactRegister===undefined)throw Error('Use contact.entity inside for each contact, or pass it to a routine as an argument');
-        expression(0,target,depth+1);
-        emit(commands.calc,target,operations.indexOf('add'),contactRegister,target);
+        } finally {unit=oldUnit;parameters=oldParams;active=oldActive;contactRegister=oldContact;entityRegister=oldEntity;}
+      } else if(value?.contact===true||value?.selectedEntity===true){
+        const register=value.contact?contactRegister:entityRegister;
+        if(register===undefined)throw Error('Use '+(value.contact?'contact.entity inside for each contact':'each.entity inside for each entity')+', or pass it to a routine as an argument');
+        if(value.contact){
+          expression(0,target,depth+1);
+          emit(commands.calc,target,operations.indexOf('add'),register,target);
+        }else emit(Opcodes.next_entity,8,register,0,0,register-3,target);
         return 'integer';
       } else if (value?.get != null) {
         emit(commands.load,target,scope(value.scope),...word(named(value.get,value.scope)));
@@ -469,7 +474,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         },(arg,type,name)=>checkArgument(arg,type,name,depth));
         else if (block.op==='return') flow.returns.push(jumpLater());
         else if (block.op==='break'||block.op==='continue') {
-          if(!flow.loop)throw Error('Use '+block.op+' inside a repeat or while loop or a for each contact block');
+          if(!flow.loop)throw Error('Use '+block.op+' inside a loop');
           const targets=block.op==='break'?flow.loop.breaks:flow.loop.continues;
           targets.push(jumpLater());
         }
@@ -548,6 +553,28 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           emit(commands.jump,...word(start));
           patch(falseTarget,bytes.length);
           patchAll(loop.breaks);
+        } else if(block.op==='for_entity'){
+          requiresAbi27=true;
+          const group=entityGroups.indexOf(block.by);
+          const scope=group===2?0:cloneScopes.indexOf(block.clones??'all');
+          if(group<0||scope<0)throw Error('Choose an entity group and clone scope');
+          const previousEntity=entityRegister;
+          const cursor=63-repeatDepth,limit=cursor-1,key=cursor-2,room=cursor-3;
+          repeatDepth+=4;
+          requireType(expression(block.match,0,depth+1),group===2?'integer':'string','Entity selector',0);
+          emit(Opcodes.next_entity,7,cursor,limit,key,room,0);
+          entityRegister=cursor;
+          const start=bytes.length;
+          emit(Opcodes.next_entity,group*3+scope,cursor,limit,key,room,0);
+          emit(commands.branch,cursor,0,0);
+          const end=bytes.length-2;
+          const loop=compileLoopBody(block.body??[],depth+1,flow);
+          patchAll(loop.continues,start);
+          emit(commands.jump,...word(start));
+          patch(end,bytes.length);
+          patchAll(loop.breaks);
+          repeatDepth-=4;
+          entityRegister=previousEntity;
         } else if(block.op==='for_contact'){
           requiresAbi24=true;
           const previousContact=contactRegister;
@@ -712,6 +739,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

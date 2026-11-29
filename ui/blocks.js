@@ -5,7 +5,7 @@ import './block-picker.js';
 import {installBlockSelection} from './block-selection.js';
 import {wheelPixels} from './pixel-display.js';
 import {branchBody,branchCondition} from './conditional-block.js';
-import { Events, Blocks, buttons, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, messageInputs, entityQueries, reporters, gradientCommands, tileCommands, drawingCommands, collectionCommands, commandScopeError, valueInput } from '../src/schema.mjs';
+import { Events, Blocks, buttons, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, messageInputs, entityQueries, entityGroups, reporters, gradientCommands, tileCommands, drawingCommands, collectionCommands, commandScopeError, valueInput } from '../src/schema.mjs';
 import {roomShaders} from '../src/room-shaders.mjs';
 import {physicsArgumentDefault} from '../src/physics-units.mjs';
 import {initScope,initialEnumOptions,initialFieldsFor,instanceFields,layerFields,physicsModes} from '../src/init-properties.mjs';
@@ -465,6 +465,7 @@ const block = (id, fields, values, inputSlot=slot) => ({
   ...(values?{inputs:Object.fromEntries(Object.entries(values).map(([name,value])=>[name,inputSlot(value)]))}:{}),
 });
 const namedEntitySlot=()=>({shadow:{type:'waffle_entity_find',inputs:{arg0:referenceSlot('instance_ref')}}});
+const groupPicker={of_type:'entity_type_ref',with_tag:'component_ref'};
 const reporterChoices=(group,namedEntity=false)=>Object.entries(reporters).filter(([,spec])=>spec[0]===group)
   .map(([name,[,,,params]])=>({
     kind:'block',...reporterBlock(name,params.map(([kind,value])=>kind==='tile'?undefined:value),
@@ -523,6 +524,8 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
     motion:isRoom?[]:[block('grounded')],
     combat:isRoom||isGame?[]:[block(isTile?'tile_event':'world_event',{event:'damage'}),block('damage_amount')],
     entities:[{kind:'block',type:'waffle_entity_is_player',inputs:{arg0:namedEntitySlot()}},
+      ...entityGroups.map(by=>({...block('for_entity_'+by),inputs:{match:by==='clones_of'?namedEntitySlot():referenceSlot(groupPicker[by])}})),
+      block('selected_entity'),
       {kind:'block',type:entityFieldCommand,inputs:{entity:namedEntitySlot(),value:slot(0)}},
       {kind:'block',type:entityTagCommand,inputs:{entity:namedEntitySlot()}},
       ...(!isRoom?[block('self'),block('actor',{actor:'x'}),block('actor_real',{actor:'x_real'}),
@@ -996,6 +999,14 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         if (op==='while') { value('condition',false); stack('body'); }
         if (op==='repeat') { value('times',1); stack('body'); }
         if (op==='for_contact') stack('body');
+        if (op==='for_entity') {
+          type='waffle_for_entity_'+data.by;
+          if(data.by!=='clones_of')fields.clones=data.clones??'all';
+          const picker=groupPicker[data.by];
+          if(picker&&typeof data.match==='string')inputs.match=referenceSlot(picker,data.match);
+          else value('match',data.by==='clones_of'?0:'');
+          stack('body');
+        }
         if(op==='if'){
           const {branches,otherwise}=conditionalBranches(data);
           extraState={branches:branches.slice(1).map((_,i)=>i+1),otherwise:Boolean(otherwise)};
@@ -1061,6 +1072,10 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       }
       else if(op==='while')result.push({op,condition:value('condition',false),body:stack('body')});
       else if(op==='for_contact')result.push({op,body:stack('body')});
+      else if(op.startsWith('for_entity_')){
+        const by=op.slice('for_entity_'.length);
+        result.push({op:'for_entity',by,match:value('match',by==='clones_of'?0:''),clones:field('clones')??'all',body:stack('body')});
+      }
       else result.push({op,...Object.fromEntries(Blocks[op][1].map(([key,type,fallback,optional])=>
         [key,valueInput(type) || (messageBlock && key===messageInputs[op]) ? value(key,optional?null:physicsArgumentDefault(op,key,fallback,data.pixelUnits)) : field(key)]))});
     }

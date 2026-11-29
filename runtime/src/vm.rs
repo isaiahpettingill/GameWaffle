@@ -255,6 +255,7 @@ impl Program {
                 153 => "NNWWWW",
                 154 => "No",
                 155 => "W",
+                157 => "orrrrr",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -323,7 +324,8 @@ impl Program {
                     b'o' if opcode == 138 => index < 3,
                     b'o' if opcode == 143 => index < 33,
                     b'o' if opcode == 154 => index < 2,
-                    b'o' if opcode == 50 => index < 25,
+                    b'o' if opcode == 50 => index < 27,
+                    b'o' if opcode == 157 => index < 9,
                     b'o' if opcode == 126 => index < 6,
                     b'o' if opcode == 49 => matches!(index, 20 | 21 | 22 | 33 | 37),
                     b'o' => index < 34,
@@ -621,7 +623,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 157] = [
+const HANDLERS: [Handler; 158] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -779,6 +781,7 @@ const HANDLERS: [Handler; 157] = [
     execute::<154>,
     execute::<155>,
     execute::<156>,
+    execute::<157>,
 ];
 fn execute<const OP: u8>(
     i: &Instruction,
@@ -790,6 +793,7 @@ fn execute<const OP: u8>(
     m.pc += 1;
     cx.fuel -= 1;
     match OP {
+        157 => next_entity(i, m, cx),
         152 => draw_layer_sprite(i, m, cx, false),
         153 => draw_layer_sprite(i, m, cx, true),
         155 => {
@@ -1823,7 +1827,7 @@ fn entity_query(
     let b = &m.registers[b as usize];
     let runtime = &cx.runtime;
     let value = match op {
-        0 | 1 => {
+        0 | 1 | 25 | 26 => {
             let Value::Text(name) = a else {
                 return Err("Expected an entity or component name");
             };
@@ -1840,6 +1844,11 @@ fn entity_query(
                     .iter()
                     .filter(|id| **id != cx.id)
                     .map(|id| &runtime.actors[id])
+                    .filter(|actor| match op {
+                        25 => actor.clone_source.is_none(),
+                        26 => actor.clone_source.is_some(),
+                        _ => true,
+                    })
                     .filter(|actor| runtime.has_component(actor, name))
                     .map(|actor| (actor, (actor.p - origin).length_squared()))
                     .filter(|(_, distance)| *distance <= radius * radius)
@@ -1915,6 +1924,52 @@ fn entity_query(
         })),
     };
     m.registers[dest as usize] = value;
+    Ok(())
+}
+
+fn next_entity(i: &Instruction, m: &mut Machine, cx: &Context<'_>) -> Result<(), &'static str> {
+    use std::ops::Bound::{Excluded, Included};
+    let [selector, cursor, limit, key, room, register] = i.args.map(usize::from);
+    let entry = i64::from(cx.runtime.room_entry);
+    if selector == 7 {
+        m.registers[key] = m.registers[register].clone();
+        m.registers[cursor] = Value::from(0);
+        m.registers[limit] = Value::from(i64::from(cx.runtime.next.saturating_sub(1)));
+        m.registers[room] = Value::from(entry);
+        return Ok(());
+    }
+    let same_room = matches!(m.registers[room], Value::Small(value) if value == entry);
+    if selector == 8 {
+        m.registers[register] = Value::from(if same_room { i64::from(entity_id(&m.registers[cursor])) } else { 0 });
+        return Ok(());
+    }
+    let previous = entity_id(&m.registers[cursor]);
+    let limit = entity_id(&m.registers[limit]);
+    if !same_room || previous >= limit {
+        m.registers[cursor] = Value::from(0);
+        return Ok(());
+    }
+    let key = &m.registers[key];
+    let name = match key { Value::Text(name) => name.as_ref(), _ => "" };
+    let runtime = &cx.runtime;
+    let next = runtime.entity_ids.range((Excluded(previous), Included(limit)))
+        .map(|id| &runtime.actors[id])
+        .find(|actor| {
+            if selector == 6 {
+                return actor.clone_source == Some(entity_id(key));
+            }
+            let matches_scope = match selector % 3 {
+                1 => actor.clone_source.is_none(),
+                2 => actor.clone_source.is_some(),
+                _ => true,
+            };
+            matches_scope && if selector < 3 {
+                actor.sprite.as_deref() == Some(name)
+            } else {
+                runtime.has_component(actor, name)
+            }
+        });
+    m.registers[cursor] = Value::from(next.map_or(0, |actor| i64::from(actor.id)));
     Ok(())
 }
 

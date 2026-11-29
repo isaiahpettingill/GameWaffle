@@ -83,6 +83,8 @@ impl Runtime {
 #[derive(Deserialize, Serialize)]
 struct Scene {
     room: String,
+    #[serde(default)]
+    room_entry: u32,
     tick: u64,
     next: u32,
     inputs: [u8; 4],
@@ -349,6 +351,7 @@ impl Scene {
     fn capture(runtime: &Runtime) -> Self {
         Self {
             room: runtime.room.clone(),
+            room_entry: runtime.room_entry,
             tick: runtime.tick,
             next: runtime.next,
             inputs: runtime.inputs.map(Input::bits),
@@ -513,6 +516,7 @@ impl Scene {
             }
         }
         runtime.tick = self.tick;
+        runtime.room_entry = self.room_entry;
         for actor in self.actors {
             actor.restore(runtime)?;
         }

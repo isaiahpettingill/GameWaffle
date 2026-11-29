@@ -272,6 +272,7 @@ pub struct Runtime {
     particles: particles::Particles,
     game: Game,
     room: String,
+    room_entry: u32,
     respawns: BTreeMap<String, Vec<PendingRespawn>>,
     visited: std::collections::BTreeSet<String>,
     world: World,
@@ -439,6 +440,7 @@ impl Runtime {
     pub fn reset(&mut self) -> Result<(), String> {
         self.inputs = [Input::default(); 4];
         self.tick = 0;
+        self.room_entry = 0;
         self.sounds.clear();
         self.clear_hud();
         self.shapes.clear();
@@ -851,6 +853,7 @@ impl Runtime {
             particles: Default::default(),
             game,
             room: String::new(),
+            room_entry: 0,
             respawns: Default::default(),
             visited: Default::default(),
             world,
@@ -996,6 +999,7 @@ impl Runtime {
         self.world = World::new(room.gravity, self.game.pixel_units);
         self.contacts = Contacts::default();
         self.room = id.into();
+        self.room_entry = self.room_entry.wrapping_add(1);
         self.visited.insert(self.room.clone());
         self.camera_actor = None;
         self.group_camera = room.group_camera_override.or(self.game_settings.group_camera).unwrap_or(room.group_camera);

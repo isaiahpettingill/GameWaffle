@@ -39,7 +39,7 @@ Pick a room from **Room scripts** in the script file menu or from the Code sideb
 
 ```ruby
 on start
-  camera_follow_entity(entity.named("Elevator"))
+  camera_follow_entity(entity.original_named("Elevator"))
   camera_zoom(1.5)
   set_room_gravity(288)
   set_room_background("#342850")
@@ -50,12 +50,12 @@ on tick
   if action.x
     camera(360, 160)
   else
-    camera_follow_entity(entity.named("Elevator"))
+    camera_follow_entity(entity.original_named("Elevator"))
   end
 end
 ```
 
-Choose a placed entity from the searchable **Placed entity named** block or connect an entity query. Set the starting zoom with `camera_zoom` in the initial properties. Zoom is a multiplier from 0.25× to 4×, and 1× uses the game’s default zoom. **Reset room camera** restores the room’s default target and zoom. Use **Set room music** and **Set room ambience** to select a sound or choose **None**. Use **Background image** in the room inspector to choose or import a PNG or Aseprite background.
+Choose a placed entity from the searchable **Placed original named** block or connect an entity query. Set the starting zoom with `camera_zoom` in the initial properties. Zoom is a multiplier from 0.25× to 4×, and 1× uses the game’s default zoom. **Reset room camera** restores the room’s default target and zoom. Use **Set room music** and **Set room ambience** to select a sound or choose **None**. Use **Background image** in the room inspector to choose or import a PNG or Aseprite background.
 
 Set behavior in the Room script's **On init → Init room properties** block. Use **Initial property of entity** for a named placement and **Initial property of layer** for collision and activation flags. New rooms call `room_defaults.configure()` after their generated initial properties when you define that zero-argument procedure in a module named `room_defaults`.
 
@@ -95,15 +95,15 @@ Connected players carry their entities, health, and local variables into rooms w
 
 Each entity uses the convex hull of its current animation frame's visible pixels by default. A blank frame keeps the entity's base collider. Use `property collider = "box"` in the entity script's initial properties for a fixed bounding box. Draw overrides for individual frames with **Edit frame colliders…** in Entities.
 
-In **Sound**, use **Stop playing sounds for** to cut the sound effects started by the selected entity. Use **This entity** to stop its own sounds, or **Placed entity named** to choose an instance by its room placement name. Room music and ambience keep playing.
+In **Sound**, use **Stop playing sounds for** to cut the sound effects started by the selected entity. Use **This entity** to stop its own sounds, or **Placed original named** to choose an instance by its room placement name. Room music and ambience keep playing.
 
 **Set room music** and **Set room ambience** keep the current track playing if the selected audio is already playing on that channel. Select **Restart** on the block or write `set_room_music("theme", "restart")` to start it again from the beginning.
 
-In **Entities**, **Am I touching…?** checks contact with a known entity. **Is … touching my … side?** checks a specific side in room coordinates. Both use physics colliders, including sensor overlaps. The old text names `entity.find` and `entity.touching` still load as `entity.named` and `entity.touching_me`.
+In **Entities**, **Am I touching…?** checks contact with a known entity. **Is … touching my … side?** checks a specific side in room coordinates. Both use physics colliders, including sensor overlaps.
 
 ```ruby
 on tick
-  if entity.touching_me(entity.named("Switch")) then
+  if entity.touching_me(entity.original_named("Switch")) then
     stop_sound(entity.id)
   end
 end
@@ -120,6 +120,24 @@ proc handle_damage()
   end
 end
 ```
+
+## Entity selection and clones
+
+Use **Placed original named** (`entity.original_named("goose")`) for a specific instance placed in the room. **Nearest tagged** takes a tag, a radius in pixels, and a scope of `"all"`, `"non_clones"`, or `"clones"`. It searches for other entities around the caller and breaks distance ties by entity ID. Both selectors return one entity ID, or `0` when there is no match. `entity.find`, `entity.named`, and the two-argument `entity.nearest` remain valid in existing scripts.
+
+Use **For each** in Entities when a type or tag can match several instances. Read the current ID with **Current selected entity** (`each.entity`). **For each direct clone of** uses the entity that was copied, so a clone of a clone belongs to its immediate source. Use `entity.is_clone(id)` to check how an instance was created and `entity.clone_source(id)` to get its immediate source ID.
+
+```ruby
+on tick
+  for each entity of_type("goose", "clones")
+    if entity.touching_my_side(each.entity, "left") then
+      damage_entity(each.entity, 1)
+    end
+  end
+end
+```
+
+`for each entity with_tag("enemy", "all")` includes tagged originals and clones. Entity loops visit IDs in creation order, testing each entity when they reach it and skipping removed IDs. Entities created after a loop starts are picked up by the next loop. A group ends on room change, and `each.entity` gives `0` if a waiting Game script resumes in another room.
 
 ## Sprite shadows
 
@@ -157,7 +175,7 @@ Open **Constants…** in the script actions menu to give a value a name and choo
 const crate_push = 41472
 
 on a
-  push_entity(entity.named("Crate"), const.crate_push, 0)
+  push_entity(entity.original_named("Crate"), const.crate_push, 0)
 end
 ```
 
@@ -399,7 +417,7 @@ reads with `local`, `local_real`, `local_bool`, or `local_string`.
 
 ```ruby
 on tick
-  local.target = entity.nearest("enemy", 96)
+  local.target = entity.nearest_tagged("enemy", 96, "all")
   if pressed.x and entity.exists(local.target)
     add_component(local.target, "alerted")
     set_entity_real(local.target, "speed", 2.5)

@@ -1,4 +1,4 @@
-import {Blocks,Events,controlTransfers,entityQueryAliases,inputEvent,receivedEvent,timerEvent,controllerEvent,roomTrackCommands} from './schema.mjs';
+import {Blocks,Events,controlTransfers,cloneScopes,entityGroups,entityQueryAliases,entityQueryFor,inputEvent,receivedEvent,timerEvent,controllerEvent,roomTrackCommands} from './schema.mjs';
 import {binaryMath, conditionalBranches, constantType, formatName, formatParameters, parameterSignature, routineNameError, scopes, scriptNameError, unaryMath, variableName} from './script.mjs';
 import {validResourceText} from './resource-tables.mjs';
 
@@ -110,11 +110,12 @@ export function parseScript(source){
       const quoted=peek()?.startsWith('`'),name=qualified(true),[scope,key]=name.split('.');
       if(peek()==='('){
         value={call:name==='controller_connected'&&!quoted?'entity.controller_connected':name,args:args()};
-        if(scope==='entity'&&Object.hasOwn(entityQueryAliases,key))legacyEntityCalls.push([value,entityQueryAliases[key]]);
+        if(scope==='entity'&&Object.hasOwn(entityQueryAliases,key))legacyEntityCalls.push([value,key]);
       }
       else if(key && scopes.includes(scope))value={scope,get:key};
       else if(key && scope==='const')value={constant:key};
       else if(name==='contact.entity')value={contact:true};
+      else if(name==='each.entity')value={selectedEntity:true};
       else if(key && scope==='entity')value={actor:key};
       else if(key && scope==='R')value={text:key};
       else if(key && ['item','button','actor','action','pressed','released','text'].includes(scope))value={[scope]:key};
@@ -177,8 +178,19 @@ export function parseScript(source){
         row={op:'while',condition,body:body()};
         need('end');
       }else if(peek()==='for'&&tokens[i+1]?.s==='each'){
-        i+=2;need('contact');eol();
-        row={op:'for_contact',body:body()};need('end');
+        i+=2;
+        if(eat('contact')){
+          eol();row={op:'for_contact',body:body()};
+        }else{
+          need('entity');
+          const by=id(),values=args();
+          if(!entityGroups.includes(by))fail('Choose of_type, with_tag, or clones_of');
+          const [match,clones='all']=values;
+          if(by==='clones_of'?values.length!==1:values.length!==2||!cloneScopes.includes(clones))
+            fail(by==='clones_of'?'Supply the source entity ID':'Supply a type or tag and choose '+cloneScopes.join(', '));
+          eol();row={op:'for_entity',by,match,clones,body:body()};
+        }
+        need('end');
       }else if(peek()==='repeat' && (tokens[i+1]?.s!=='(' || tokens[i+1].at>tokens[i].at+6)){
         i++;
         const times=expr();eol();row={op:'repeat',times,body:body()};need('end');
@@ -316,7 +328,10 @@ export function parseScript(source){
     need('end');eol();
   }
   const detached=readDetachedBlocks(source);
-  if(!imports.includes('entity'))for(const [call,name] of legacyEntityCalls)call.call='entity.'+name;
+  if(!imports.includes('entity'))for(const [call,key] of legacyEntityCalls){
+    const {name,args}=entityQueryFor(key,call.args);
+    call.call='entity.'+name;call.args=args;
+  }
   const script={events,routines,imports,...(declarations.length?{constants}:{}),
     ...(Object.values(game).some(group=>Object.keys(group).length)?{declarations:game}:{}),
     ...(Object.values(collections).some(group=>Object.keys(group).length)?{collections}:{}),...(detached.length?{detached}:{})};
@@ -335,6 +350,7 @@ function value(v){
   if(v.call)return formatCall(v.call)+'('+v.args.map(value).join(', ')+')';
   if(v.param)return formatName(v.param,true);
   if(v.contact===true)return 'contact.entity';
+  if(v.selectedEntity===true)return 'each.entity';
   if(v.constant!=null)return 'const.'+formatName(v.constant);
   if(v.get!=null)return v.scope+'.'+formatName(v.get);
   if(v.text!==undefined)return variableName(v.text)?'R.'+v.text:'R['+JSON.stringify(v.text)+']';
@@ -398,6 +414,11 @@ export function formatScript(script){
       }
       if(b.op==='for_contact'){
         lines.push(pad+'for each contact');body(b.body,n+1);
+        lines.push(pad+'end');continue;
+      }
+      if(b.op==='for_entity'){
+        const args=b.by==='clones_of'?[b.match]:[b.match,b.clones??'all'];
+        lines.push(pad+'for each entity '+b.by+'('+args.map(value).join(', ')+')');body(b.body,n+1);
         lines.push(pad+'end');continue;
       }
       let line;

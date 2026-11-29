@@ -1,4 +1,4 @@
-import { buttons, controlTransfers, readings, realReadings, stringReadings, entityQueries, entityQueryAliases, reporters } from '../src/schema.mjs';
+import { buttons, controlTransfers, readings, realReadings, stringReadings, cloneScopes, entityQueries, entityQueryAliases, entityQueryFor, reporters } from '../src/schema.mjs';
 import { binaryMath, scopes, unaryMath } from '../src/script.mjs';
 
 const prefix = 'waffle_';
@@ -41,8 +41,8 @@ const input = name => ({type:'input_value',name,check:'WaffleValue'});
 const body = name => ({type:'input_statement',name,check:'waffle'});
 const binary = ops => [input('left'), options('operation', ops, operatorLabels), input('right')];
 export function queryPicker(query,index) {
-  if((query==='named'||query==='find')&&index===0)return 'instance_ref';
-  if((query==='nearest' && index===0)||(query==='has' && index===1))return 'component_ref';
+  if(query==='original_named'&&index===0)return 'instance_ref';
+  if((query==='nearest_tagged' && index===0)||(query==='has' && index===1))return 'component_ref';
   if(['integer','real','boolean','string'].includes(query) && index===1)return 'entity_field_ref';
   if(query==='is_type'&&index===1)return 'entity_type_ref';
 }
@@ -59,8 +59,9 @@ const entityLabels={
   boolean:'Boolean %2 of\n%1',
   string:'String %2 of\n%1',
 };
+const cloneScopeLabels={all:'entity (including clones)',non_clones:'non-clone',clones:'clone'};
 // Stable Blockly types keep saved workspaces and clipboard data readable.
-const entityBlockAliases=Object.fromEntries(Object.entries(entityQueryAliases).map(([previous,name])=>[name,previous]));
+const entityBlockAliases={original_named:'find',nearest_tagged:'nearest',touching_me:'touching'};
 export const entityBlockName=query=>'entity_'+(entityBlockAliases[query]??query);
 export function entityQueryStyle(id) {
   if(id==='controller_connected')return 'input';
@@ -71,7 +72,7 @@ export function entityQueryStyle(id) {
 const definitions = {
   ...Object.fromEntries(Object.entries(entityQueries).map(([id,[label, result, params]])=>[
     entityBlockName(id), [entityQueryStyle(id),entityLabels[id]??label,params.map(([type],index)=>
-      Array.isArray(type)?options(argumentInput(index),type):input(argumentInput(index))),result==='boolean'?'condition':'value'],
+      Array.isArray(type)?options(argumentInput(index),type,id==='nearest_tagged'?cloneScopeLabels:{}):input(argumentInput(index))),result==='boolean'?'condition':'value'],
   ])),
   instance_ref:['entities','%1',[text('value','')],'value'],
   self:['entities','This entity',[],'value','The entity running this script.'],
@@ -79,6 +80,7 @@ const definitions = {
   entity_field_ref:['entities','%1',[text('value','')],'value'],
   entity_type_ref:['entities','%1',[text('value','')],'value'],
   contact_entity:['entities','Current contact entity',[],'value','The other entity in the innermost For each entity touching me block.'],
+  selected_entity:['entities','Current selected entity',[],'value','The entity in the innermost entity selection loop.'],
   damage_amount:['combat','Damage amount',[],'value','The amount dealt by this hit in a When I take damage event.'],
   function_call:['routines','%1 %2 %3',[text('name','score'),input('a'),input('b')],'value'],
   param:['routines','Parameter %1',[text('name','amount')],'value'],
@@ -88,7 +90,7 @@ const definitions = {
   event_sender:['events','Event sender',[],'value','The entity that emitted the event.'],
   event_entity:['events','Entity from event',[],'value','The entity passed along with the event.'],
   grounded:['motion','Touching ground?',[],'condition','True when this entity is standing on a surface.'],
-  last_clone:['entities','Last clone',[],'value'],
+  last_clone:['entities','Last clone created by this script',[],'value'],
   pressed:['input','%1 just pressed?',[text('pressed','x')],'condition','True on the first tick of a press.'],
   released:['input','%1 just released?',[text('released','x')],'condition','True on the first tick after a release.'],
   action:['input','%1 is down?', [text('action','jump')],'condition','True every tick while the input action is held.'],
@@ -121,6 +123,9 @@ const definitions = {
   change:['variables','Change %1 %2 by %3',[options('scope',['local','global','local_real','global_real'],scopeLabels),text('name','score'),input('value')]],
   repeat:['control','Repeat %1 times %2',[input('times'),body('body')]],
   for_contact:['entities','For each entity touching me %1',[body('body')],null,'Run this stack once for each contacting entity. Use Current contact entity inside the stack.'],
+  for_entity_of_type:['entities','For each %1 of type %2 %3',[options('clones',cloneScopes,cloneScopeLabels),input('match'),body('body')]],
+  for_entity_with_tag:['entities','For each %1 tagged %2 %3',[options('clones',cloneScopes,cloneScopeLabels),input('match'),body('body')]],
+  for_entity_clones_of:['entities','For each direct clone of %1 %2',[input('match'),body('body')]],
   if_then:['control','if %1 then %2',[input('condition'),body('body')]],
   while:['control','while %1 %2',[input('condition'),body('body')]],
   wait:['control','Wait %1 ticks',[input('ticks')]],
@@ -179,7 +184,7 @@ export function readValue(block) {
   if(Object.hasOwn(entityQueries,query)) {
     return {call:'entity.'+query,args:entityQueries[query][2].map(([type,fallback],index)=>{
       const key=argumentInput(index);
-      return Array.isArray(type)?field(key):block.getInputTargetBlock(key)?child(key):fallback;
+      return Array.isArray(type)?field(key)??fallback:block.getInputTargetBlock(key)?child(key):fallback;
     })};
   }
   for(const [name,[,operands]] of Object.entries(collectionReporters)){
@@ -199,6 +204,7 @@ export function readValue(block) {
     case 'pressed': return {pressed:field('pressed')};
     case 'self': return {actor:'id'};
     case 'contact_entity': return {contact:true};
+    case 'selected_entity': return {selectedEntity:true};
     case 'released': return {released:field('released')};
     case 'action': return {action:field('action')};
     case 'item': return {item:field('item')};
@@ -249,6 +255,7 @@ export function writeValue(value,imports) {
   if (value.text!==undefined) return {type:prefix+'localized',fields:{key:value.text}};
   if(value.actor==='id')return {type:prefix+'self'};
   if(value.contact===true)return {type:prefix+'contact_entity'};
+  if(value.selectedEntity===true)return {type:prefix+'selected_entity'};
   if(value.actor==='event_sender')return {type:prefix+'event_sender'};
   if(value.actor==='event_entity')return {type:prefix+'event_entity'};
   if(value.actor==='grounded')return {type:prefix+'grounded'};
@@ -271,11 +278,11 @@ export function writeValue(value,imports) {
     }
     if(value.call==='item_key'&&typeof value.args[0]==='string')return {type:prefix+'item_key',fields:{item:value.args[0]}};
     const entityKey=!imported&&value.call.startsWith('entity.')?value.call.slice(7):'';
-    const query=Object.hasOwn(entityQueryAliases,entityKey)?entityQueryAliases[entityKey]:entityKey;
-    if(Object.hasOwn(entityQueries,query) && value.args.length===entityQueries[query][2].length){
+    const {name:query,args}=entityQueryFor(entityKey,value.args);
+    if(Object.hasOwn(entityQueries,query) && args.length===entityQueries[query][2].length){
       const fields={},inputs={};
       entityQueries[query][2].forEach(([type,fallback],i)=>{
-        const key=argumentInput(i),arg=value.args[i];
+        const key=argumentInput(i),arg=args[i];
         const picker=queryPicker(query,i);
         if(Array.isArray(type))fields[key]=arg;
         else inputs[key]=picker&&typeof arg==='string'?referenceSlot(picker,arg):input(arg,fallback);
@@ -324,4 +331,4 @@ export function numericSlot(value,fallback,imports){
   return state;
 }
 
-export const logicStatements = new Set(['if','while','repeat','for_contact','set','change','wait','wait_seconds','call',...controlTransfers]);
+export const logicStatements = new Set(['if','while','repeat','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);
