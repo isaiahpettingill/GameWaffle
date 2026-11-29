@@ -662,7 +662,7 @@ on tick
       break
     end
   end
-  for each entity clones_of(local.target)
+  for each entity clones_of(entity.id)
     set_health(each.entity, 3)
   end
 end
@@ -706,7 +706,7 @@ end
     await newField.waitFor({state:'hidden'});
     await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.name==='current target?'));
     await page.getByRole('button',{name:'Text',exact:true}).click();
-    assert.match(await page.locator('.cm-content').innerText(),/local\.`current target\?` = entity\.named\("runner"\)/);
+    assert.match(await page.locator('.cm-content').innerText(),/local\.`current target\?` = entity\.original_named\("runner"\)/);
 
 
   }
