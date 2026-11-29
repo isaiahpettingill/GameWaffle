@@ -663,7 +663,7 @@ on tick
     end
   end
   for each entity clones_of(local.target)
-    stop_sound(each.entity)
+    set_health(each.entity, 3)
   end
 end
 `;
