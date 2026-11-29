@@ -1,3 +1,5 @@
+import {instanceNames} from './instances.mjs';
+
 const opposite={left:'right',right:'left',up:'down',down:'up'};
 const directions={left:[-1,0],right:[1,0],up:[0,-1],down:[0,1]};
 export const mapPositionLimit=32768;
@@ -59,6 +61,24 @@ export function growRoom(room,size,{left=0,top=0,right=0,bottom=0},layers=room.l
     ...(room.mapPosition?{mapPosition:[room.mapPosition[0]-left,room.mapPosition[1]-top]}:{}),
     layers:left||top?layers.map(layer=>({...layer,cells:layer.cells.map(([x,y,...tile])=>[x+left,y+top,...tile])})):layers,
     entities:left||top?room.entities.map(entity=>({...entity,x:entity.x+left*size,y:entity.y+top*size})):room.entities};
+}
+
+export function resizeRoom(room,size,edges){
+  const limit=Math.floor(4096/size);
+  if(!['left','top','right','bottom'].every(edge=>Number.isInteger(edges[edge])&&Math.abs(edges[edge])<=limit))return;
+  const {left,top,right,bottom}=edges;
+  const cols=room.cols+left+right, rows=room.rows+top+bottom;
+  if(cols<1||rows<1||cols>limit||rows>limit)return;
+  if(room.mapPosition&&!validMapPosition([room.mapPosition[0]-left,room.mapPosition[1]-top]))return;
+  const next=growRoom(room,size,edges);
+  if(next.cameraBottomInset>=rows)next.cameraBottomInset=rows-1;
+  next.layers=next.layers.map(layer=>({...layer,cells:layer.cells.filter(([x,y])=>x>=0&&y>=0&&x<cols&&y<rows)}));
+  const names=instanceNames(room.entities);
+  const kept=next.entities.flatMap((entity,index)=>
+    entity.x>=0&&entity.y>=0&&entity.x<=cols*size&&entity.y<=rows*size?[[entity,names[index]]]:[]);
+  // Keep the original implicit names if removing an earlier placement changes their numbering.
+  if(kept.length!==room.entities.length)next.entities=kept.map(([entity,name])=>entity.name?entity:{...entity,name});
+  return next;
 }
 
 export function growSeamNeighbors(rooms,id,size,growth,routes=rooms){

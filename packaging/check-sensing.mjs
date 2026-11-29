@@ -12,7 +12,7 @@ import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
 const demo=JSON.parse(await readFile('demo/project.json','utf8'));
 const project={name:'Sensing checks',start:'yard',tileSize:24,
-  sprites:{hero:{...demo.sprites.maker,width:16,height:16,script:undefined,projectile:undefined,physics:{mode:'sensor'}}},
+  sprites:{hero:{...demo.sprites.maker,width:16,height:16,collider:'box',script:undefined,projectile:undefined,physics:{mode:'sensor'}}},
   tiles:{
     stone:{...demo.tiles.stone,physics:{mode:'static'}},
     ladder:{...demo.tiles.stone,physics:{mode:'ladder'}},
@@ -254,6 +254,92 @@ contactRuntime.step_buttons(0);
 assert.deepEqual(decodeSave(contactRuntime.save_game()).flags,[]);
 contactRuntime.free();
 
+const sideProject={...contactProject,sprites:{...contactProject.sprites,
+  partner:{...contactProject.sprites.partner,width:8,height:8}},
+  rooms:{yard:{...contactProject.rooms.yard,entities:[
+    contactProject.rooms.yard.entities[0],
+    ...[['Left',90,100],['Right',110,100],['Above',100,90],['Below',100,110]]
+      .map(([name,x,y])=>({sprite:'partner',name,x,y})),
+  ]}}};
+const sideUnit=parseScript(`
+proc remember(target)
+  if entity.is_type(target, "partner") then
+    global.\`left partner\` = target
+  end
+end
+on tick
+  global.\`contact count\` = 0
+  for each contact
+    change global.\`contact count\` by 1
+    if entity.touching_my_side(contact.entity, "left") then
+      remember(contact.entity)
+    end
+  end
+  flag.left = entity.touching_my_side(entity.named("Left"), "left")
+  flag.right = entity.touching_my_side(entity.named("Right"), "right")
+  flag.top = entity.touching_my_side(entity.named("Above"), "top")
+  flag.bottom = entity.touching_my_side(entity.named("Below"), "bottom")
+  flag.wrong = entity.touching_my_side(entity.named("Left"), "right")
+  for each contact
+    if not entity.touching_my_side(contact.entity, "bottom") then
+      continue
+    end
+    global.bottom_entity = contact.entity
+    break
+  end
+end`);
+assert.deepEqual(parseScript(formatScript(sideUnit)),sideUnit);
+const sideCheck=sideUnit.events.tick.find(row=>row.name==='left').value;
+assert.deepEqual(readValue(blockModel(writeValue(sideCheck))),sideCheck);
+const sideCart=await compileProject('demo',{project:sideProject,scripts:new Map([['hero',sideUnit]])});
+assert.equal(sideCart.runtimeAbi,24);
+const sideRuntime=Runtime.from_cartridge(pack(sideCart));
+const sideFrame=decodeFrame(sideRuntime.step_buttons(0));
+sideRuntime.step_buttons(0);
+const sideSave=decodeSave(sideRuntime.save_game());
+const idOf=name=>String(sideFrame.actors.find(actor=>actor.name===name).id);
+assert.deepEqual(sideSave.flags,['bottom','left','right','top']);
+assert.equal(sideSave.globals['contact count'],'4');
+assert.equal(sideSave.globals['left partner'],idOf('Left'));
+assert.equal(sideSave.globals.bottom_entity,idOf('Below'));
+sideRuntime.free();
+
+const trackProject={...contactProject,rooms:{yard:contactProject.rooms.yard,other:contactProject.rooms.yard}};
+const tracks=parseScript(`
+on start
+  set_room_music("music")
+  set_room_ambience("hit")
+  set_text_color("#123456")
+  draw_text("first", "First", "", "top_left", 4, 4)
+  set_text_color("#f9e2af")
+  draw_text("second", "Second", "", "top_left", 4, 14)
+end
+on a
+  set_room_music("music", "restart")
+end
+on b
+  room("other")
+end`);
+assert.deepEqual(parseScript(formatScript(tracks)),tracks);
+const otherTracks=parseScript('on start\n  set_room_music("music")\nend\non a\n  set_room_ambience("hit", "restart")\nend');
+const trackCart=await compileProject('demo',{project:trackProject,scripts:new Map([['room:yard',tracks],['room:other',otherTracks]])});
+assert.equal(trackCart.runtimeAbi,25);
+const trackRuntime=Runtime.from_cartridge(pack(trackCart));
+const trackFrame=buttons=>decodeFrame(trackRuntime.step_buttons(buttons));
+const entered=trackFrame(0);
+assert.equal(entered.roomSettings.audioRestarts,undefined);
+assert.deepEqual(entered.roomSettings.textColor,[249,226,175]);
+assert.deepEqual(entered.hudText.first.color,[18,52,86]);
+assert.deepEqual(entered.hudText.second.color,[249,226,175]);
+assert.deepEqual(trackFrame(16).roomSettings.audioRestarts,[1,0]);
+const across=trackFrame(32);
+assert.equal(across.room,'other');
+assert.equal(across.roomSettings.music,'music');
+assert.equal(across.roomSettings.textColor,undefined);
+assert.deepEqual(across.roomSettings.audioRestarts,[1,0]);
+assert.deepEqual(trackFrame(16).roomSettings.audioRestarts,[1,1]);
+trackRuntime.free();
+
 const voices=[];
 let finishDecode;
 globalThis.AudioContext=class {
@@ -280,6 +366,21 @@ audio.apply([{kind:'stop',entity:partnerId}]);
 assert.deepEqual(voices.map(voice=>Boolean(voice.stopped)),[false,true,false]);
 audio.apply([{kind:'room_changed'},{kind:'stop',entity:heroId}]);
 assert.equal(voices[2].stopped,undefined);
+audio.setRoom('other',{music:'hit',ambience:'hit'});
+await new Promise(setImmediate);
+assert.equal(voices.length,4);
+assert.equal(voices[0].stopped,undefined);
+audio.setRoom('yard',{music:'hit',ambience:'',audioRestarts:[0,0]});
+assert.equal(voices[3].stopped,true);
+assert.equal(voices[0].stopped,undefined);
+audio.setRoom('yard',{music:'hit',audioRestarts:[1,0]});
+await new Promise(setImmediate);
+assert.equal(voices[0].stopped,true);
+assert.equal(voices.length,5);
+audio.setRoom('other',{music:'hit',audioRestarts:[1,0]});
+await new Promise(setImmediate);
+assert.equal(voices.length,5);
+assert.equal(voices[4].stopped,undefined);
 audio.dispose();
 delete globalThis.AudioContext;
 console.log('Passed entity contact, ordered sound commands, and scoped browser audio cancellation');

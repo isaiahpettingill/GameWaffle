@@ -31,6 +31,30 @@ const walk=parseScript('on tick\n  walk()\n  builtin.walk(4)\nend\nproc walk()\n
 assert.deepEqual(walk.events.tick,[{op:'call',name:'walk',args:[]},{op:'walk',speed:4}]);
 assert.deepEqual(parseScript(formatScript(walk)),walk);
 assert.deepEqual(compileScript(walk),compileScript(parseScript('on tick\n  velocity(10, 0)\n  walk(4)\nend')));
+const quoted=parseScript([
+  'global `Swim speed` = 2.5',
+  'flag `ready?` = false',
+  'const `boost #1` = 2.0',
+  'def `if`(`input, speed: base`: real, `true`)',
+  '  return `input, speed: base` + `true`',
+  'end',
+  'proc `wait`()',
+  '  local_real.`splash\\`\\\\ 🦆` = `if`(global_real.`Swim speed` * const.`boost #1`, 2)',
+  '  flag.`ready?` = true',
+  'end',
+  'on tick',
+  '  `wait`()',
+  '  wait(2)',
+  'end',
+].join('\n'));
+assert.deepEqual(parseScript(formatScript(quoted)),quoted);
+assert.deepEqual(compileScript(quoted),compileScript(parseScript(formatScript(quoted))));
+assert.throws(()=>parseScript('on tick\n  local.`a.b` = 1\nend'),/Periods separate scopes/);
+assert.throws(()=>parseScript('on tick\n  local.`a = 1\nend'),/Close the name with a backtick/);
+assert.throws(()=>parseScript('on tick\n  local.`a\\n` = 1\nend'),/escape a backtick/);
+assert.throws(()=>parseScript('proc item_key()\nend'),/reserved for item references/);
+assert.throws(()=>compileScript(parseScript('on tick\n  global.result = contact.entity\nend')),/inside for each contact/);
+assert.throws(()=>compileScript(parseScript('on tick\n  flag.touch = entity.touching_my_side(entity.id, "diagonal")\nend')),/expects left, right, top, bottom/);
 const seconds=parseScript('on a\n  wait_seconds(0.25)\nend');
 assert.deepEqual(parseScript(formatScript(seconds)),seconds);
 assert.deepEqual(compileScript(seconds),compileScript(parseScript('on a\n  wait(math.ceil(0.25 * 60))\nend')));

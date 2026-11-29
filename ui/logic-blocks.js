@@ -1,4 +1,4 @@
-import { buttons, controlTransfers, readings, realReadings, stringReadings, entityQueries, reporters } from '../src/schema.mjs';
+import { buttons, controlTransfers, readings, realReadings, stringReadings, entityQueries, entityQueryAliases, reporters } from '../src/schema.mjs';
 import { binaryMath, scopes, unaryMath } from '../src/script.mjs';
 
 const prefix = 'waffle_';
@@ -41,15 +41,15 @@ const input = name => ({type:'input_value',name,check:'WaffleValue'});
 const body = name => ({type:'input_statement',name,check:'waffle'});
 const binary = ops => [input('left'), options('operation', ops, operatorLabels), input('right')];
 export function queryPicker(query,index) {
-  if(query==='find' && index===0)return 'instance_ref';
+  if((query==='named'||query==='find')&&index===0)return 'instance_ref';
   if((query==='nearest' && index===0)||(query==='has' && index===1))return 'component_ref';
   if(['integer','real','boolean','string'].includes(query) && index===1)return 'entity_field_ref';
+  if(query==='is_type'&&index===1)return 'entity_type_ref';
 }
 export function referenceSlot(type,value) {
   return {shadow:{type:prefix+type,...(value!==undefined?{fields:{value}}:{})}};
 }
 const entityLabels={
-  find:'Entity %1',
   has:'Entity %1\nhas tag %2?',
   x:'X of %1', y:'Y of %1',
   vx:'X velocity of %1', vy:'Y velocity of %1',
@@ -59,6 +59,9 @@ const entityLabels={
   boolean:'Boolean %2 of\n%1',
   string:'String %2 of\n%1',
 };
+// Stable Blockly types keep saved workspaces and clipboard data readable.
+const entityBlockAliases=Object.fromEntries(Object.entries(entityQueryAliases).map(([previous,name])=>[name,previous]));
+export const entityBlockName=query=>'entity_'+(entityBlockAliases[query]??query);
 export function entityQueryStyle(id) {
   if(id==='controller_connected')return 'input';
   if(id==='on_tile_top')return 'tile';
@@ -67,12 +70,15 @@ export function entityQueryStyle(id) {
 }
 const definitions = {
   ...Object.fromEntries(Object.entries(entityQueries).map(([id,[label, result, params]])=>[
-    'entity_'+id, [entityQueryStyle(id),entityLabels[id]??label,params.map((_,index)=>input('arg'+index)),result==='boolean'?'condition':'value'],
+    entityBlockName(id), [entityQueryStyle(id),entityLabels[id]??label,params.map(([type],index)=>
+      Array.isArray(type)?options(argumentInput(index),type):input(argumentInput(index))),result==='boolean'?'condition':'value'],
   ])),
   instance_ref:['entities','%1',[text('value','')],'value'],
   self:['entities','This entity',[],'value','The entity running this script.'],
   component_ref:['entities','%1',[text('value','')],'value'],
   entity_field_ref:['entities','%1',[text('value','')],'value'],
+  entity_type_ref:['entities','%1',[text('value','')],'value'],
+  contact_entity:['entities','Current contact entity',[],'value','The other entity in the innermost For each entity touching me block.'],
   function_call:['routines','%1 %2 %3',[text('name','score'),input('a'),input('b')],'value'],
   param:['routines','Parameter %1',[text('name','amount')],'value'],
   call:['routines','Call %1 %2 %3',[text('name','apply'),input('a'),input('b')]],
@@ -113,6 +119,7 @@ const definitions = {
   set:['variables','Set %1 %2 to %3',[options('scope',scopes,scopeLabels),text('name','score'),input('value')]],
   change:['variables','Change %1 %2 by %3',[options('scope',['local','global','local_real','global_real'],scopeLabels),text('name','score'),input('value')]],
   repeat:['control','Repeat %1 times %2',[input('times'),body('body')]],
+  for_contact:['entities','For each entity touching me %1',[body('body')],null,'Run this stack once for each contacting entity. Use Current contact entity inside the stack.'],
   if_then:['control','if %1 then %2',[input('condition'),body('body')]],
   while:['control','while %1 %2',[input('condition'),body('body')]],
   wait:['control','Wait %1 ticks',[input('ticks')]],
@@ -166,11 +173,12 @@ export function readValue(block) {
     const key=argumentInput(index);
     return reporterIsField(type)?field(key):block.getInputTargetBlock(key)?child(key):fallback;
   })};
-  if(id.startsWith('entity_') && Object.hasOwn(entityQueries,id.slice(7))) {
-    const query=id.slice(7);
-    return {call:'entity.'+query,args:entityQueries[query][2].map(([,fallback],index)=>{
-      const key='arg'+index;
-      return block.getInputTargetBlock(key)?child(key):fallback;
+  const entityKey=id.startsWith('entity_')?id.slice(7):'';
+  const query=Object.hasOwn(entityQueryAliases,entityKey)?entityQueryAliases[entityKey]:entityKey;
+  if(Object.hasOwn(entityQueries,query)) {
+    return {call:'entity.'+query,args:entityQueries[query][2].map(([type,fallback],index)=>{
+      const key=argumentInput(index);
+      return Array.isArray(type)?field(key):block.getInputTargetBlock(key)?child(key):fallback;
     })};
   }
   for(const [name,[,operands]] of Object.entries(collectionReporters)){
@@ -189,6 +197,7 @@ export function readValue(block) {
     case 'event_entity': return {actor:'event_entity'};
     case 'pressed': return {pressed:field('pressed')};
     case 'self': return {actor:'id'};
+    case 'contact_entity': return {contact:true};
     case 'released': return {released:field('released')};
     case 'action': return {action:field('action')};
     case 'item': return {item:field('item')};
@@ -202,6 +211,7 @@ export function readValue(block) {
     case 'instance_ref':
     case 'component_ref':
     case 'entity_field_ref':
+    case 'entity_type_ref':
     case 'color':
     case 'string': return field('value');
     case 'constant': return {constant:field('name')};
@@ -236,6 +246,7 @@ export function writeValue(value,imports) {
   if (value.real!==undefined) return {type:prefix+'real',fields:{value:value.real}};
   if (value.text!==undefined) return {type:prefix+'localized',fields:{key:value.text}};
   if(value.actor==='id')return {type:prefix+'self'};
+  if(value.contact===true)return {type:prefix+'contact_entity'};
   if(value.actor==='event_sender')return {type:prefix+'event_sender'};
   if(value.actor==='event_entity')return {type:prefix+'event_entity'};
   if(value.actor==='grounded')return {type:prefix+'grounded'};
@@ -257,12 +268,18 @@ export function writeValue(value,imports) {
       return {type:collectionReporterType(value.call),fields,inputs};
     }
     if(value.call==='item_key'&&typeof value.args[0]==='string')return {type:prefix+'item_key',fields:{item:value.args[0]}};
-    const query=!imported&&value.call.startsWith('entity.')?value.call.slice(7):'';
-    if(Object.hasOwn(entityQueries,query) && value.args.length===entityQueries[query][2].length)
-      return {type:prefix+'entity_'+query,inputs:Object.fromEntries(value.args.map((arg,i)=>{
+    const entityKey=!imported&&value.call.startsWith('entity.')?value.call.slice(7):'';
+    const query=Object.hasOwn(entityQueryAliases,entityKey)?entityQueryAliases[entityKey]:entityKey;
+    if(Object.hasOwn(entityQueries,query) && value.args.length===entityQueries[query][2].length){
+      const fields={},inputs={};
+      entityQueries[query][2].forEach(([type,fallback],i)=>{
+        const key=argumentInput(i),arg=value.args[i];
         const picker=queryPicker(query,i);
-        return ['arg'+i,picker&&typeof arg==='string'?referenceSlot(picker,arg):input(arg,entityQueries[query][2][i][1])];
-      }))};
+        if(Array.isArray(type))fields[key]=arg;
+        else inputs[key]=picker&&typeof arg==='string'?referenceSlot(picker,arg):input(arg,fallback);
+      });
+      return {type:prefix+entityBlockName(query),fields,inputs};
+    }
     const op=!imported&&value.call.startsWith('math.')?value.call.slice(5):'';
     if(unaryMath.includes(op) && value.args.length===1)
       return {type:prefix+(conversions.includes(op)?'conversion':'math_unary'),fields:{operation:op},inputs:{left:numericInput(value.args[0])}};
@@ -304,4 +321,4 @@ export function numericSlot(value,fallback,imports){
   return state;
 }
 
-export const logicStatements = new Set(['if','while','repeat','set','change','wait','wait_seconds','call',...controlTransfers]);
+export const logicStatements = new Set(['if','while','repeat','for_contact','set','change','wait','wait_seconds','call',...controlTransfers]);

@@ -19,6 +19,7 @@
   let runtime, atlasImages = {}, socket, loop, loadVersion = 0, lanPaint=false;
   let slot=$state(1), savePending=$state(false);
   const audio = createAudio();
+  let manuallyMuted=false, audioPending=false;
   const keys = new Set(), fingers = new Map(), taps = [new Set(),new Set()];
   const frameClock=createFrameClock();
   const embedded = document.getElementById('gamewaffle-cartridge');
@@ -70,6 +71,7 @@
     error = '';
     show(decodeFrame(runtime.snapshot()));
     status = 'Local game';
+    if(window.__GAMEWAFFLE_PLAYTEST__&&muted&&!manuallyMuted)enableAudio();
   }
   function show(frame,paint=true) {
     if (snapshot?.room!==frame.room || snapshot?.tick>frame.tick) {
@@ -197,7 +199,7 @@
         if (socket) {
           socket.send(JSON.stringify({kind:'input',slots:lanSlots,input:data}));
         } else {
-          if(!updated && cart?.runtimeAbi>=15)runtime.set_camera_window(...cameraWindow(),true);
+          if(!updated && cart?.runtimeAbi>=15)runtime.set_camera_window(...cameraWindow(),false);
           runtime.set_view_size(Number(canvas.dataset.viewWidth)||canvas.width,Number(canvas.dataset.viewHeight)||canvas.height);
           const mask = data.reduce((bits,input,slot)=>buttons.reduce((value,button,index)=>
             input[button] ? value | (1 << (slot*8+index)) : value,bits),0) >>> 0;
@@ -220,6 +222,7 @@
   function touchDown(event) {
     const button = event.target.closest('[data-button]')?.dataset.button;
     if (!button) return;
+    startAudio();
     event.currentTarget.setPointerCapture(event.pointerId);
     fingers.set(event.pointerId,button);
     taps[0].add(button);
@@ -235,7 +238,7 @@
     if (event.type === 'mousedown' && event.target !== canvas) return;
     const key = ['MouseLeft',null,'MouseRight'][event.button];
     if (!key) return;
-    if (event.type === 'mousedown') { keys.add(key); taps[0].add(keyboard[key]); canvas.focus(); }
+    if (event.type === 'mousedown') { startAudio();keys.add(key); taps[0].add(keyboard[key]); canvas.focus(); }
     else keys.delete(key);
   }
   function touchUp(event) { fingers.delete(event.pointerId); }
@@ -252,6 +255,7 @@
     if (!button && !second[event.code]) return;
     keys.add(event.code);
     if (!event.repeat) {
+      startAudio();
       if(button)taps[0].add(button);
       if(players>1 && second[event.code])taps[1].add(second[event.code]);
     }
@@ -263,9 +267,19 @@
     for(const pending of taps)pending.clear();
     frameClock.reset();
   }
+  async function enableAudio() {
+    try { muted=await audio.setEnabled(true); }
+    catch { /* A browser may need a gameplay gesture first. */ }
+  }
+  function startAudio(){
+    if(!cart||!muted||manuallyMuted||audioPending)return;
+    audioPending=true;
+    enableAudio().finally(()=>audioPending=false);
+  }
   async function sound() {
-    try { muted = await audio.toggle(); }
-    catch { error = 'Audio is unavailable in this browser.'; }
+    manuallyMuted=!muted;
+    try { muted=await audio.setEnabled(!manuallyMuted); }
+    catch { error='Audio is unavailable in this browser.'; }
   }
   async function progress(write){
     if(!runtime||socket||savePending)return;

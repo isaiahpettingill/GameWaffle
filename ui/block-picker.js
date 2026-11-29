@@ -51,8 +51,7 @@ export class SearchDropdown extends Blockly.FieldDropdown {
         dropdown.hideWithoutAnimation();
         create.open(query,value=>{
           if(this.getSourceBlock()?.isDeadOrDying()!==false)return;
-          this.getOptions(false);
-          this.setValue(value);
+          this.loadState(value);
         });
       };
       picker.append(createButton);

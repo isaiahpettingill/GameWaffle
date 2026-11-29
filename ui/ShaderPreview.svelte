@@ -98,7 +98,7 @@
     const abort=new AbortController();
     const resize=new ResizeObserver(()=>{
       const bounds=stage.getBoundingClientRect();
-      runtime?.set_camera_window(Math.floor(bounds.width),Math.floor(bounds.height),true);
+      runtime?.set_camera_window(Math.floor(bounds.width),Math.floor(bounds.height),false);
       if(runtime&&!playing)snapshot=decodeFrame(runtime.snapshot());
       needsPaint=true;
     });

@@ -498,7 +498,7 @@ end
 
 Tile scripts are selectable by variant. Aseprite tags marked `:animated:` seed an animation command in the tile script. The script can select a frame, advance frames, set playback, change friction, and respond to an entity contacting the tile. Event handlers can read the sender and an optional entity payload. **Every** and **After** timers take seconds.
 
-Import MIDI tracks in **Assets → Sounds** and pair each track with an SF2 SoundFont. Studio renders the tracks with RustySynth when building the cartridge. Room music and ambience blocks use the same audio picker for MIDI, WAV, Ogg Vorbis, and Opus sources. Use the **Drawing** blocks to set fill and stroke and draw shapes in room or HUD coordinates.
+Choose **Import MIDI…** in **Assets** and select a `.mid` or `.midi` file. Then choose a project SoundFont or use **Choose SF2 file…** to load one from disk. Studio renders the MIDI track with RustySynth when building the cartridge. Room music and ambience blocks use the same audio picker for MIDI, WAV, Ogg Vorbis, and Opus sources. Use the **Drawing** blocks to set fill and stroke and draw shapes in room or HUD coordinates.
 
 ## Collections
 

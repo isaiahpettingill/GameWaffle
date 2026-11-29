@@ -16,18 +16,19 @@ function limitPolygon(points) {
 function alphaHull(frame,width,height) {
   const points=[];
   for(let y=0;y<height;y++){
-    let left=width,right=-1;
-    for(let x=0;x<width;x++)if(frame.rgba[(y*width+x)*4+3]>=128){
-      left=Math.min(left,x);right=x;
-    }
-    if(right>=left)points.push([left,y],[left,y+1],[right+1,y],[right+1,y+1]);
+    const start=y*width*4+3;
+    let left=0,right=width-1;
+    while(left<width&&frame.rgba[start+left*4]<128)left++;
+    if(left===width)continue;
+    while(right>left&&frame.rgba[start+right*4]<128)right--;
+    points.push([left,y],[left,y+1],[right+1,y],[right+1,y+1]);
   }
   points.sort(([a,b],[c,d])=>a-c||b-d);
   function chain(points){
     const result=[];
     for(const point of points){
       while(result.length>=2){
-        const [a,b]=result.slice(-2);
+        const a=result[result.length-2],b=result.at(-1);
         if((b[0]-a[0])*(point[1]-a[1])-(b[1]-a[1])*(point[0]-a[0])>0)break;
         result.pop();
       }
@@ -38,17 +39,21 @@ function alphaHull(frame,width,height) {
   return limitPolygon([...chain(points),...chain(points.reverse())]);
 }
 
+const hulls=new WeakMap();
+const samePolygon=(first,second)=>first.length===second.length&&first.every(([x,y],index)=>
+  x===second[index][0]&&y===second[index][1]);
+
 export function compileColliders(sprite,art,definition,id) {
   const sx=definition.width/art.width,sy=definition.height/art.height;
   const local=([x,y])=>[(x-art.width/2)*sx,(y-art.height/2)*sy];
   const polygon=points=>({kind:'polygon',points:points.map(local)});
-  const manual=Object.create(null);
+  const frameColliders=Object.create(null);
   for(const [index,shapes] of Object.entries(sprite.frameColliders??{})){
     const frame=Number(index);
     if(!Number.isInteger(frame)||frame<0||frame>=art.frames.length||!Array.isArray(shapes)||shapes.length>8)
       throw Error('Each collider frame can have up to eight shapes');
     if(!shapes.length)continue;
-    manual['sprite/'+id+'/'+frame]=shapes.map(({kind,x,y,w,h})=>{
+    frameColliders['sprite/'+id+'/'+frame]=shapes.map(({kind,x,y,w,h})=>{
       if(!['rectangle','circle','pill'].includes(kind)||![x,y,w,h].every(Number.isFinite)||
         x<0||y<0||w<1||h<1||x+w>art.width+.001||y+h>art.height+.001)
         throw Error('Draw collider shapes inside the sprite frame');
@@ -70,17 +75,29 @@ export function compileColliders(sprite,art,definition,id) {
     });
   }
   let collider;
-  if(sprite.collider==='silhouette'){
+  if(sprite.collider!=='box'){
+    if(!hulls.has(art))hulls.set(art,art.frames.map(frame=>alphaHull(frame,art.width,art.height)));
+    const valid=hulls.get(art).map(points=>{
+      if(points.length<3)return;
+      const shape=polygon(points);
+      const area=Math.abs(points.reduce((area,[x,y],index)=>{
+        const [nx,ny]=points[(index+1)%points.length];
+        return area+x*ny-y*nx;
+      },0))*sx*sy;
+      if(area>.06&&shape.points.every((a,i)=>shape.points.slice(i+1).every(b=>
+        (a[0]-b[0])**2+(a[1]-b[1])**2>.004)))return shape.points;
+    });
     const clip=definition.clips[definition.animation]??definition.clips.default;
-    const frame=art.frames[Number(clip.frames[0].image.split('/').at(-1))];
-    const points=alphaHull(frame,art.width,art.height);
-    const shape=polygon(points);
-    const boxArea=points.length?Math.abs(points.reduce((area,[x,y],index)=>{
-      const [nx,ny]=points[(index+1)%points.length];
-      return area+x*ny-y*nx;
-    },0))*sx*sy:0;
-    if(points.length>=3&&boxArea>.06&&shape.points.every((a,i)=>shape.points.slice(i+1).every(b=>
-      (a[0]-b[0])**2+(a[1]-b[1])**2>.004)))collider=[shape];
+    const initial=valid[Number(clip.frames[0].image.split('/').at(-1))]??valid.find(Boolean);
+    if(initial){
+      const box=[[0,0],[art.width,0],[art.width,art.height],[0,art.height]].map(local);
+      if(!samePolygon(initial,box))collider=[{kind:'polygon',points:initial}];
+      for(const [frame,points] of valid.entries()){
+        const image='sprite/'+id+'/'+frame;
+        if(points&&!samePolygon(points,initial)&&!Object.hasOwn(frameColliders,image))
+          frameColliders[image]=[{kind:'polygon',points}];
+      }
+    }
   }
-  return {collider,frameColliders:Object.keys(manual).length?manual:undefined};
+  return {collider,frameColliders:Object.keys(frameColliders).length?frameColliders:undefined};
 }

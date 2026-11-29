@@ -1,5 +1,4 @@
-// Fixed 2x reconstruction for retro art. Use local contrast to keep hard
-// boundaries sharp and connect agreeing neighbors across a diagonal corner.
+// Scale2x corner reconstruction. Blend only the subpixels that change.
 use wasm_bindgen::prelude::*;
 
 pub fn scale(
@@ -11,56 +10,52 @@ pub fn scale(
     dst: &mut [u8],
     stride: usize,
 ) {
-    let distance = |a: &[u8], b: &[u8]| -> u32 {
-        (2 * u32::from(a[0].abs_diff(b[0]))
-            + 4 * u32::from(a[1].abs_diff(b[1]))
-            + u32::from(a[2].abs_diff(b[2])))
-            / 7
+    if w == 0 || h == 0 {
+        return;
+    }
+    let strength = u16::from(strength.min(100));
+    let mix = |center: [u8; 4], corner: [u8; 4]| {
+        if strength == 100 {
+            return corner;
+        }
+        std::array::from_fn(|channel| {
+            let base = u16::from(center[channel]);
+            let edge = u16::from(corner[channel]);
+            ((base * (100 - strength) + edge * strength + 50) / 100) as u8
+        })
     };
+    let pixel = |row: &[u8], x: usize| <[u8; 4]>::try_from(&row[4 * x..][..4]).unwrap();
     for y in 0..h {
+        let row = |y: usize| &src[y * pitch..][..w * 4];
+        let north = row(y.saturating_sub(1));
+        let main = row(y);
+        let south = row((y + 1).min(h - 1));
+        let (top_out, bottom_out) = dst[2 * y * stride..].split_at_mut(stride);
         for x in 0..w {
-            let pixel = |x: usize, y: usize| &src[y * pitch + 4 * x..][..4];
-            let center = pixel(x, y);
-            let horizontal = [pixel(x.saturating_sub(1), y), pixel((x + 1).min(w - 1), y)];
-            let vertical = [pixel(x, y.saturating_sub(1)), pixel(x, (y + 1).min(h - 1))];
-            if horizontal
-                .iter()
-                .chain(&vertical)
-                .all(|neighbor| center[..3] == neighbor[..3])
-            {
-                let (r, g, b) = (center[0], center[1], center[2]);
-                let pair = [r, g, b, 255, r, g, b, 255];
-                let offset = 2 * y * stride + 8 * x;
-                dst[offset..offset + 8].copy_from_slice(&pair);
-                dst[offset + stride..offset + stride + 8].copy_from_slice(&pair);
-                continue;
-            }
-            let h_contrast = horizontal.map(|neighbor| distance(center, neighbor));
-            let v_contrast = vertical.map(|neighbor| distance(center, neighbor));
-            let h_edge = distance(horizontal[0], horizontal[1]);
-            let v_edge = distance(vertical[0], vertical[1]);
-            for (j, v) in vertical.iter().enumerate() {
-                for (i, u) in horizontal.iter().enumerate() {
-                    let offset = (2 * y + j) * stride + (2 * x + i) * 4;
-                    let contrast = h_contrast[i].min(v_contrast[j]);
-                    let corner = distance(u, v) < contrast / 2
-                        && h_edge > contrast / 2
-                        && v_edge > contrast / 2;
-                    let blend = if corner {
-                        80
-                    } else {
-                        28u32.saturating_sub(h_contrast[i].max(v_contrast[j]) / 3)
-                    };
-                    let blend = blend * u32::from(strength.min(100)) / 100;
-                    for c in 0..3 {
-                        dst[offset + c] = ((u32::from(center[c]) * (256 - 2 * blend)
-                            + (u32::from(u[c]) + u32::from(v[c])) * blend
-                            + 128)
-                            >> 8) as u8;
+            let center = pixel(main, x);
+            let mut quad = [center; 4];
+            let north = pixel(north, x);
+            let south = pixel(south, x);
+            if strength > 0 && north != south {
+                let west = pixel(main, x.saturating_sub(1));
+                let east = pixel(main, (x + 1).min(w - 1));
+                if west != east {
+                    for (index, (a, b)) in
+                        [(north, west), (north, east), (south, west), (south, east)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        if a == b && a != center {
+                            quad[index] = mix(center, a);
+                        }
                     }
-                    dst[offset + 3] = 255;
                 }
             }
+            let offset = 8 * x;
+            top_out[offset..offset + 4].copy_from_slice(&quad[0]);
+            top_out[offset + 4..offset + 8].copy_from_slice(&quad[1]);
+            bottom_out[offset..offset + 4].copy_from_slice(&quad[2]);
+            bottom_out[offset + 4..offset + 8].copy_from_slice(&quad[3]);
         }
     }
 }
@@ -85,8 +80,23 @@ mod tests {
             .flat_map(|v| [v, v, v, 255])
             .collect::<Vec<_>>();
         let out = hd_frame(&source, 3, 3, 100).unwrap();
-        assert!(out[(2 * 6 + 2) * 4] > 100);
+        assert_eq!(out[(2 * 6 + 2) * 4], 255);
         assert_eq!(out[(3 * 6 + 3) * 4], 0);
         assert_eq!(out[0], 255);
+        let soft = hd_frame(&source, 3, 3, 55).unwrap();
+        assert_eq!(soft[(2 * 6 + 2) * 4], 140);
+        let raw = hd_frame(&source, 3, 3, 0).unwrap();
+        assert_eq!(raw[(2 * 6 + 2) * 4], 0);
+
+        let straight = [51, 58, 51, 58, 51, 58]
+            .into_iter()
+            .flat_map(|v| [v, v, v, 255])
+            .collect::<Vec<_>>();
+        let frame = hd_frame(&straight, 2, 3, 55).unwrap();
+        assert!(
+            frame
+                .chunks_exact(16)
+                .all(|row| row[0] == 51 && row[4] == 51 && row[8] == 58 && row[12] == 58)
+        );
     }
 }

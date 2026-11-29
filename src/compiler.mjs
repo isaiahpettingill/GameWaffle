@@ -28,7 +28,7 @@ import { readAseprite, tagFrames } from './ase.mjs';
 import { decodeCbor } from './cartridge.mjs';
 import {loadModules} from './modules.mjs';
 import {parseScript} from './wafflescript.mjs';
-import { compileScript, constantType, tileSizes, variableName } from './script.mjs';
+import { compileScript, constantType, scriptNameError, tileSizes, variableName } from './script.mjs';
 import { instanceNames } from './instances.mjs';
 import {resourceTables,validResourceText} from './resource-tables.mjs';
 
@@ -303,7 +303,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const flagValues={...project.flags,...declarations?.flags};
   const initialGlobals=Object.fromEntries(Object.entries(declarations?.globals??{}).map(([name,value])=>{
     const type=constantType(value);
-    if(!variableName(name)||!type)throw Error('Invalid game global '+name);
+    const reason=scriptNameError(name);
+    if(reason)throw Error('Game global '+JSON.stringify(name)+': '+reason);
+    if(!type)throw Error('Game global '+JSON.stringify(name)+' requires a literal value');
     return [{integer:'',real:'real.',boolean:'bool.',string:'text.'}[type]+name,
       type==='real'?String(value.real):type==='boolean'?String(+value):String(value)];
   }));
@@ -355,7 +357,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0);
   let tileSensing=Boolean(gameScript?.tileSensing);
   let assignsPlayer=Boolean(gameScript?.assignsPlayer);
@@ -398,7 +400,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       emitter:sprite.emitter?{effect:sprite.emitter.effect,rate:sprite.emitter.rate,offset:sprite.emitter.offset??[0,0]}:null, alwaysActive:sprite.alwaysActive??false, team: sprite.team ?? 0, projectile: sprite.projectile };
     number(sprites[id].width, 1, 8192, 'sprite width');
     number(sprites[id].height, 1, 8192, 'sprite height');
-    if(sprite.collider==='silhouette'||Object.keys(sprite.frameColliders??{}).length){
+    if(sprite.collider!=='box'||Object.keys(sprite.frameColliders??{}).length){
       const config=compileColliders(sprite,ase,sprites[id],id);
       for(const [key,value] of Object.entries(config))if(value)sprites[id][key]=value;
     }
@@ -410,7 +412,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   if (!tileSizes.includes(size)) throw Error('Set the tile size to 8, 16, 24, or 32 pixels');
   function variables(values, flags) {
     return Object.fromEntries(Object.entries(values ?? {}).map(([name,value])=>{
-      if (!variableName(name) || !(flags ? typeof value === 'boolean' : Number.isSafeInteger(value))) {
+      const reason=scriptNameError(name);
+      if(reason)throw Error('Name '+JSON.stringify(name)+': '+reason);
+      if (!(flags ? typeof value === 'boolean' : Number.isSafeInteger(value))) {
         throw Error(`Invalid initial value for ${name}`);
       }
       return [name,value];

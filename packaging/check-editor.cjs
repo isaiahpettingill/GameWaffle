@@ -136,12 +136,12 @@ for(const width of [1280,800,390,320]){
       await page.locator('.cm-lintRange-error, .cm-lint-marker-error').first().waitFor();
       if(width===1280){
         await page.getByRole('link',{name:'Play game',exact:true}).click();
-        await page.locator('.banner[role="alert"]').filter({hasText:'Line 2: Expected a name'}).waitFor();
+        await page.locator('.banner[role="alert"]').filter({hasText:'Line 2: Expected a value'}).waitFor();
         await page.locator('.studio-menus summary').filter({hasText:/^File$/}).click();
         await page.getByRole('button',{name:'Export…',exact:true}).click();
         const exportDialog=page.getByRole('dialog',{name:'Export'});
         await exportDialog.getByRole('button',{name:'Export',exact:true}).click();
-        await exportDialog.getByRole('alert').filter({hasText:'Line 2: Expected a name'}).waitFor();
+        await exportDialog.getByRole('alert').filter({hasText:'Line 2: Expected a value'}).waitFor();
         await page.keyboard.press('Escape');
         await exportDialog.waitFor({state:'hidden'});
       }
@@ -260,6 +260,13 @@ for(const width of [1280,800,390,320]){
     await page.getByTitle('Fit and center room').click();
     const getProject=()=>page.evaluate(async()=> (await(await fetch('./api/project')).json()).project);
     const initial=(await getProject()).rooms.yard;
+    await page.getByRole('button',{name:'Resize room…',exact:true}).click();
+    const resizeDialog=page.getByRole('dialog',{name:'Resize Room'});
+    await resizeDialog.getByLabel('Left edge (tiles)').fill('-1');
+    await resizeDialog.getByLabel('Top edge (tiles)').fill('-1');
+    await resizeDialog.getByText(`Room size after resize is ${initial.cols-1} × ${initial.rows-1} tiles.`).waitFor();
+    await resizeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+    await resizeDialog.waitFor({state:'hidden'});
     const maker=initial.entities.find(actor=>actor.player===0);
     const spriteEntry=page.locator('.project').getByRole('button',{name:maker.sprite,exact:true});
     await page.getByRole('button',{name:'Brush',exact:true}).click();
@@ -424,26 +431,25 @@ for(const width of [1280,800,390,320]){
       const checkDisplay=async()=>assert.deepEqual(await fixedPlayer.getByLabel('Game display').evaluate(canvas=>
         [canvas.width,canvas.height,canvas.dataset.viewHeight]),[320,180,'120']);
       await checkDisplay();
-      const checkPixels=scale=>fixedPlayer.waitForFunction(scale=>{
+      const checkPixels=()=>fixedPlayer.waitForFunction(()=>{
         const source=document.querySelector('[aria-label="Game display"]'), output=document.querySelector('.shader-output');
-        if(output.hidden||output.width!==source.width*scale||output.height!==source.height*scale)return false;
+        const pane=source.parentElement.getBoundingClientRect();
+        const w=Math.round(pane.right*devicePixelRatio)-Math.round(pane.left*devicePixelRatio);
+        const h=Math.round(pane.bottom*devicePixelRatio)-Math.round(pane.top*devicePixelRatio);
+        const scale=Math.min(w/source.width,h/source.height);
+        if(output.hidden||output.width!==Math.round(source.width*scale)||output.height!==Math.round(source.height*scale))return false;
         const box=output.getBoundingClientRect();
         if(Math.abs(box.width*devicePixelRatio-output.width)>.05||Math.abs(box.height*devicePixelRatio-output.height)>.05)return false;
         const rgba=canvas=>new Uint32Array(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.buffer);
         const colors=rgba(source), pixels=rgba(output);
-        return colors.every((color,index)=>{
-          const x=index%source.width*scale,y=Math.floor(index/source.width)*scale;
-          for(let row=0;row<scale;row++)for(let col=0;col<scale;col++){
-            if(pixels[(y+row)*output.width+x+col]!==color)return false;
-          }
-          return true;
-        });
-      },scale);
-      await checkPixels(3);
+        const palette=new Set(colors);
+        return pixels.every(color=>palette.has(color));
+      });
+      await checkPixels();
       await fixedPlayer.setViewportSize({width:430,height:560});
       await fixedPlayer.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       await checkDisplay();
-      await checkPixels(1);
+      await checkPixels();
     }finally{await fixedPlayer.close();}
     await gameSource.fill(previousGame);
     await until('Adaptive resolution',async()=> initializers((await(await page.request.get(url+'/api/game-script')).json()).events.game_startup).some(row=>row.op==='set_adaptive_display'),page);
@@ -622,17 +628,27 @@ for(const width of [1280,800,390,320]){
     await nav.getByText('Code',{exact:true}).click();
     await page.getByLabel('Script file').selectOption('entity:pilot');
     await page.getByRole('button',{name:'Text',exact:true}).click();
-    const typedCode=`on tick
-  local.target = entity.find("maker")
+    const typedCode=`on init
+  init_properties
+    property gravity_mode = "script"
+  end
+end
+on tick
+  local.target = entity.named("maker")
   velocity(17, 1)
   local_real.speed = math.sin(30.0)
-  if entity.touching(entity.last_spawn) then
+  if entity.touching_me(entity.last_spawn) then
     stop_sound(entity.id)
   end
   local_bool.run = local_real.speed > 0.0
   if local_bool.run
     repeat 2
       say(text.greeting)
+    end
+  end
+  for each contact
+    if entity.touching_my_side(contact.entity, "right") and entity.is_type(contact.entity, "pilot") then
+      break
     end
   end
 end
@@ -642,8 +658,12 @@ end
     await page.getByRole('button',{name:'Blocks',exact:true}).click();
     await page.getByRole('button',{name:'Fit blocks',exact:true}).click();
     await page.locator('.blocklyBlockCanvas').getByText('sin (°)',{exact:true}).waitFor();
-    await page.locator('.blocklyBlockCanvas').getByText('Touching entity',{exact:true}).waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas').getByText('Am I touching',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Stop playing sounds for',{exact:true}).waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas').getByText('Script-controlled',{exact:true}).waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas').getByText('Current contact entity',{exact:true}).first().waitFor({state:'attached'});
+    await page.locator('summary[aria-label="Script actions"]').click();
+    await page.getByRole('button',{name:'Auto-format blocks',exact:true}).click();
     await page.getByRole('button',{name:'Text',exact:true}).click();
     assert.equal((await page.locator('.cm-content').innerText()).trim(),typedCode.trim());
     await page.getByRole('button',{name:'Blocks',exact:true}).click();
@@ -653,12 +673,25 @@ end
     const search=page.getByRole('searchbox',{name:'Search options'});
     await search.fill('runner');
     await search.press('Enter');
-    await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.value?.call==='entity.find'&&row.value.args[0]==='runner'));
+    await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.value?.call==='entity.named'&&row.value.args[0]==='runner'));
     await page.locator('.blocklyBlockCanvas').getByText('17',{exact:true}).click();
     const inlineNumber=page.locator('.blocklyHtmlInput');
     await inlineNumber.fill('0.75');
     await inlineNumber.press('Enter');
     await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.op==='velocity'&&row.x?.real===0.75));
+    await fields.filter({hasText:/^target$/}).click();
+    assert.deepEqual(await page.locator('.block-field-options button').allTextContents(),['target']);
+    await page.getByRole('button',{name:'New field…',exact:true}).click();
+    const newField=page.getByRole('dialog',{name:'New Field'});
+    await newField.getByLabel('Field name').fill('current.target');
+    await newField.getByRole('button',{name:'Create field'}).click();
+    await newField.getByRole('alert').filter({hasText:'Periods separate scopes'}).waitFor();
+    await newField.getByLabel('Field name').fill('current target?');
+    await newField.getByRole('button',{name:'Create field'}).click();
+    await newField.waitFor({state:'hidden'});
+    await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.name==='current target?'));
+    await page.getByRole('button',{name:'Text',exact:true}).click();
+    assert.match(await page.locator('.cm-content').innerText(),/local\.`current target\?` = entity\.named\("runner"\)/);
 
 
   }
@@ -666,6 +699,11 @@ end
   await page.getByText('Choose a cartridge',{exact:true}).waitFor();
   await page.goto(url+'/player.html?play=1');
   await page.getByText('Local game',{exact:true}).waitFor();
+  await page.keyboard.press('ArrowLeft');
+  await page.getByRole('button',{name:'Mute audio',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Mute audio',exact:true}).click();
+  await page.keyboard.press('ArrowRight');
+  await page.getByRole('button',{name:'Enable audio',exact:true}).waitFor();
   await page.getByRole('button',{name:'Save',exact:true}).click();
   await page.getByText('Saved slot 1',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Load',exact:true}).click();
@@ -882,7 +920,16 @@ await assetTagFilter.selectOption('Player art');
 const makerThumbnail=makerAsset.locator('img');
 await makerThumbnail.evaluate(img=>img.decode());
 const makerPreviewBeforeImport=await makerThumbnail.getAttribute('src');
-await assetLibrary.getByLabel('Asset files',{exact:true}).setInputFiles({name:'Tag test.png',mimeType:'image/png',buffer:await fs.readFile('demo/assets/sprites/key.png')});
+const assetDrop=await authoring.evaluateHandle(bytes=>{
+  const transfer=new DataTransfer();
+  transfer.items.add(new File([Uint8Array.from(bytes)],'Tag test.png',{type:'image/png'}));
+  return transfer;
+},[...await fs.readFile('demo/assets/sprites/key.png')]);
+const assetTable=assetLibrary.getByRole('table',{name:'Project assets'});
+await assetTable.dispatchEvent('dragover',{dataTransfer:assetDrop});
+await assetLibrary.locator('.dropzone.dragging').waitFor();
+await assetTable.dispatchEvent('drop',{dataTransfer:assetDrop});
+await assetDrop.dispose();
 const loadAsset=authoring.getByRole('dialog',{name:'Load asset'});
 await loadAsset.getByLabel('Asset type',{exact:true}).selectOption('source');
 await loadAsset.getByLabel('Tags',{exact:true}).fill('Interface');
@@ -900,6 +947,16 @@ await assetSearch.clear();
 await assetTypeFilter.selectOption('');
 await assetTagFilter.selectOption('');
 assert.ok(await assetLibrary.locator('.asset').filter({hasText:'tag-test.png'}).isVisible());
+const midiChooser=authoring.waitForEvent('filechooser');
+await assetLibrary.getByRole('button',{name:'Import MIDI…',exact:true}).click();
+await (await midiChooser).setFiles({name:'Theme.mid',mimeType:'audio/midi',buffer:Buffer.from('MThd')});
+await loadAsset.getByRole('button',{name:'Choose SF2 file…'}).waitFor();
+assert.equal(await loadAsset.getByRole('button',{name:'Load asset',exact:true}).isEnabled(),false);
+assert.equal(await loadAsset.getByLabel('SF2 SoundFont file').getAttribute('accept'),null);
+await loadAsset.getByLabel('SF2 SoundFont file').setInputFiles({name:'Theme.sf2',mimeType:'application/octet-stream',buffer:Buffer.from('RIFF')});
+await loadAsset.getByText('Theme.sf2',{exact:true}).waitFor();
+assert.equal(await loadAsset.getByRole('button',{name:'Load asset',exact:true}).isEnabled(),true);
+await loadAsset.getByRole('button',{name:'Cancel',exact:true}).click();
 await assetTypeFilter.selectOption('font');
 const loadFontAsset=authoring.getByRole('dialog',{name:'Load asset',exact:true});
 const loadFont=async file=>{
@@ -998,6 +1055,14 @@ assert.match(await authoring.locator('.cm-content').innerText(),/const default_z
 await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
 await authoring.getByRole('button',{name:'Upper Deck!',exact:true}).click();
 await until('Sidebar selects room script',async()=> await scriptFile.inputValue()==='room:upper_deck');
+const sidebarGame=authoring.locator('.project').getByRole('button',{name:'Game',exact:true});
+await sidebarGame.click();
+await until('Sidebar selects Game script',async()=>await scriptFile.inputValue()==='game');
+assert.equal(await sidebarGame.getAttribute('aria-pressed'),'true');
+await views.getByRole('button',{name:'World',exact:true}).click();
+await views.getByRole('button',{name:'Code',exact:true}).click();
+assert.equal(await scriptFile.inputValue(),'game');
+await scriptFile.selectOption('room:upper_deck');
 assert.equal(await authoring.locator('.project').getByRole('button',{name:'Upper Deck!',exact:true}).getAttribute('aria-pressed'),'true');
 assert.equal(await views.getByRole('button',{name:'Code',exact:true}).getAttribute('aria-current'),'page');
 const roomCode=authoring.getByRole('region',{name:'Room code'});
@@ -1076,7 +1141,7 @@ await flagDialog.getByRole('button',{name:'Create flag'}).click();
 await dropdownText('.waffle_set').filter({hasText:/Gate\s+unlocked/}).waitFor();
 await until('Flag created and selected from Set',async()=>{
   const script=await (await authoring.request.get(url+'/api/room-script/upper_deck')).json();
-  return (await readDeclarations()).flags?.gate_unlocked===false&&script.events?.start?.[4]?.name==='gate_unlocked';
+  return (await readDeclarations()).flags?.['Gate unlocked']===false&&script.events?.start?.[4]?.name==='Gate unlocked';
 });
 const chain=roomWorkspace.locator('.blocklyBlockCanvas .waffle_if');
 const addBranch=chain.locator('image[alt="Add branch"]');
@@ -1157,6 +1222,7 @@ await pastedStack.waitFor({state:'detached'});
 assert.equal(await pastedDrawText.count(),0,'Undo removes the whole pasted group');
 await scriptFile.selectOption('tile:water:0');
 await until('Tile script picker',async()=>await scriptFile.inputValue()==='tile:water:0');
+await authoring.getByRole('img',{name:/Preview of .*Variant 1/}).waitFor();
 const tileCode=authoring.getByRole('region',{name:'Tile code'});
 await checkPalette(tileCode,tileCode.locator('.block-workspace'),'Tiles',{includes:['reporter_tile_touching','entity_on_tile_top','set_tile_playback','set_tile_friction']});
 await tileCode.getByRole('button',{name:'Fit blocks',exact:true}).click();

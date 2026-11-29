@@ -12,12 +12,14 @@ struct Voice {
     sample: Rc<Samples>,
     position: u64,
     gain: f32,
-    looping: bool,
+    room_track: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct SavedAudio {
     tracks: [Option<String>; 2],
+    #[serde(default)]
+    track_restarts: [u32; 2],
     voices: Vec<SavedVoice>,
 }
 
@@ -29,6 +31,8 @@ struct SavedVoice {
     position: u64,
     gain: f32,
     looping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    room_track: Option<usize>,
 }
 
 #[derive(Default)]
@@ -36,12 +40,14 @@ pub(super) struct Audio {
     cache: BTreeMap<String, Option<Rc<Samples>>>,
     voices: Vec<Voice>,
     tracks: [Option<String>; 2],
+    track_restarts: [u32; 2],
 }
 
 impl Audio {
     pub fn save(&self) -> SavedAudio {
         SavedAudio {
             tracks: self.tracks.clone(),
+            track_restarts: self.track_restarts,
             voices: self
                 .voices
                 .iter()
@@ -50,7 +56,8 @@ impl Audio {
                     entity: voice.entity,
                     position: voice.position,
                     gain: voice.gain,
-                    looping: voice.looping,
+                    looping: voice.room_track.is_some(),
+                    room_track: voice.room_track,
                 })
                 .collect(),
         }
@@ -58,21 +65,35 @@ impl Audio {
 
     pub fn restore(&mut self, game: &Game, state: SavedAudio) {
         self.voices.clear();
+        let mut restored_tracks = [false; 2];
         for voice in state.voices.into_iter().take(16) {
             if !(0.0..=1.0).contains(&voice.gain) {
                 continue;
             }
+            let room_track = if voice.looping {
+                let Some(channel) = voice.room_track.filter(|index| *index < 2).or_else(|| {
+                    state.tracks.iter().enumerate().position(|(index, id)| {
+                        !restored_tracks[index] && id.as_deref() == Some(&voice.id)
+                    })
+                }) else { continue };
+                if restored_tracks[channel] { continue; }
+                restored_tracks[channel] = true;
+                Some(channel)
+            } else {
+                None
+            };
             let prev = self.voices.len();
-            self.play(game, &voice.id, voice.gain, voice.looping, voice.entity);
+            self.play(game, &voice.id, voice.gain, room_track, voice.entity);
             if let Some(restored) = self.voices.get_mut(prev) {
                 restored.position = voice.position;
             }
         }
         self.tracks = state.tracks;
+        self.track_restarts = state.track_restarts;
     }
 
-    fn play(&mut self, game: &Game, id: &str, gain: f32, looping: bool, entity: Option<u32>) {
-        if self.voices.len() >= 16 {
+    fn play(&mut self, game: &Game, id: &str, gain: f32, room_track: Option<usize>, entity: Option<u32>) {
+        if room_track.is_none() && self.voices.iter().filter(|voice| voice.room_track.is_none()).count() >= 14 {
             return;
         }
         let Some(sound) = game.media.audio.get(id) else {
@@ -93,7 +114,7 @@ impl Audio {
                 sample: sample.clone(),
                 position: 0,
                 gain,
-                looping,
+                room_track,
             });
         }
     }
@@ -102,18 +123,21 @@ impl Audio {
         let settings = game.runtime.room_settings();
         let music = crate::active_track(&settings.music, &room.music);
         let ambience = crate::active_track(&settings.ambience, &room.ambience);
-        if [self.tracks[0].as_deref(), self.tracks[1].as_deref()] != [music, ambience] {
-            self.voices.retain(|v| !v.looping);
-            self.tracks = [music.map(str::to_owned), ambience.map(str::to_owned)];
-            for (id, gain) in [(music, 0.55), (ambience, 0.4)] {
-                if let Some(id) = id {
-                    self.play(game, id, gain, true, None);
-                }
+        for (channel, (id, gain)) in [(music, 0.55), (ambience, 0.4)].into_iter().enumerate() {
+            let restart = settings.audio_restarts[channel];
+            if self.tracks[channel].as_deref() == id && self.track_restarts[channel] == restart {
+                continue;
+            }
+            self.voices.retain(|voice| voice.room_track != Some(channel));
+            self.tracks[channel] = id.map(str::to_owned);
+            self.track_restarts[channel] = restart;
+            if let Some(id) = id {
+                self.play(game, id, gain, Some(channel), None);
             }
         }
         for command in game.runtime.sounds() {
             match command {
-                SoundCommand::Play { entity, sound } => self.play(game, sound, 0.65, false, Some(*entity)),
+                SoundCommand::Play { entity, sound } => self.play(game, sound, 0.65, None, Some(*entity)),
                 SoundCommand::Stop { entity } => self.voices.retain(|voice| voice.entity != Some(*entity)),
                 SoundCommand::RoomChanged => {
                     for voice in &mut self.voices {
@@ -128,7 +152,7 @@ impl Audio {
             let end = (v.sample.pcm.len() / channels) as u64 * 48000;
             for pair in mix.chunks_exact_mut(2) {
                 if v.position >= end {
-                    if !v.looping {
+                    if v.room_track.is_none() {
                         return false;
                     }
                     v.position %= end;

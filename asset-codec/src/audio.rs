@@ -150,13 +150,25 @@ fn quantize(sample: f32) -> i16 {
 }
 
 #[wasm_bindgen]
-pub fn encode_stereo_qoa(rate: u32, left: &[f32], right: &[f32]) -> Result<Vec<u8>, String> {
+pub fn encode_stereo_qoa(
+    rate: u32,
+    left: &[f32],
+    right: &[f32],
+    target_peak: Option<f32>,
+) -> Result<Vec<u8>, String> {
     if rate == 0 || rate > 384000 || left.is_empty() || left.len() != right.len() {
         return Err("Invalid stereo audio samples or sample rate".into());
     }
     let channels = [left, right];
+    let gain = target_peak.map_or(1.0, |target| {
+        let peak = channels.iter().flat_map(|samples| samples.iter())
+            .filter(|sample| sample.is_finite())
+            .map(|sample| sample.abs())
+            .fold(0.0, f32::max);
+        if peak > 0.0 { (target.clamp(0.0, 1.0) / peak).min(16.0) } else { 1.0 }
+    });
     Ok(encode(left.len(), 2, rate, |frame, channel| {
-        quantize(channels[channel][frame])
+        quantize(channels[channel][frame] * gain)
     }))
 }
 

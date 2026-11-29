@@ -250,6 +250,8 @@ impl Program {
                 151 => "W",
                 152 => "NNNWWW",
                 153 => "NNWWWW",
+                154 => "No",
+                155 => "W",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -317,7 +319,8 @@ impl Program {
                     b'o' if opcode == 137 => index < 3,
                     b'o' if opcode == 138 => index < 3,
                     b'o' if opcode == 143 => index < 33,
-                    b'o' if opcode == 50 => index < 22,
+                    b'o' if opcode == 154 => index < 2,
+                    b'o' if opcode == 50 => index < 25,
                     b'o' if opcode == 126 => index < 6,
                     b'o' if opcode == 49 => matches!(index, 20 | 21 | 22 | 33 | 37),
                     b'o' => index < 34,
@@ -607,7 +610,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 154] = [
+const HANDLERS: [Handler; 156] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -762,6 +765,8 @@ const HANDLERS: [Handler; 154] = [
     execute::<151>,
     execute::<152>,
     execute::<153>,
+    execute::<154>,
+    execute::<155>,
 ];
 fn execute<const OP: u8>(
     i: &Instruction,
@@ -775,6 +780,18 @@ fn execute<const OP: u8>(
     match OP {
         152 => draw_layer_sprite(i, m, cx, false),
         153 => draw_layer_sprite(i, m, cx, true),
+        155 => {
+            let Value::Text(color) = &m.registers[i.args[0] as usize] else {
+                return Err("Text color requires a hex color");
+            };
+            if !crate::RoomSettings::valid_color(color) {
+                return Err("Choose a text color such as #a6e3a1");
+            }
+            let rgb = u32::from_str_radix(&color[1..], 16).map_err(|_| "Invalid text color")?;
+            let [_, red, green, blue] = rgb.to_be_bytes();
+            cx.runtime.room_settings.text_color = Some([red, green, blue]);
+            Ok(())
+        }
         151 => {
             cx.runtime.stop_sound(entity_id(&m.registers[i.args[0] as usize]));
             Ok(())
@@ -855,7 +872,7 @@ fn execute<const OP: u8>(
             );
             Ok(())
         }
-        74..=83 | 127..=129 => room_command::<OP>(i, m, cx),
+        74..=83 | 127..=129 | 154 => room_command::<OP>(i, m, cx),
         84 | 99 => {
             let name = &program.names[i.args[0] as usize];
             if cx.runtime.game.events.contains(name.as_ref())
@@ -1579,11 +1596,13 @@ fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(
         return Ok(());
     }
     let offset = hud_offset(m, [x, y]);
+    let color = cx.runtime.room_settings.text_color;
     if !cx.runtime.hud_text.get(label.as_ref()).is_some_and(|old| {
         old.value == text.as_ref()
             && old.font == font.as_ref()
             && old.anchor == anchor
             && old.offset == offset
+            && old.color == color
     }) {
         cx.runtime.hud_text.insert(
             label.to_string(),
@@ -1592,6 +1611,7 @@ fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(
                 font: font.to_string(),
                 anchor,
                 offset,
+                color,
             },
         );
     }
@@ -1693,15 +1713,20 @@ fn room_command<const OP: u8>(
             }
         }
         78 => runtime.room_settings.y_sort = Some(!m.registers[operand].zero()),
-        79 | 80 => {
+        79 | 80 | 154 => {
             let track = &m.program.names[operand];
-            let current = if OP == 79 {
+            let channel = if OP == 154 { i.args[1] as usize } else { usize::from(OP == 80) };
+            let current = if channel == 0 {
                 &mut runtime.room_settings.music
             } else {
                 &mut runtime.room_settings.ambience
             };
             if current.as_deref() != Some(track) {
                 *current = Some(track.to_string());
+            }
+            if OP == 154 && !track.is_empty() {
+                let restarts = &mut runtime.room_settings.audio_restarts[channel];
+                *restarts = restarts.wrapping_add(1);
             }
         }
         81 => {
@@ -1855,6 +1880,17 @@ fn entity_query(
         19 => Value::from(runtime.entity(entity_id(a)).and_then(|actor| actor.clone_source).map_or(0, i64::from)),
         20 => Value::Real(runtime.entity(entity_id(a)).map_or(0.0, |actor| runtime.script_mass(actor))),
         21 => Value::from(i64::from(runtime.touching_entity(cx.id, entity_id(a)))),
+        22 => {
+            let Value::Text(side) = b else { return Err("Expected a contact side"); };
+            Value::from(i64::from(runtime.touching_entity_side(cx.id, entity_id(a), side)))
+        }
+        23 => {
+            let Value::Text(sprite) = b else { return Err("Expected an entity type"); };
+            let matches = runtime.entity(entity_id(a))
+                .is_some_and(|actor| actor.sprite.as_deref() == Some(sprite.as_ref()));
+            Value::from(i64::from(matches))
+        }
+        24 => Value::from(i64::from(runtime.next_touching_entity(cx.id, entity_id(a)))),
         _ => Value::Real(runtime.entity(entity_id(a)).map_or(0.0, |actor| {
             f64::from(match op {
                 4 => actor.p.x,

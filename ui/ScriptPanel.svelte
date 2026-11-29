@@ -16,7 +16,7 @@
   let preset=$state('platformer'),dynamic=$state(false),replaceLegacy=$state(false),dialogError=$state('');
   const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':isTile?'./api/tile-script/'+encodeURIComponent(sprite)+'/'+variant:(isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
   let textHost,textEditor,original;
-  let { sprite, isRoom=false, isGame=false, isTile=false, variant=0, title=sprite, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
+  let { sprite, isRoom=false, isGame=false, isTile=false, variant=0, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
   const baseFile=$derived(isGame?'game':isTile?'tile:'+sprite+':'+variant:(isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
   const registry=()=>({localization,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
@@ -52,7 +52,8 @@
   onMount(()=>{
     blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,references,(compact,index)=>{
       compactToolbox=compact;selectedCategory=index;
-    },definition=>routineEditor=definition,routineModules,isRoom||isGame,editConstants,isGame?undefined:onNewEvent,isGame?undefined:onNewField,isGame,isTile);
+    },definition=>routineEditor=definition,routineModules,isRoom||isGame,editConstants,isGame?undefined:onNewEvent,
+    onNewField,isGame,isTile);
     fetch('./api/modules').then(r=>r.json()).then(data=>{if(Array.isArray(data))modules=data;}).catch(err=>error=err.message);
     open(sprite);
     return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor.dispose();textEditor?.dispose();};
@@ -269,7 +270,11 @@
   <header class="script-header">
     <div class="script-tools">
       <div class="file-picker">
-        <FileCode size={16} aria-hidden="true"/>
+        {#if isTile&&!selected&&tilePreview}
+          <img class="tile-script-preview" src={tilePreview} alt={'Preview of '+title} width="36" height="36">
+        {:else}
+          <FileCode size={16} aria-hidden="true"/>
+        {/if}
         <select aria-label="Script file" title={selected?selected+'.ws':title} value={currentFile}
           disabled={!ready||busy} onchange={event=>chooseFile(event.currentTarget)}>
           <option value="game">Game script</option>
@@ -306,6 +311,7 @@
           onfocusout={event=>{if(!scriptMenu.contains(event.relatedTarget))closeScriptMenu();}}>
           <summary bind:this={menuTrigger} aria-label="Script actions" title="Script actions"><Ellipsis size={18}/></summary>
           <div class="command-list card">
+            {#if mode==='blocks'}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);blockEditor.autoFormat();}}>Auto-format blocks</button>{/if}
             <button onclick={()=>{closeScriptMenu(true);onNewEvent();}}>New event…</button>
             <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);editConstants();}}>Constants…</button>
             <button disabled={dirty||busy} onclick={()=>{closeScriptMenu(true);newModule='';dialogError='';dialog='module';}}>New module…</button>
@@ -363,6 +369,7 @@
   .edit-tools{gap:.25rem;flex:none;margin-inline-start:auto}
   .file-picker{position:relative;flex:1 1 7rem;gap:.3rem;color:var(--muted)}
   .file-picker select{width:100%}
+  .tile-script-preview{flex:none;object-fit:contain;image-rendering:pixelated;border:1px solid var(--line);background:var(--well)}
   .view-switch{gap:0}
   .view-switch button+button{margin-inline-start:-1px}
   .view-switch button[aria-pressed=true]{position:relative;background:#313244}

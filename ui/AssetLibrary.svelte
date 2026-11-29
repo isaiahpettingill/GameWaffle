@@ -12,7 +12,8 @@
   let query=$state(''), type=$state(''), tag=$state(''), selected=$state('');
   let sortBy=$state('name'), descending=$state(false), page=$state(0), details=$state.raw(null), destinations=$state.raw(null);
   let picker=$state(), dragging=$state(false), queue=$state.raw([]), file=$state.raw(null);
-  let suggestedKind='';
+  let soundFontPicker=$state(),soundFontFile=$state.raw(null);
+  let suggestedKind='',chooseMidi=false;
   let name=$state(''), tags=$state([]), kind=$state(''), error=$state(''), saving=$state(false);
   let editName=$state(''), editTags=$state([]);
   let soundFont=$state(''), compress=$state(true), tileCollision=$state(true);
@@ -39,7 +40,7 @@
   const soundFonts=$derived(catalog.filter(asset=>asset.kind==='soundfont').map(asset=>({value:asset.path,label:asset.name})));
   const midi=$derived(/\.midi?$/i.test(file?.name??''));
   const sheet=$derived(kind==='font'&&/\.png$/i.test(file?.name??''));
-  const accept=$derived(shadersOnly?'.spv,.spirv':'.png,.jpg,.jpeg,.webp,.ase,.aseprite,.yaff,.wav,.ogg,.oga,.opus,.qoa,.mid,.midi,.sf2,.spv,.spirv');
+  const accept=$derived(shadersOnly?'.spv,.spirv':undefined);
   const searchLabel=$derived(shadersOnly?'Search shaders':'Search assets');
   const loadLabel=$derived(shadersOnly?'Load shader':'Load asset');
 
@@ -57,15 +58,19 @@
     const types=uploadKinds(next.name);
     kind=types.includes(suggestedKind)?suggestedKind:types[0];
     name=next.name.replace(/\.[^.]+$/,'');
-    tags=[];soundFont=soundFonts.length===1?soundFonts[0].value:'';compress=true;tileCollision=true;
+    tags=[];soundFont=soundFonts.length===1?soundFonts[0].value:'';soundFontFile=null;compress=true;tileCollision=true;
     width=6;height=8;assignments={};error='';
     coverCrop={...DEFAULT_COVER_CROP};coverUpload=null;
   }
 
-  function enqueue(items) {
-    const supported=Array.from(items).filter(file=>uploadKinds(file.name).length);
+  function enqueue(items,midiOnly=false) {
+    if(!items.length)return;
+    const supported=Array.from(items).filter(file=>midiOnly?/\.midi?$/i.test(file.name):uploadKinds(file.name).length);
     supported.sort((a,b)=>Number(/\.sf2$/i.test(b.name))-Number(/\.sf2$/i.test(a.name)));
-    if(!supported.length){error=shadersOnly?'Choose a .spv or .spirv file.':'Choose an image, font, audio, SoundFont, or SPIR-V file.';return;}
+    if(!supported.length){
+      error=midiOnly?'Choose a .mid or .midi file.':shadersOnly?'Choose a .spv or .spirv file.':'Choose an image, font, audio, SoundFont, or SPIR-V file.';
+      return;
+    }
     queue=supported.slice(1);
     selectFile(supported[0]);
   }
@@ -82,6 +87,12 @@
     if(!source||!name.trim()||saving)return;
     saving=true;error='';
     try{
+      if(midi&&soundFontFile){
+        const font=soundFontFile;
+        soundFont=await onUpload({kind:'soundfont',filename:font.name,name:font.name.slice(0,-4).trim()||'SoundFont',
+          data:new Uint8Array(await font.arrayBuffer())});
+        soundFontFile=null;
+      }
       const path=await onUpload({filename:source.name,data:new Uint8Array(await source.arrayBuffer()),kind,
         name:name.trim(),tags:tagList(tags),soundFont,compress,tileCollision,
         ...(kind==='cover'?{coverCrop:$state.snapshot(coverCrop)}:{}),
@@ -92,9 +103,12 @@
     }catch(err){error=err.message;}finally{saving=false;}
   }
   function acceptDrop(event) {
-    if(!event.dataTransfer?.types.includes('Files'))return;
+    if(!Array.from(event.dataTransfer?.types??[]).includes('Files'))return;
     event.preventDefault();
     dragging=true;
+  }
+  function leaveDrop(event){
+    if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))dragging=false;
   }
   function loadDrop(event) {
     if(!event.dataTransfer?.files.length)return;
@@ -103,9 +117,17 @@
     suggestedKind=type||initialKind;
     if(!saving)enqueue(event.dataTransfer.files);
   }
-  function pick(type=initialKind) {
+  function pick(type=initialKind,midiOnly=false) {
     suggestedKind=type;
+    chooseMidi=midiOnly;
     picker.click();
+  }
+  function chooseSoundFont(input){
+    const selected=input.files[0];
+    input.value='';
+    if(!selected)return;
+    if(!/\.sf2$/i.test(selected.name)){error='Choose a SoundFont with the .sf2 extension.';return;}
+    error='';soundFontFile=selected;soundFont='';
   }
   export function select(path) {
     query='';tag='';selected=path;
@@ -165,19 +187,22 @@
   <p class="empty muted">{shadersOnly?(catalog.length?'No shaders match the filters.':'No project shaders yet.'):(catalog.length?'No assets match the filters.':'Load an asset to start the library.')}</p>
 {/snippet}
 
-<section class="card library" class:shader-library={shadersOnly} aria-label={shadersOnly?'Shader library':'Asset library'}>
+<section class="card library" class:shader-library={shadersOnly} aria-label={shadersOnly?'Shader library':'Asset library'}
+  ondragover={acceptDrop} ondragleave={leaveDrop} ondrop={loadDrop}>
   <header class="row heading">
     <h2>{shadersOnly?'Shaders':'Assets'}</h2>
     {#if shadersOnly}
       <button type="button" class="primary" onclick={()=>onShader()}><Plus size={15}/>New shader…</button>
     {/if}
   </header>
-  <div role="region" aria-label={shadersOnly?'Shader drop zone':'Asset drop zone'} class="dropzone" class:dragging
-    ondragover={acceptDrop} ondragleave={event=>{if(!event.currentTarget.contains(event.relatedTarget))dragging=false;}} ondrop={loadDrop}>
+  <div role="region" aria-label={shadersOnly?'Shader drop zone':'Asset drop zone'} class="dropzone" class:dragging>
     {#if !shadersOnly}<Upload size={18} aria-hidden="true"/><span>Drop files to import</span>{/if}
-    <button class:primary={!shadersOnly} onclick={()=>pick(type||initialKind)} disabled={saving}>{loadLabel}…</button>
+    <div class="import-actions">
+      {#if !shadersOnly}<button type="button" onclick={()=>pick('music',true)} disabled={saving}><AudioLines size={15}/>Import MIDI…</button>{/if}
+      <button class:primary={!shadersOnly} onclick={()=>pick(type||initialKind)} disabled={saving}>{loadLabel}…</button>
+    </div>
     <input hidden type="file" multiple {accept} bind:this={picker} aria-label={shadersOnly?'Shader files':'Asset files'}
-      onchange={event=>{enqueue(event.currentTarget.files);event.currentTarget.value='';}}>
+      onchange={event=>{enqueue(event.currentTarget.files,chooseMidi);chooseMidi=false;event.currentTarget.value='';}}>
   </div>
   {#if error&&!file}<p class="error" role="alert">{error}</p>{/if}
   <div class="filters" class:shader-filters={shadersOnly}>
@@ -304,14 +329,22 @@
         </div>
         {#if preview}<GlyphGrid url={preview} {width} {height} {assignments} onChange={value=>assignments=value}/>{/if}
       {:else if midi}
-        <SearchSelect label="SoundFont" value={soundFont} options={soundFonts} onChange={value=>soundFont=value}/>
-        {#if !soundFonts.length}<small>Load an SF2 SoundFont to pair it with this MIDI track.</small>{/if}
+        {#if soundFonts.length}
+          <SearchSelect label="Project SoundFont" value={soundFont} options={soundFonts} disabled={saving}
+            onChange={value=>{soundFont=value;soundFontFile=null;}}/>
+        {/if}
+        <div class="row">
+          <button type="button" disabled={saving} onclick={()=>soundFontPicker.click()}>Choose SF2 file…</button>
+          {#if soundFontFile}<small>{soundFontFile.name}</small>{/if}
+          <input hidden type="file" aria-label="SF2 SoundFont file" bind:this={soundFontPicker}
+            onchange={event=>chooseSoundFont(event.currentTarget)}>
+        </div>
       {:else if /\.wav$/i.test(file.name)}
         <label class="check"><input type="checkbox" bind:checked={compress}>Compress audio with QOA</label>
       {/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="dialog-actions"><button type="button" disabled={saving} onclick={nextFile}>{queue.length?'Skip file':'Cancel'}</button>
-        <button class="primary" disabled={saving||!name.trim()||midi&&!soundFont||sheet&&!Object.keys(assignments).length||kind==='cover'&&!coverUpload}>{saving?'Loading…':loadLabel}</button>
+        <button class="primary" disabled={saving||!name.trim()||midi&&!soundFont&&!soundFontFile||sheet&&!Object.keys(assignments).length||kind==='cover'&&!coverUpload}>{saving?'Loading…':loadLabel}</button>
       </div>
     </form>
   </Modal>
@@ -324,7 +357,8 @@
   .dropzone{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;
     padding:.45rem .6rem;border:1px dashed var(--line);background:var(--well);color:var(--muted)}
   .dropzone.dragging{border-color:var(--accent);color:var(--accent)}
-  .library:not(.shader-library) .dropzone button{margin-left:auto}
+  .import-actions{display:flex;flex-wrap:wrap;gap:.4rem}
+  .library:not(.shader-library) .import-actions{margin-left:auto}
   .filters{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,10rem));gap:.45rem}
   .shader-filters{grid-template-columns:minmax(0,1fr)}
   .filter-search{display:flex;align-items:center;gap:.4rem;min-width:0}

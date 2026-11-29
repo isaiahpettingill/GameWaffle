@@ -2,8 +2,12 @@
 
 Open **Code** and choose a script from the **Script file** menu. **Play room…** opens a playtest with a room picker above the game. Select **Stop** or press Esc to return to the script. Use **Room** to lay out the level. Select **Text** in Code to open CodeMirror. Studio saves valid edits automatically and keeps incomplete scripts as drafts.
 
+To trim or expand a room, choose **Resize room…** on the Room canvas. Enter the number of tiles to change on each edge, with negative values for trimming. Studio shows how many tiles and entities would be removed before applying the resize.
+
 Both views use one compiler. The cartridge contains register bytecode. Studio
 keeps comments with the text until you change the program in Blocks.
+
+In Blocks, choose **Script actions → Auto-format blocks** to arrange connected stacks on the canvas. The editor keeps the order within each stack, and you can undo the layout in one step.
 
 Use the **+** on an **if** block to add **else if** or **else**. Use **−** on a branch to remove it and detach any blocks inside. In Text, write `if condition then` and `elif condition then`. The `then` keyword is optional. The chain runs the first matching branch. Put independent checks in separate `if` blocks to let both run on the same tick.
 
@@ -35,7 +39,7 @@ Pick a room from **Room scripts** in the script file menu or from the Code sideb
 
 ```ruby
 on start
-  camera_follow_entity(entity.find("Elevator"))
+  camera_follow_entity(entity.named("Elevator"))
   camera_zoom(1.5)
   set_room_gravity(288)
   set_room_background("#342850")
@@ -46,12 +50,12 @@ on tick
   if action.x
     camera(360, 160)
   else
-    camera_follow_entity(entity.find("Elevator"))
+    camera_follow_entity(entity.named("Elevator"))
   end
 end
 ```
 
-Choose a placed entity from the searchable **Find entity** block or connect an entity query. Set the starting zoom with `camera_zoom` in the initial properties. Zoom is a multiplier from 0.25× to 4×, and 1× uses the game’s default zoom. **Reset room camera** restores the room’s default target and zoom. Use **Set room music** and **Set room ambience** to select a sound or choose **None**. Use **Background image** in the room inspector to choose or import a PNG or Aseprite background.
+Choose a placed entity from the searchable **Placed entity named** block or connect an entity query. Set the starting zoom with `camera_zoom` in the initial properties. Zoom is a multiplier from 0.25× to 4×, and 1× uses the game’s default zoom. **Reset room camera** restores the room’s default target and zoom. Use **Set room music** and **Set room ambience** to select a sound or choose **None**. Use **Background image** in the room inspector to choose or import a PNG or Aseprite background.
 
 Set behavior in the Room script's **On init → Init room properties** block. Use **Initial property of entity** for a named placement and **Initial property of layer** for collision and activation flags. New rooms call `room_defaults.configure()` after their generated initial properties when you define that zero-argument procedure in a module named `room_defaults`.
 
@@ -89,16 +93,30 @@ Connected players carry their entities, health, and local variables into rooms w
 
 ## Entity sounds and contact
 
-Set the default collider with `property collider = "box"` or `property collider = "silhouette"` in the entity script's initial properties. Draw custom shapes for individual animation frames with **Edit frame colliders…** in Entities.
+Each entity uses the convex hull of its current animation frame's visible pixels by default. A blank frame keeps the entity's base collider. Use `property collider = "box"` in the entity script's initial properties for a fixed bounding box. Draw overrides for individual frames with **Edit frame colliders…** in Entities.
 
-In **Sound**, use **Stop playing sounds for** to cut the sound effects started by the selected entity. Use **This entity** to stop its own sounds, or **Find entity** to choose another instance. Room music and ambience keep playing.
+In **Sound**, use **Stop playing sounds for** to cut the sound effects started by the selected entity. Use **This entity** to stop its own sounds, or **Placed entity named** to choose an instance by its room placement name. Room music and ambience keep playing.
 
-In **Entities**, use **Touching entity?** in an `if` block to check whether this entity's collider is in contact with the selected entity. Sensor overlaps also count.
+**Set room music** and **Set room ambience** keep the current track playing if the selected audio is already playing on that channel. Select **Restart** on the block or write `set_room_music("theme", "restart")` to start it again from the beginning.
+
+In **Entities**, **Am I touching…?** checks contact with a known entity. **Is … touching my … side?** checks a specific side in room coordinates. Both use physics colliders, including sensor overlaps. The old text names `entity.find` and `entity.touching` still load as `entity.named` and `entity.touching_me`.
 
 ```ruby
 on tick
-  if entity.touching(entity.find("Switch")) then
+  if entity.touching_me(entity.named("Switch")) then
     stop_sound(entity.id)
+  end
+end
+```
+
+**For each entity touching me** runs the enclosed blocks once per contacting entity. **Current contact entity** is that entity's ID inside the loop. Pass it as an argument to use it in another procedure. `entity.is_type` checks the entity's type ID. `entity.is_player` checks whether a player controls it.
+
+```ruby
+proc handle_damage()
+  for each contact
+    if entity.is_type(contact.entity, "goose") and entity.touching_my_side(contact.entity, "left") then
+      damage_entity(contact.entity, 1)
+    end
   end
 end
 ```
@@ -133,7 +151,7 @@ Open **Constants…** in the script actions menu to give a value a name and choo
 const crate_push = 41472
 
 on a
-  push_entity(entity.find("Crate"), const.crate_push, 0)
+  push_entity(entity.named("Crate"), const.crate_push, 0)
 end
 ```
 
@@ -185,6 +203,8 @@ end
 
 ### HUD sprites and backgrounds
 
+Use **Text & HUD → Set text color** or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
+
 Use **Text & HUD → Draw HUD sprite** to put an animated sprite on the HUD by name. Draw it once in the Game script to keep it across rooms and save loads. Reuse its name to update its position or image, or call `hide("portrait")` to remove it. The anchor sets the origin for the offsets, and scale is a whole-number pixel multiplier from 1 to 8.
 
 ```ruby
@@ -212,7 +232,7 @@ Background presets place effects such as volumetric lighting in room coordinates
 
 ## Events and data
 
-A dynamic body uses the room gravity and its own gravity scale by default. Put physics in the entity or tile script under **On init → Init properties**. For an entity, `property gravity_mode = "script"` makes the script responsible for gravity. Call `apply_gravity(none)` from **On tick** whenever gravity should apply. A modifier of `none` uses a multiplier of 1. Skipping the call leaves gravity off for that tick.
+A dynamic body uses the room gravity and its own gravity scale by default. Put physics in the entity or tile script under **On init → Init properties**. An entity's **Gravity control** dropdown switches between **Room gravity** and **Script-controlled**. In Text, `property gravity_mode = "script"` selects script control. Call `apply_gravity(none)` from **On tick** whenever gravity should apply. A modifier of `none` uses a multiplier of 1. Skipping the call leaves gravity off for that tick.
 
 ### Physics units
 
@@ -316,6 +336,8 @@ end
 
 Unset variables read as zero, false, or an empty string according to their type.
 Use the name picker on a variable block to create a field, flag, or variable for its selected scope.
+The picker shows fields from the current script and selected type. Game declarations are available to every script for their declared type.
+Blockly preserves variable, constant, routine, and parameter names as entered. WaffleScript uses backticks for names with spaces, punctuation, or non-ASCII letters, for example ``local_real.`Swim speed?```. Escape a literal backtick or backslash with a backslash. Periods are reserved for scope and module separators.
 Conditions, logical operators, and boolean assignments or arguments accept
 numbers. Zero is false and every other number is true. Read a button with
 `button.a` or a mapped action with `action.jump`. `entity.grounded`,

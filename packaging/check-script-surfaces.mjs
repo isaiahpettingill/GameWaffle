@@ -6,6 +6,7 @@ import {compileProject} from '../src/compiler.mjs';
 import {compileScript} from '../src/script.mjs';
 import {initialRoomScript} from '../src/room-script.mjs';
 import {updateRoomExit,updateRoomInit} from '../src/room-exits.mjs';
+import {resizeRoom} from '../src/room-geometry.mjs';
 import {pack} from '../src/pack.mjs';
 import {parseScript,formatScript} from '../src/wafflescript.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
@@ -303,7 +304,7 @@ runtime.free();
 console.log('Passed Game and room initialization, typed collections, tile events, controller assignment, drawing, Wasm JIT parity, and save restoration');
 
 const placedRooms={name:'World layout',physicsUnits:'pixels',tileSize:16,start:'west',flags:{back_open:false},
-  sprites:{hero:{source:sample.sprites.pilot.source,physics:{mode:'kinematic'}}},
+  sprites:{hero:{source:sample.sprites.pilot.source,collider:'box',physics:{mode:'kinematic'}}},
   rooms:{
     west:{cols:20,rows:12,view:'top_down',mapPosition:[0,0],entities:[{sprite:'hero',name:'Hero',player:0,x:296,y:112}],layers:[]},
     east:{cols:14,rows:8,view:'top_down',mapPosition:[20,3],entities:[{sprite:'hero',name:'Hero',player:0,x:64,y:64}],layers:[]},
@@ -358,6 +359,15 @@ const draft=await compileProject('demo',{project:unaligned,scripts:new Map([['ro
 assert.equal(draft.rooms.west.exits.right,undefined);
 assert.deepEqual(draft.roomAuthoring.west.exits.right.targets,['east']);
 console.log('Passed offset, one-way, and flag-gated world seams');
+
+const originalBounds={cols:5,rows:5,mapPosition:[-4,6],cameraBottomInset:4,
+  layers:[{cells:[[0,2,'stone',0],[1,1,'stone',1],[4,3,'stone',0],[3,4,'stone',0]]}],
+  entities:[{sprite:'hero',x:12,y:27},{sprite:'hero',x:37,y:39},{sprite:'hero',name:'Outside',x:80,y:114}]};
+const trimmed=resizeRoom(originalBounds,24,{left:-1,top:-1,right:-1,bottom:-1});
+assert.deepEqual([trimmed.cols,trimmed.rows,trimmed.mapPosition,trimmed.cameraBottomInset],[3,3,[-3,7],2]);
+assert.deepEqual(trimmed.layers[0].cells,[[0,0,'stone',1]]);
+assert.deepEqual(trimmed.entities,[{sprite:'hero',name:'hero 2',x:13,y:15}]);
+assert.equal(resizeRoom(originalBounds,24,{left:-5,top:0,right:0,bottom:0}),undefined);
 
 const waterWorld=structuredClone(placedRooms);
 waterWorld.tileSize=24;

@@ -1,11 +1,10 @@
-import {Blocks,Events,controlTransfers,inputEvent,receivedEvent,timerEvent,controllerEvent} from './schema.mjs';
-import {binaryMath, conditionalBranches, constantType, formatParameters, maxParameters, parseParameters, scopes, unaryMath} from './script.mjs';
+import {Blocks,Events,controlTransfers,entityQueryAliases,inputEvent,receivedEvent,timerEvent,controllerEvent,roomTrackCommands} from './schema.mjs';
+import {binaryMath, conditionalBranches, constantType, formatName, formatParameters, parameterSignature, routineNameError, scopes, scriptNameError, unaryMath, variableName} from './script.mjs';
 import {validResourceText} from './resource-tables.mjs';
 
 const symbols = {or:'or',and:'and','==':'equal','!=':'not_equal','<':'less','<=':'less_equal','>':'greater','>=':'greater_equal','+':'add','-':'subtract','*':'multiply','/':'divide','%':'remainder'};
 const precedence = {or:1,and:2,'==':3,'!=':3,'<':3,'<=':3,'>':3,'>=':3,'+':4,'-':4,'*':5,'/':5,'%':5};
 const operators = Object.fromEntries(Object.entries(symbols).map(([a,b])=>[b,a]));
-const identifier = /^[A-Za-z_][A-Za-z_0-9]{0,63}$/;
 export const locations = new WeakMap();
 const constantLocations = new WeakMap();
 const detachedComment='#@detached ';
@@ -24,7 +23,7 @@ function readDetachedBlocks(source){
 function error(message,from,to){throw Object.assign(Error(message),{from,to});}
 
 export function parseScript(source){
-  const pattern = /[ \t\r]*(?:#[^\n]*|(\n|"(?:\\.|[^"\\\n])*"|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|<=|>=|==|!=|.))?/y;
+  const pattern = /[ \t\r]*(?:#[^\n]*|(\n|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n\r])*`|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|<=|>=|==|!=|.))?/y;
   const tokens=[];
   while(pattern.lastIndex<source.length){
     const match=pattern.exec(source);
@@ -32,19 +31,42 @@ export function parseScript(source){
     const token=match[1];
     if(token!==undefined)tokens.push({s:token,at:pattern.lastIndex-token.length});
   }
+  const unquote=token=>token.slice(1,-1).replace(/\\([`\\])/g,'$1');
   const procedures=new Set();
+  const legacyEntityCalls=[];
   for(const [index,token] of tokens.entries()){
-    if(token.s==='proc'&&(!index||tokens[index-1].s==='\n')&&
-      identifier.test(tokens[index+1]?.s??'')&&['(','\n'].includes(tokens[index+2]?.s))
-      procedures.add(tokens[index+1].s);
+    if(token.s==='proc'&&(!index||tokens[index-1].s==='\n')&&tokens[index+2]?.s==='('){
+      const name=tokens[index+1].s;
+      procedures.add(name.startsWith('`')?unquote(name):name);
+    }
   }
   let i=0;
   const peek=()=>tokens[i]?.s;
   const fail=msg=>error(msg,tokens[i]?.at??source.length,(tokens[i]?.at??source.length)+(peek()?.length??0));
   const eat=s=>peek()===s && (++i,true);
   const need=s=>{if(!eat(s))fail('Expected '+s);};
-  const id=()=>{if(!identifier.test(peek()??''))fail('Expected a name');return tokens[i++].s;};
-  const qualified=()=>{const name=id();return eat('.')?name+'.'+id():name;};
+  function id(allowQuoted=false,validate=scriptNameError){
+    const token=peek();
+    let name=token;
+    if(token?.startsWith('`')){
+      if(!allowQuoted)fail('Use letters, digits, or underscores here, starting with a letter or underscore');
+      if(token.length===1)fail('Close the name with a backtick');
+      if(!/^(?:\\[`\\]|[^`\\])*$/u.test(token.slice(1,-1)))fail('Use a backslash to escape a backtick or another backslash');
+      name=unquote(token);
+    }else if(!variableName(token)){
+      if(token&&/^[A-Za-z_][A-Za-z_0-9]*$/.test(token))fail('Use at most 64 characters in a name');
+      fail(allowQuoted?'Use letters, digits, or underscores starting with a letter or underscore, or enclose the name in backticks':
+        'Use letters, digits, or underscores, starting with a letter or underscore');
+    }
+    const reason=validate(name);
+    if(reason)fail(reason);
+    i++;
+    return name;
+  }
+  function qualified(allowQuoted=false){
+    const name=id(allowQuoted);
+    return eat('.')?name+'.'+id(allowQuoted):name;
+  }
   function stringLiteral(){
     if(!peek()?.startsWith('"'))fail('Expected a quoted string');
     let value;
@@ -69,6 +91,7 @@ export function parseScript(source){
   }
   function expr(level=0){
     const start=tokens[i]?.at;let value;
+    if(peek()===undefined||['\n',')',','].includes(peek()))fail('Expected a value');
     if(eat('(')){value=expr();need(')');}
     else if(eat('not'))value={calc:'not',left:expr(6)};
     else if(eat('-')){if(!/^\d/.test(peek()??''))fail('Expected a number');value=numeric(-1);}
@@ -80,14 +103,18 @@ export function parseScript(source){
     else if(peek()==='R'&&tokens[i+1]?.s==='['){
       i+=2;
       const key=stringLiteral();
-      if(!identifier.test(key))fail('Expected a resource key');
+      if(!variableName(key))fail('Expected a resource key using letters, digits, or underscores');
       need(']');value={text:key};
     }
     else {
-      const name=qualified(),[scope,key]=name.split('.');
-      if(peek()==='(')value={call:name==='controller_connected'?'entity.controller_connected':name,args:args()};
+      const quoted=peek()?.startsWith('`'),name=qualified(true),[scope,key]=name.split('.');
+      if(peek()==='('){
+        value={call:name==='controller_connected'&&!quoted?'entity.controller_connected':name,args:args()};
+        if(scope==='entity'&&Object.hasOwn(entityQueryAliases,key))legacyEntityCalls.push([value,entityQueryAliases[key]]);
+      }
       else if(key && scopes.includes(scope))value={scope,get:key};
       else if(key && scope==='const')value={constant:key};
+      else if(name==='contact.entity')value={contact:true};
       else if(key && scope==='entity')value={actor:key};
       else if(key && scope==='R')value={text:key};
       else if(key && ['item','button','actor','action','pressed','released','text'].includes(scope))value={[scope]:key};
@@ -110,7 +137,7 @@ export function parseScript(source){
       const start=tokens[i].at;let row;
       if(peek()==='init_properties'&&tokens[i+1]?.s==='\n'){
         i++;eol();row={op:'init_properties',body:body()};need('end');
-      }else if(peek()==='property'&&identifier.test(tokens[i+1]?.s??'')&&tokens[i+2]?.s==='='){
+      }else if(peek()==='property'&&variableName(tokens[i+1]?.s)&&tokens[i+2]?.s==='='){
         i++;const name=id();need('=');row={op:'init_property',name,value:expr()};
       }else if(['apply_shaders','apply_background_shaders'].includes(peek())){
         const op=id();eol();
@@ -149,6 +176,9 @@ export function parseScript(source){
         const condition=expr();eol();
         row={op:'while',condition,body:body()};
         need('end');
+      }else if(peek()==='for'&&tokens[i+1]?.s==='each'){
+        i+=2;need('contact');eol();
+        row={op:'for_contact',body:body()};need('end');
       }else if(peek()==='repeat' && (tokens[i+1]?.s!=='(' || tokens[i+1].at>tokens[i].at+6)){
         i++;
         const times=expr();eol();row={op:'repeat',times,body:body()};need('end');
@@ -159,22 +189,22 @@ export function parseScript(source){
         row={op};
       }else if(peek()==='change' && scopes.includes(tokens[i+1]?.s) && tokens[i+2]?.s==='.'){
         i++;
-        const [scope,name]=qualified().split('.');
+        const [scope,name]=qualified(true).split('.');
         need('by');row={op:'change',scope,name,value:expr()};
       }else {
-        const name=qualified();
+        const quoted=peek()?.startsWith('`'),name=qualified(true);
         if(eat('=')){
           const [scope,key]=name.split('.');
           if(!key || !scopes.includes(scope))fail('Use a variable scope before the name');
           row={op:'set',scope,name:key,value:expr()};
         }else {
           const values=args();
-          if(name==='wait' && values.length===1)row={op:'wait',ticks:values[0]};
-          else if(name==='wait_seconds'){
+          if(!quoted&&name==='wait'&&values.length===1)row={op:'wait',ticks:values[0]};
+          else if(!quoted&&name==='wait_seconds'){
             if(values.length!==1)fail('wait_seconds takes one duration in seconds');
             row={op:name,seconds:values[0]};
           }
-          else if((!procedures.has(name)&&Object.hasOwn(Blocks,name))||
+          else if((!quoted&&!procedures.has(name)&&Object.hasOwn(Blocks,name))||
             (name.startsWith('builtin.')&&Object.hasOwn(Blocks,name.slice(8)))){
             const op=name.startsWith('builtin.')?name.slice(8):name, fields=Blocks[op][1];
             if(values.length>fields.length || fields.slice(values.length).some(f=>f[3]!=='optional'))error(op+' takes '+fields.length+' arguments',start,tokens[i-1].at+1);
@@ -235,7 +265,7 @@ export function parseScript(source){
       game.resources[name]=text;eol();continue;
     }
     if(['global','flag','event'].includes(peek())){
-      const kind=tokens[i++].s,name=id();
+      const kind=tokens[i++].s,name=id(kind!=='event');
       const values=game[{global:'globals',flag:'flags',event:'events'}[kind]];
       const literal=kind==='event'?(eat('=')?expr():name.replaceAll('_',' ')):(need('='),expr());
       if(Object.hasOwn(values,name)||!constantType(literal)||(kind==='flag'&&typeof literal!=='boolean')||
@@ -244,7 +274,7 @@ export function parseScript(source){
       values[name]=literal;eol();continue;
     }
     if(eat('const')){
-      const name=id();need('=');
+      const name=id(true);need('=');
       const literal=expr();
       if(Object.hasOwn(constants,name)||!constantType(literal))fail('Give each constant a unique name and a literal value');
       constants[name]=literal;
@@ -265,17 +295,17 @@ export function parseScript(source){
       if(!Events.includes(name)&&!inputEvent(name)&&!receivedEvent(name)&&!timerEvent(name)&&!controllerEvent(name)||Object.hasOwn(events,name))error('Unknown or duplicate event '+name,start,tokens[i-1].at+name.length);
       eol();events[name]=body();
     }else if(eat('def') || eat('proc')){
-      const kind=tokens[i-1].s,name=id(),params=[];need('(');
+      const kind=tokens[i-1].s,name=id(true,routineNameError),params=[];need('(');
       if(!eat(')')){
         do {
-          const param=id();
-          params.push(eat(':')?param+': '+id():param);
+          const param=id(true);
+          params.push([param,eat(':')?id():undefined]);
         } while(eat(','));
         need(')');
       }
       let signature;
-      try{signature=parseParameters(params.join(', '));}catch(err){fail(err.message);}
-      if(Object.hasOwn(routines,name) || params.length>maxParameters)fail('Use a unique routine name');
+      try{signature=parameterSignature(params);}catch(err){fail(err.message);}
+      if(Object.hasOwn(routines,name))fail('Routine '+JSON.stringify(name)+' is already defined');
       eol();let routine;
       if(kind==='def'){need('return');routine={...signature,result:expr()};eol();}
       else routine={...signature,body:body()};
@@ -284,6 +314,7 @@ export function parseScript(source){
     need('end');eol();
   }
   const detached=readDetachedBlocks(source);
+  if(!imports.includes('entity'))for(const [call,name] of legacyEntityCalls)call.call='entity.'+name;
   const script={events,routines,imports,...(declarations.length?{constants}:{}),
     ...(Object.values(game).some(group=>Object.keys(group).length)?{declarations:game}:{}),
     ...(Object.values(collections).some(group=>Object.keys(group).length)?{collections}:{}),...(detached.length?{detached}:{})};
@@ -291,6 +322,7 @@ export function parseScript(source){
   return script;
 }
 
+const formatCall=name=>name.includes('.')?name.split('.').map(part=>formatName(part)).join('.'):formatName(name,true);
 function value(v){
   if(v===null)return 'none';
   if(typeof v!=='object')return JSON.stringify(v);
@@ -298,11 +330,12 @@ function value(v){
     const text=String(v.real);
     return /[.eE]/.test(text)?text:text+'.0';
   }
-  if(v.call)return v.call+'('+v.args.map(value).join(', ')+')';
-  if(v.param)return v.param;
-  if(v.constant!=null)return 'const.'+v.constant;
-  if(v.get)return v.scope+'.'+v.get;
-  if(v.text!==undefined)return identifier.test(v.text)?'R.'+v.text:'R['+JSON.stringify(v.text)+']';
+  if(v.call)return formatCall(v.call)+'('+v.args.map(value).join(', ')+')';
+  if(v.param)return formatName(v.param,true);
+  if(v.contact===true)return 'contact.entity';
+  if(v.constant!=null)return 'const.'+formatName(v.constant);
+  if(v.get!=null)return v.scope+'.'+formatName(v.get);
+  if(v.text!==undefined)return variableName(v.text)?'R.'+v.text:'R['+JSON.stringify(v.text)+']';
   if(v.actor)return "entity."+v.actor;
   if(v.pressed)return 'pressed.'+v.pressed;
   if(v.released)return 'released.'+v.released;
@@ -313,7 +346,7 @@ function value(v){
   if(binaryMath.includes(v.calc))return 'math.'+v.calc+'('+value(v.left)+', '+value(v.right)+')';
   return '('+value(v.left)+' '+operators[v.calc]+' '+value(v.right)+')';
 }
-const constantLines=constants=>Object.entries(constants??{}).map(([name,literal])=>'const '+name+' = '+value(literal));
+const constantLines=constants=>Object.entries(constants??{}).map(([name,literal])=>'const '+formatName(name)+' = '+value(literal));
 export function replaceScriptConstants(source,script,constants){
   const ranges=constantLocations.get(script)??[];
   for(const [from,to] of [...ranges].reverse()){
@@ -343,7 +376,7 @@ export function formatScript(script){
         lines.push(pad+b.op);
         for(const pass of b.passes){
           const args=[JSON.stringify(pass.shader),...Object.entries(pass.parameters??{}).map(([key,values])=>
-            (identifier.test(key)?key:JSON.stringify(key))+': '+(values.length===1?value(values[0]):'['+values.map(value).join(', ')+']'))];
+            (variableName(key)?key:JSON.stringify(key))+': '+(values.length===1?value(values[0]):'['+values.map(value).join(', ')+']'))];
           lines.push(pad+'  shader('+args.join(', ')+')');
         }
         lines.push(pad+'end');continue;
@@ -361,20 +394,27 @@ export function formatScript(script){
         lines.push(pad+b.op+' '+value(b.op==='repeat'?b.times:b.condition));body(b.body,n+1);
         lines.push(pad+'end');continue;
       }
+      if(b.op==='for_contact'){
+        lines.push(pad+'for each contact');body(b.body,n+1);
+        lines.push(pad+'end');continue;
+      }
       let line;
-      if(b.op==='set')line=b.scope+'.'+b.name+' = '+value(b.value);
-      else if(b.op==='change')line='change '+b.scope+'.'+b.name+' by '+value(b.value);
+      if(b.op==='set')line=b.scope+'.'+formatName(b.name)+' = '+value(b.value);
+      else if(b.op==='change')line='change '+b.scope+'.'+formatName(b.name)+' by '+value(b.value);
       else if(b.op==='wait')line='wait('+value(b.ticks)+')';
       else if(b.op==='wait_seconds')line='wait_seconds('+value(b.seconds)+')';
       else if(controlTransfers.includes(b.op))line=b.op;
-      else if(b.op==='call')line=b.name+'('+b.args.map(value).join(', ')+')';
-      else line=(script.routines?.[b.op]?.body?'builtin.':'')+b.op+'('+Blocks[b.op][1].map(([key,,fallback,optional])=>value(Object.hasOwn(b,key)?b[key]:optional?null:fallback)).join(', ')+')';
+      else if(b.op==='call')line=formatCall(b.name)+'('+b.args.map(value).join(', ')+')';
+      else {
+        const inputs=Blocks[b.op][1].filter(([key])=>key!=='playback'||!roomTrackCommands.includes(b.op)||b.playback==='restart');
+        line=(script.routines?.[b.op]?.body?'builtin.':'')+b.op+'('+inputs.map(([key,,fallback,optional])=>value(Object.hasOwn(b,key)?b[key]:optional?null:fallback)).join(', ')+')';
+      }
       lines.push(pad+line);
     }
   }
   for(const name of script.imports??[])lines.push('use '+name);
   for(const [kind,collection] of [['global','globals'],['flag','flags'],['event','events']]){
-    for(const [name,literal] of Object.entries(script.declarations?.[collection]??{}))lines.push(kind+' '+name+' = '+value(literal));
+    for(const [name,literal] of Object.entries(script.declarations?.[collection]??{}))lines.push(kind+' '+formatName(name)+' = '+value(literal));
   }
   for(const [name,literal] of Object.entries(script.declarations?.resources??{}))lines.push('resource '+name+' = '+value(literal));
   for(const [name,keys] of Object.entries(script.declarations?.controls??{}))lines.push('input '+name+' = '+keys.join(', '));
@@ -392,7 +432,7 @@ export function formatScript(script){
   const constants=constantLines(script.constants);
   if(constants.length)lines.push(...constants,'');
   for(const [name,r] of Object.entries(script.routines??{})){
-    lines.push((r.body?'proc ':'def ')+name+'('+formatParameters(r)+')');
+    lines.push((r.body?'proc ':'def ')+formatName(name,true)+'('+formatParameters(r,name=>formatName(name,true))+')');
     if(r.body)body(r.body,1);else lines.push('  return '+value(r.result));
     lines.push('end','');
   }

@@ -18,10 +18,6 @@ out vec4 color;
 ivec3 pixel(ivec2 p) {
   return ivec3(round(texelFetch(scene,clamp(p,ivec2(0),size-1),0).rgb*255.0));
 }
-int difference(ivec3 a,ivec3 b) {
-  ivec3 d=abs(a-b);
-  return (2*d.r+4*d.g+d.b)/7;
-}
 void main() {
   ivec2 outSize=strength>0 ? size*2 : size;
   ivec2 q=ivec2(int(gl_FragCoord.x),outSize.y-1-int(gl_FragCoord.y));
@@ -34,17 +30,12 @@ void main() {
   ivec2 p=q/2;
   int dx=q.x%2*2-1,dy=q.y%2*2-1;
   ivec3 c=pixel(p),u=pixel(p+ivec2(dx,0)),v=pixel(p+ivec2(0,dy));
-  if(all(equal(c,u)) && all(equal(c,v))) {
-    color=vec4(vec3(c)/255.0,1.0);
-    return;
+  if(all(equal(u,v)) && any(notEqual(c,u)) &&
+      any(notEqual(u,pixel(p-ivec2(dx,0)))) &&
+      any(notEqual(v,pixel(p-ivec2(0,dy))))) {
+    c=(c*(100-strength)+u*strength+50)/100;
   }
-  int du=difference(c,u),dv=difference(c,v);
-  int threshold=min(du,dv)/2;
-  bool corner=difference(u,v)<threshold &&
-    difference(u,pixel(p-ivec2(dx,0)))>threshold &&
-    difference(v,pixel(p-ivec2(0,dy)))>threshold;
-  int weight=(corner?80:max(0,28-max(du,dv)/3))*strength/100;
-  color=vec4(vec3((c*(256-2*weight)+(u+v)*weight+128)/256)/255.0,1.0);
+  color=vec4(vec3(c)/255.0,1.0);
 }`;
 
 function create(){

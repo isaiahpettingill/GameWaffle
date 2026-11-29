@@ -22,6 +22,6 @@ export async function compileMidi(midi,font){
   const render=await renderer;
   const samples=render(midi,font,sampleRate);
   const count=samples.length/2;
-  const data=runCodec('encode_stereo_qoa',sampleRate,samples.subarray(0,count),samples.subarray(count));
+  const data=runCodec('encode_stereo_qoa',sampleRate,samples.subarray(0,count),samples.subarray(count),Math.SQRT1_2);
   return audioCache.put(key,data,data.byteLength);
 }

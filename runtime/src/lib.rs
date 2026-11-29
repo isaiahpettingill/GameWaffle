@@ -384,7 +384,7 @@ impl Runtime {
         let module = aot.strip_prefix(AOT_VERSION)
             .and_then(|data| data.strip_prefix(&bytes[bytes.len() - 64..]))
             .unwrap_or_default();
-        Self::from_game_with_controllers(game, room, 1, gamepads, [width, height], true, module, 1)
+        Self::from_game_with_controllers(game, room, 1, gamepads, [width, height], false, module, 1)
     }
 
     pub fn enable_debug(&mut self) {
@@ -977,6 +977,7 @@ impl Runtime {
         self.camera_point = None;
         self.room_settings = RoomSettings {
             zoom: room.camera_zoom,
+            audio_restarts: self.room_settings.audio_restarts,
             ..RoomSettings::default()
         };
         self.room_script_id = None;
@@ -1869,6 +1870,47 @@ impl Runtime {
         source != target
             && self.contacts.pairs.contains(&(source.min(target), source.max(target)))
             && self.entity(target).is_some_and(Actor::active)
+    }
+
+    fn touching_entity_side(&self, source: u32, target: u32, side: &str) -> bool {
+        if !self.touching_entity(source, target) {
+            return false;
+        }
+        let (Some(source), Some(target)) = (self.actors.get(&source), self.entity(target)) else {
+            return false;
+        };
+        let edges = |actor: &Actor| {
+            let [left, top, right, bottom] = actor.collider_bounds;
+            [actor.p.x + left, actor.p.y + top, actor.p.x + right, actor.p.y + bottom]
+        };
+        let [left, top, right, bottom] = edges(source);
+        let [other_left, other_top, other_right, other_bottom] = edges(target);
+        let from_left = other_right - left;
+        let from_right = right - other_left;
+        let from_top = other_bottom - top;
+        let from_bottom = bottom - other_top;
+        let horizontal = from_left.min(from_right);
+        let vertical = from_top.min(from_bottom);
+        // Use the shallowest separation axis. Ignore an axis with coincident centers.
+        if from_left != from_right && (horizontal <= vertical || from_top == from_bottom) {
+            side == if from_left < from_right { "left" } else { "right" }
+        } else if from_top != from_bottom {
+            side == if from_top < from_bottom { "top" } else { "bottom" }
+        } else {
+            false
+        }
+    }
+
+    fn next_touching_entity(&self, source: u32, after: u32) -> u32 {
+        if !self.actors.contains_key(&source) {
+            return 0;
+        }
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.entity_ids
+            .range((Excluded(after), Unbounded))
+            .copied()
+            .find(|&target| self.touching_entity(source, target))
+            .unwrap_or_default()
     }
 
     fn deliver_broadcasts(&mut self, inputs: &[Input; 4], actions: &mut Vec<Action>) {

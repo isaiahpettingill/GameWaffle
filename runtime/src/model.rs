@@ -564,6 +564,10 @@ pub struct RoomSettings {
     pub music: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambience: Option<String>,
+    #[serde(skip_serializing_if = "RoomSettings::no_audio_restarts")]
+    pub audio_restarts: [u32; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -597,6 +601,10 @@ impl GameSettings {
 }
 
 impl RoomSettings {
+    fn no_audio_restarts(restarts: &[u32; 2]) -> bool {
+        *restarts == [0; 2]
+    }
+
     pub(crate) fn valid_color(value: &str) -> bool {
         value.len() == 7
             && value.starts_with('#')
@@ -687,6 +695,8 @@ pub struct HudText {
     pub font: String,
     pub anchor: HudAnchor,
     pub offset: [i32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

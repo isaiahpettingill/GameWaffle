@@ -73,6 +73,7 @@ export const Blocks = {
     ['x','number',4],['y','number',4],
   ]],
   set_hud_font:['Set HUD font to %1',[['font','text','']]],
+  set_text_color:['Set text color to %1',[['color','string','#ffffff']]],
   draw_hud_sprite:['Draw HUD sprite %2 named %1 at %3 · X %4 Y %5 · scale %6',[
     ['label','text','portrait'],['sprite','text',''],['anchor',hudAnchors,'top_left'],
     ['x','number',4],['y','number',4],['scale','integer',1,'optional'],
@@ -146,8 +147,8 @@ export const Blocks = {
   set_gradient_palette_color:['Gradient palette color %1 · %2', [['index','integer',1],['color','string','#313244']]],
   clear_gradient_slot:['Remove gradient %1 %2', [['kind',['stop','focus','palette'],'focus'],['index','integer',1]]],
   set_room_depth_sort: ['Sort entities by depth %1', [['enabled','boolean',true]]],
-  set_room_music: ['Set room music to %1', [['sound','text','']]],
-  set_room_ambience: ['Set room ambience to %1', [['sound','text','']]],
+  set_room_music: ['Set room music to %1 · if already playing %2', [['sound','text',''],['playback',['keep_playing','restart'],'keep_playing','optional']]],
+  set_room_ambience: ['Set room ambience to %1 · if already playing %2', [['sound','text',''],['playback',['keep_playing','restart'],'keep_playing','optional']]],
   set_room_shader: ['Set room shader to %1 at %2% strength', [['shader',shaderPresets,'fog'],['strength','number',55]]],
   reset_room_shader: ['Reset room shader', []],
   give: ['Give %1 × %2', [['item','text','coin'],['count','number',1,'optional']]],
@@ -201,6 +202,8 @@ export const Opcodes = Object.freeze({
   stop_sound:151,
   draw_hud_sprite:152,
   draw_background_sprite:153,
+  restart_room_track:154,
+  set_text_color:155,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
 export const collectionCommands=['inventory_append','inventory_remove','inventory_set','inventory_create_child','inventory_remove_child','array_append','array_set','array_remove'];
@@ -211,6 +214,7 @@ export const gameCommands=['set_display_resolution','set_adaptive_display','set_
 export const gradientCommands=['set_background_gradient','set_gradient_axis','set_gradient_stop','set_gradient_focus','set_gradient_palette_color','clear_gradient_slot'];
 export const roomCommands = ['camera_follow_entity','camera_zoom','reset_room_camera','set_room_gravity',
   'set_room_background','set_room_background_image','draw_background_sprite','set_camera_bottom_inset','set_room_border','set_room_depth_sort','set_room_music','set_room_ambience','set_room_shader','reset_room_shader',...gradientCommands];
+export const roomTrackCommands = ['set_room_music','set_room_ambience'];
 const instanceCommands=new Set([
   'walk','jump','jump_force','chase','move_by','set_position','velocity','force','impulse','apply_gravity',
   'animate','animate_once','flip_sprite_x','flip_sprite_y','set_sprite_rotation','rotate_sprite',
@@ -244,7 +248,7 @@ export const realReadings=readingNames.filter(name=>actorReadings[name]==='real'
 export const stringReadings=readingNames.filter(name=>actorReadings[name]==='string');
 
 export const entityQueries = {
-  find: ['Entity named %1','integer',[['string','enemy']]],
+  named: ['Placed entity named %1','integer',[['string','enemy']]],
   nearest: ['Nearest entity tagged %1 within %2 px','integer',[['string','enemy'],['number',96]]],
   exists: ['Entity %1 exists?','boolean',[['integer',0]]],
   has: ['Entity %1 has tag %2?','boolean',[['integer',0],['string','enemy']]],
@@ -265,8 +269,12 @@ export const entityQueries = {
   is_clone: ['Entity %1 is a clone?','boolean',[['integer',0]]],
   clone_source: ['Source of clone %1','integer',[['integer',0]]],
   mass: ['Mass of entity %1','real',[['integer',0]]],
-  touching: ['Touching entity %1?','boolean',[['integer',0]]],
+  touching_me: ['Am I touching %1?','boolean',[['integer',0]]],
+  touching_my_side: ['Is %1 touching my %2 side?','boolean',[['integer',0],[['left','right','top','bottom'],'left']]],
+  is_type: ['Entity %1 is type %2?','boolean',[['integer',0],['string','']]],
 };
+export const entityQueryAliases = {find:'named',touching:'touching_me'};
+export const nextContactQuery = 24;
 
 
 export const valueInput=type=>['value','number','integer','real','boolean','string'].includes(type);

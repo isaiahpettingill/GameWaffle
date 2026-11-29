@@ -54,7 +54,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2]) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0",
         );
         let mut runtime = Runtime::from_cartridge_with_view(bytes, None, connected, gamepads, window[0], window[1], false)?;
         runtime.set_seed(
@@ -159,8 +159,7 @@ fn touch_button(
 }
 
 fn presentation_scale([width, height]: [u32; 2], [available_w, available_h]: [u32; 2]) -> f32 {
-    let fit = (available_w as f32 / width as f32).min(available_h as f32 / height as f32);
-    if fit >= 1. { fit.floor() } else { fit }
+    (available_w as f32 / width as f32).min(available_h as f32 / height as f32)
 }
 
 fn direct_touch(id: sdl3::sys::touch::SDL_TouchID) -> bool {
@@ -645,6 +644,25 @@ impl<'a> FontPainter<'a> {
     }
 }
 
+fn paint_colored_text<T: sdl3::render::RenderTarget>(
+    canvas: &mut Canvas<T>,
+    atlas: &mut Texture<'_>,
+    font: &FontPainter<'_>,
+    line: &str,
+    x: f32,
+    y: f32,
+    color: Option<[u8; 3]>,
+) -> Result<(), Error> {
+    if let Some([red, green, blue]) = color {
+        atlas.set_color_mod(red, green, blue);
+    }
+    let result = paint_text(canvas, atlas, font, line, x, y);
+    if color.is_some() {
+        atlas.set_color_mod(255, 255, 255);
+    }
+    result
+}
+
 fn paint_text<T: sdl3::render::RenderTarget>(
     canvas: &mut Canvas<T>,
     atlas: &Texture<'_>,
@@ -907,9 +925,6 @@ fn draw<T: sdl3::render::RenderTarget>(
     }
     if let Some(font) = FontPainter::select(&game.media, source, snapshot.hud_font) {
         let [glyph_w, glyph_h] = font.dimensions();
-        let text = |canvas: &mut Canvas<T>, line: &str, x: f32, y: f32| {
-            paint_text(canvas, atlas, &font, line, x, y)
-        };
         for entry in snapshot.hud_text.values() {
             let chosen = if entry.font.is_empty() {
                 None
@@ -928,7 +943,7 @@ fn draw<T: sdl3::render::RenderTarget>(
                 );
                 let y = y + row as f32 * gh as f32;
                 if y > -(gh as f32) && y < h as f32 {
-                    paint_text(canvas, atlas, painter, line, x, y)?;
+                    paint_colored_text(canvas, atlas, painter, line, x, y, entry.color)?;
                 }
             }
         }
@@ -943,6 +958,9 @@ fn draw<T: sdl3::render::RenderTarget>(
                 )?;
             }
         }
+        let mut text = |canvas: &mut Canvas<T>, line: &str, x: f32, y: f32| {
+            paint_colored_text(canvas, atlas, &font, line, x, y, snapshot.room_settings.text_color)
+        };
         let mut y = 2.;
         for (label, value) in snapshot.counters {
             let line = format!("{label} {value}");
@@ -1572,15 +1590,7 @@ fn run_player(
                 let settings = game.runtime.room_settings();
                 let music = active_track(&settings.music, &room.music);
                 let ambience = active_track(&settings.ambience, &room.ambience);
-                if mixer.room(music, ambience) {
-                    for (id, gain) in [(music, 0.55), (ambience, 0.4)] {
-                        if let Some(id) = id
-                            && let Err(error) = mixer.play(id, &game.media.audio, true, gain)
-                        {
-                            eprintln!("{error}");
-                        }
-                    }
-                }
+                mixer.room([music, ambience], settings.audio_restarts, &game.media.audio);
                 for sound in game.runtime.sounds() {
                     if let Err(error) = mixer.apply(sound, &game.media.audio) {
                         eprintln!("{error}");

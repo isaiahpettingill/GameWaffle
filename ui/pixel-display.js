@@ -5,8 +5,7 @@ export function wheelPixels(event,pageHeight){
 }
 
 export function gamePixelSize(width,height,availableWidth,availableHeight){
-  const fit=Math.min(availableWidth/width,availableHeight/height);
-  const scale=fit>=1?Math.floor(fit):fit;
+  const scale=Math.min(availableWidth/width,availableHeight/height);
   return [width,height].map(axis=>Math.max(1,Math.round(axis*scale)));
 }
 

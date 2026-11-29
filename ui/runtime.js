@@ -9,6 +9,6 @@ export async function createRuntime(bytes, room, gamepads, view, aot) {
     return Runtime.from_cartridge_with_aot(bytes,aot,room,gamepads,width,height);
   }
   return view
-    ? Runtime.from_cartridge_with_view(bytes,room,1,gamepads,view[0],view[1],true)
+    ? Runtime.from_cartridge_with_view(bytes,room,1,gamepads,view[0],view[1],false)
     : Runtime.from_cartridge_with_controllers(bytes,room,1,gamepads);
 }

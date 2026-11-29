@@ -1,7 +1,7 @@
 <script>
   import {untrack} from 'svelte';
   import Modal from './Modal.svelte';
-  import {maxParameters,parameterTypes,variableName} from '../src/script.mjs';
+  import {maxParameters,parameterSignature,parameterTypes,routineNameError} from '../src/script.mjs';
   let {definition,onApply,onClose}=$props();
   let name=$state(untrack(()=>definition.name)),error=$state('');
   let nextId=0;
@@ -12,24 +12,22 @@
     parameters.push({name:'arg'+n,type:'integer',id:nextId++});
   }
   function submit(){
-    const selected=name.trim();
-    const cleaned=$state.snapshot(parameters).map(parameter=>({...parameter,name:parameter.name.trim()}));
-    if(!variableName(selected)||cleaned.some(({name})=>!variableName(name)||['true','false','none','not','and','or'].includes(name))){
-      error='Use a valid name for the routine and each parameter.';return;
-    }
-    if(new Set(cleaned.map(param=>param.name)).size!==cleaned.length){
-      error='Use a different name for each parameter.';return;
-    }
-    try{onApply(selected,cleaned);}catch(err){error=err.message;}
+    const values=$state.snapshot(parameters);
+    try{
+      const reason=routineNameError(name);
+      if(reason)throw Error(reason+'.');
+      parameterSignature(values.map(({name,type})=>[name,type]));
+      onApply(name,values);
+    }catch(err){error=err.message;}
   }
 </script>
 
 <Modal title={definition.isFunction?'Edit Function':'Edit Procedure'} {onClose}>
   <form onsubmit={event=>{event.preventDefault();submit();}}>
-    <label>Name<input bind:value={name} required maxlength="64"></label>
+    <label>Name<input bind:value={name}></label>
     {#each parameters as parameter,index (parameter.id)}
       <div class="parameter">
-        <label>Parameter {index+1}<input bind:value={parameter.name} required maxlength="64"></label>
+        <label>Parameter {index+1}<input bind:value={parameter.name}></label>
         <label>Type<select bind:value={parameter.type}>
           {#each parameterTypes as value}<option {value}>{value[0].toUpperCase()+value.slice(1)}</option>{/each}
         </select></label>

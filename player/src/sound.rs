@@ -164,7 +164,7 @@ struct Voice {
     stream: AudioStreamOwner,
     data: Rc<Samples>,
     entity: Option<u32>,
-    looping: bool,
+    room_track: Option<usize>,
     cursor: usize,
 }
 
@@ -172,7 +172,7 @@ pub struct Mixer {
     audio: Option<AudioSubsystem>,
     decoded: BTreeMap<String, Rc<Samples>>,
     voices: Vec<Voice>,
-    tracks: [Option<String>; 2],
+    tracks: [(Option<String>, u32); 2],
 }
 
 impl Mixer {
@@ -184,21 +184,11 @@ impl Mixer {
             tracks: Default::default(),
         }
     }
-    pub fn play(
-        &mut self,
-        id: &str,
-        sounds: &BTreeMap<String, Sound>,
-        looping: bool,
-        gain: f32,
-    ) -> Result<(), Error> {
-        self.play_voice(id, sounds, looping, gain, None)
-    }
-
     fn play_voice(
         &mut self,
         id: &str,
         sounds: &BTreeMap<String, Sound>,
-        looping: bool,
+        room_track: Option<usize>,
         gain: f32,
         entity: Option<u32>,
     ) -> Result<(), Error> {
@@ -208,7 +198,7 @@ impl Mixer {
         let Some(sound) = sounds.get(id) else {
             return Ok(());
         };
-        if self.voices.len() >= 16 {
+        if room_track.is_none() && self.voices.iter().filter(|voice| voice.room_track.is_none()).count() >= 14 {
             return Ok(());
         }
         if !self.decoded.contains_key(id) {
@@ -232,14 +222,14 @@ impl Mixer {
             stream,
             data,
             entity,
-            looping,
+            room_track,
             cursor: 0,
         });
         Ok(())
     }
     pub fn apply(&mut self, command: &SoundCommand, sounds: &BTreeMap<String, Sound>) -> Result<(), Error> {
         match command {
-            SoundCommand::Play { entity, sound } => self.play_voice(sound, sounds, false, 0.65, Some(*entity)),
+            SoundCommand::Play { entity, sound } => self.play_voice(sound, sounds, None, 0.65, Some(*entity)),
             SoundCommand::Stop { entity } => {
                 self.voices.retain(|voice| voice.entity != Some(*entity));
                 Ok(())
@@ -252,13 +242,21 @@ impl Mixer {
             }
         }
     }
-    pub fn room(&mut self, music: Option<&str>, ambience: Option<&str>) -> bool {
-        if self.tracks[0].as_deref() == music && self.tracks[1].as_deref() == ambience {
-            return false;
+    pub fn room(&mut self, tracks: [Option<&str>; 2], restarts: [u32; 2], sounds: &BTreeMap<String, Sound>) {
+        for (channel, (id, gain)) in tracks.into_iter().zip([0.55, 0.4]).enumerate() {
+            let (current, generation) = &self.tracks[channel];
+            let restart = restarts[channel];
+            if current.as_deref() == id && *generation == restart {
+                continue;
+            }
+            self.voices.retain(|voice| voice.room_track != Some(channel));
+            self.tracks[channel] = (id.map(str::to_owned), restart);
+            if let Some(id) = id
+                && let Err(error) = self.play_voice(id, sounds, Some(channel), gain, None)
+            {
+                eprintln!("{error}");
+            }
         }
-        self.tracks = [music.map(str::to_owned), ambience.map(str::to_owned)];
-        self.voices.retain(|voice| !voice.looping);
-        true
     }
     pub fn reset(&mut self) {
         self.voices.clear();
@@ -275,7 +273,7 @@ impl Mixer {
             }
             let pcm = &voice.data.pcm;
             if voice.cursor == pcm.len() {
-                if !voice.looping {
+                if voice.room_track.is_none() {
                     return queued > 0;
                 }
                 voice.cursor = 0;

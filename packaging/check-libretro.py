@@ -271,6 +271,35 @@ step((0, 0))
 assert audio_hashes[-1] == one_playing, 'Stopping either owner should leave the other voice audible'
 unload()
 
+music_cart = subprocess.check_output(
+    ['node', '--input-type=module', '-e', '''
+        import {compileProject} from './src/compiler.mjs';
+        import {pack} from './src/pack.mjs';
+        import {parseScript} from './src/wafflescript.mjs';
+        const project={name:'Music continuity',start:'first',tileSize:16,
+          audio:{music:'assets/audio/music.wav'},rooms:{first:{cols:20,rows:12},second:{cols:20,rows:12}}};
+        const music='on start\\n  set_room_music("music")\\nend\\n';
+        const scripts=new Map([['room:first',parseScript(music+'on b\\n  room("second")\\nend')],
+          ['room:second',parseScript(music+'on a\\n  set_room_music("music", "restart")\\nend')]]);
+        process.stdout.write(pack(await compileProject('demo',{project,scripts})));
+    '''],
+    cwd=Path(__file__).resolve().parents[1],
+)
+music_buffer = c.create_string_buffer(music_cart)
+assert load(c.byref(Game(None, c.cast(music_buffer, ptr), len(music_cart), None)))
+step()
+music_start = audio_hashes[-1]
+music_state, _ = capture()
+step()
+music_continues = audio_hashes[-1]
+assert music_continues != music_start
+assert restore(music_state, len(music_state))
+step((0, 8))  # The game's B action changes rooms.
+assert audio_hashes[-1] == music_continues
+step((0, 0))  # The game's A action explicitly restarts the music.
+assert audio_hashes[-1] == music_start
+unload()
+
 layers_cart = subprocess.check_output(
     ['node', '--input-type=module', '-e', '''
         import {compileProject} from './src/compiler.mjs';
@@ -281,6 +310,8 @@ layers_cart = subprocess.check_output(
         const scripts=new Map(Object.entries({game:`on game startup
           set_display_resolution(128, 96)
           draw_hud_sprite("badge", "key", "top_left", 8, 8)
+          set_text_color("#e021a1")
+          draw_text("color", "A", "", "top_left", 42, 2)
         end`, 'room:sky':`on init
           set_room_background("#310000")
           draw_background_sprite("moon", "key", 30, 12, 0)
@@ -301,6 +332,7 @@ dimensions(128, 96)
 gold = 0xfbce6b
 assert pixel(2, 2) == 0x310000
 assert pixel(13, 14) == pixel(35, 18) == pixel(73, 50) == gold
+assert pixel(44, 3) == 0xe021a1
 for _ in range(8):
     step()
 assert pixel(13, 14) == gold
@@ -310,4 +342,5 @@ function('deinit', None)()
 print('Passed libretro input, video, audio, frame-exact rollback, checkpoint, reset, and save RAM checks')
 print('Passed libretro aspect ratio, stable split-screen geometry, native HD output, and scripted resolution changes')
 print('Passed libretro entity-scoped audio stopping after rollback')
+print('Passed libretro music continuity through room changes and explicit restarts')
 print('Passed libretro backdrop, foreground and persistent HUD sprite composition')

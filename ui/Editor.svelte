@@ -37,9 +37,9 @@
   import {resourceName} from '../src/resource-name.mjs';
   import {formatScript, locations, parseScript} from '../src/wafflescript.mjs';
   import ExportDialog from './ExportDialog.svelte';
-  import { tileSizes } from '../src/script.mjs';
+  import { scriptNameError, tileSizes } from '../src/script.mjs';
   import { decodeCbor, encodeCbor } from '../src/cartridge.mjs';
-  import {growSeamNeighbors} from '../src/room-geometry.mjs';
+  import {growSeamNeighbors,resizeRoom} from '../src/room-geometry.mjs';
   import {updateRoomExit} from '../src/room-exits.mjs';
   import RoomMap from './RoomMap.svelte';
   import { instanceNames, newInstanceName, spriteDragType } from '../src/instances.mjs';
@@ -76,6 +76,7 @@
   let sprite=$derived(project?.sprites?.[spriteId]), tile=$derived(project?.tiles?.[tileId]);
   let artFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png)$/i.test(file)));
   let nameDialog=$state.raw(null),newName=$state(''),resourceDialog=$state.raw(null);
+  let nameError=$state(''),creatingName=$state(false);
   let codeOpened=$state(false),mobilePane=$state('Editor'),sidebarSelection=$state(null);
   const tabs=[['world','World'],['room','Room'],['actors','Entities'],['blocks','Code'],['assets','Assets'],['shaders','Shaders'],['resources','Resources'],['game','Game']];
 
@@ -126,8 +127,8 @@
     spritesLabels:Object.fromEntries(Object.entries(project?.sprites??{}).map(([id,sprite])=>[id,sprite.title??id])),
     itemsLabels:Object.fromEntries(Object.entries(project?.items??{}).map(([id,item])=>[id,item.label?.startsWith('text.')?textEntries[item.label.slice(5)]??id:item.label??id])),
     components:[...new Set(['transform','sprite','body','player','health','script',...Object.keys(entityTagLabels)])].sort(),
-    fields:[...new Set(['health','label','ready','score','speed',...Object.keys(gameGlobals),...Object.keys(project?.entityFields??{})])],
-    fieldsLabels:project?.entityFields??{},variableLabels:project?.variableLabels??{},
+    globals:gameGlobals,manifestGlobals:project?.variables,manifestFlags:project?.flags,
+    fieldsLabels:project?.entityFields,variableLabels:project?.variableLabels,
     rooms:Object.keys(project?.rooms??{}),
     tiles:Object.keys(project?.tiles??{}),
     tileLabels:Object.fromEntries(Object.entries(project?.tiles??{}).map(([id,tile])=>[id,tile.title??tile.tag??id])),
@@ -154,6 +155,7 @@
 
   function askName(kind,query,register,select){
     newName=query.slice(0,100);
+    nameError='';
     nameDialog={kind,register,select};
   }
   function openResourceDialog(suggestedName='',select){
@@ -207,33 +209,33 @@
     saveScript('game',false,true,unit);
     return id;
   }
-  async function registerScriptField(scope,title){
+  async function registerScriptField(scope,name,choices){
+    const reason=scriptNameError(name);
+    if(reason)throw Error(reason+'.');
     const local=scope.startsWith('local');
-    const kind=scope==='flag'?'flag':local?'field':'variable';
-    const labels=local?project.entityFields:project.variableLabels?.[scope];
-    const values=scope==='flag'?gameFlags:local?undefined:gameGlobals;
-    const id=resourceName(title,kind,[values??{},labels??{}]);
-    if(scope==='flag')await defineInGame('flags',id,false);
-    else if(!local)await defineInGame('globals',id,scope.endsWith('_real')?{real:0}:scope.endsWith('_bool')?false:scope.endsWith('_string')?'':0);
-    const next={...labels,[id]:title};
-    if(local)project.entityFields=next;
-    else project.variableLabels={...project.variableLabels,[scope]:next};
-    mark('creation of '+title);
-    return id;
+    const values=scope==='flag'?gameFlags:local?null:gameGlobals;
+    if(choices.includes(name)||Object.hasOwn(values??{},name))
+      throw Error(JSON.stringify(name)+(local?' is already used in this script for that type.':' is already used for a Game declaration.'));
+    if(local)return name;
+    if(scope==='flag')await defineInGame('flags',name,false);
+    else await defineInGame('globals',name,scope.endsWith('_real')?{real:0}:scope.endsWith('_bool')?false:scope.endsWith('_string')?'':0);
+    return name;
   }
-  function newScriptField(scope,query,select){
+  function newScriptField(scope,query,choices,select){
     const kind=scope==='flag'?'flag':scope.startsWith('global')?'variable':'field';
-    askName(kind,query,title=>registerScriptField(scope,title),select);
+    askName(kind,query,name=>registerScriptField(scope,name,choices),select);
   }
   async function submitName(){
-    const title=newName.trim();
-    if(!title)return;
+    if(creatingName)return;
+    nameError='';
+    if(!newName.trim()){nameError='Enter a name.';return;}
     const {register,select}=nameDialog;
+    creatingName=true;
     try{
-      const id=await register(title);
+      const id=await register(newName);
       nameDialog=null;
       if(select){await tick();select(id);}
-    }catch(err){error=err.message;}
+    }catch(err){nameError=err.message;}finally{creatingName=false;}
   }
 
   function openExport() {
@@ -561,27 +563,20 @@
     mark('cover removal');
   }
   function openResize(){
-    dimensions={cols:room.cols,rows:room.rows};
+    dimensions={left:0,top:0,right:0,bottom:0};
     roomOperation='resize';
   }
+  const resizedRoom=$derived(dimensions&&room?resizeRoom(room,project.tileSize??24,dimensions):null);
   const crops=$derived.by(()=>{
-    if(!dimensions || !room)return {tiles:0,entities:0};
-    const {cols,rows}=dimensions,size=project.tileSize??24;
+    if(!resizedRoom)return {tiles:0,entities:0};
     return {
-      tiles:room.layers.reduce((total,layer)=>total+layer.cells.filter(([x,y])=>x>=cols||y>=rows).length,0),
-      entities:room.entities.filter(entity=>entity.x>=cols*size||entity.y>=rows*size).length,
+      tiles:room.layers.reduce((total,layer,index)=>total+layer.cells.length-resizedRoom.layers[index].cells.length,0),
+      entities:room.entities.length-resizedRoom.entities.length,
     };
   });
   function cropRoom(){
-    const {cols,rows}=dimensions;
-    if(![cols,rows].every(value=>Number.isInteger(value)&&value>=1&&value<=maxTiles))return;
-    const size=project.tileSize??24;
-    editRoom(next=>{
-      Object.assign(next,{cols,rows});
-      if(next.cameraBottomInset>=rows)next.cameraBottomInset=rows-1;
-      for(const layer of next.layers)layer.cells=layer.cells.filter(([x,y])=>x<cols&&y<rows);
-      next.entities=next.entities.filter(entity=>entity.x<cols*size&&entity.y<rows*size);
-    },'resize of '+(room.title??roomId));
+    if(!resizedRoom||busy)return;
+    replaceRoom(resizedRoom,'resize of '+(room.title??roomId));
     selectedEntity=-1;roomOperation='';dimensions=null;
   }
   function chooseLayer(index){
@@ -710,12 +705,21 @@
   function selectView(id){
     openTab(id);
   }
-  async function openGameScript(){
+  async function selectGameScript(){
     if(!await finishScript())return false;
     if(gameCode&&scriptPanel&&!await scriptPanel.selectBase())return false;
     gameCode=true;codeTile='';
+    sidebarSelection={kind:'game'};
+    return true;
+  }
+  async function openGameScript(){
+    if(!await selectGameScript())return false;
     openTab('blocks');
     return true;
+  }
+  async function chooseGame(){
+    if(!await selectGameScript())return;
+    openTab(tab==='blocks'?'blocks':'game');
   }
   async function openTileScript(id,variant){
     if(!tileArt[id]?.[variant]||!await finishScript())return false;
@@ -1107,6 +1111,10 @@
     if(value===''||value===undefined)delete target[key];else target[key]=value;
     mark();
   }
+  function preventFileNavigation(event){
+    const transfer=event.dataTransfer;
+    if(transfer&&(Array.from(transfer.types).includes('Files')||transfer.files.length))event.preventDefault();
+  }
 </script>
 
 {#snippet editSource(path)}
@@ -1116,7 +1124,8 @@
   {/if}
 {/snippet}
 
-<svelte:window onkeydown={saveShortcut} onclick={dismissMenu} onmessage={handlePlaytestMessage} />
+<svelte:window onkeydown={saveShortcut} onclick={dismissMenu} onmessage={handlePlaytestMessage}
+  ondragover={preventFileNavigation} ondrop={preventFileNavigation} />
 
 <header class="appbar">
   <div class="brand">
@@ -1180,11 +1189,12 @@
 {#if nameDialog}
   {@const kind=nameDialog.kind}
   {@const label=kind[0].toUpperCase()+kind.slice(1)}
-  <Modal title={'New '+label} onClose={()=>nameDialog=null}>
+  <Modal title={'New '+label} busy={creatingName} onClose={()=>nameDialog=null}>
     <form onsubmit={event=>{event.preventDefault();submitName();}}>
-      <label>{label} name<input bind:value={newName} required maxlength="100"></label>
-      <div class="dialog-actions"><button type="button" onclick={()=>nameDialog=null}>Cancel</button>
-        <button class="primary" disabled={!newName.trim()}>Create {kind}</button></div>
+      <label>{label} name<input bind:value={newName} disabled={creatingName}></label>
+      {#if nameError}<p class="error" role="alert">{nameError}</p>{/if}
+      <div class="dialog-actions"><button type="button" disabled={creatingName} onclick={()=>nameDialog=null}>Cancel</button>
+        <button class="primary" disabled={creatingName}>Create {kind}</button></div>
     </form>
   </Modal>
 {/if}
@@ -1212,6 +1222,13 @@
       <div class="heading row"><h2>Project</h2></div>
       <small class="project-path">{projectPath}</small>
       <label class="project-filter"><Search size={14}/><input type="search" aria-label="Find rooms, sprites, and tiles" placeholder="Find…" bind:value={filter}></label>
+      {#if 'game script'.includes(filter.trim().toLowerCase())}
+        {@const GameIcon=viewIcons.game}
+        <button class="item" class:selected={sidebarSelection?.kind==='game'} aria-pressed={sidebarSelection?.kind==='game'}
+          title={tab==='blocks'?'Open the Game script':'Select Game settings and the Game script'} onclick={chooseGame}>
+          <GameIcon size={14}/><span>Game</span>
+        </button>
+      {/if}
       <div class="category">
         <div class="heading row"><h3>Rooms</h3><button class="small-button icon-button" title="New room" aria-label="New room" disabled={busy}
           onclick={()=>{newRoomName='';newRoomView='platformer';roomOperation='create';}}><Plus size={14}/></button></div>
@@ -1258,7 +1275,7 @@
             {tileArt} {spriteArt} {previewModes} {authoredVariants} {previewImage} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
             active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
-            onPlay={playtest} />
+            onPlay={playtest} onResize={openResize} />
         {/key}
         {/if}
         </section>
@@ -1270,7 +1287,7 @@
         {#if gameCode||activeTileCode||activeRoomCode||codeSpriteId}
           {#key (gameCode?'game':activeTileCode?'tile:'+codeTile+':'+codeVariant:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={activeRoomCode} isGame={gameCode} isTile={activeTileCode} variant={codeVariant}
             title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile&&tile.variant===codeVariant)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
-            {roomScripts} {entityScripts} {tileScripts} onSelectFile={selectScriptFile} bind:mode={scriptMode}
+            {roomScripts} {entityScripts} {tileScripts} tilePreview={activeTileCode?tileArt[codeTile]?.[codeVariant]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
             actorDefinition={gameCode||activeTileCode||activeRoomCode?null:codeSprite} newActor={!gameCode&&!activeTileCode&&!Object.hasOwn(JSON.parse(savedProject)[activeRoomCode?'rooms':'sprites']??{},activeRoomCode?codeRoomId:codeSpriteId)} onBeforeSave={async()=>!dirty||await saveProject()} onFileEdit={recordFile} onNewEvent={newEvent} onNewField={newScriptField}
             hasLegacyMovement={Object.values(project.rooms).some(room=>room.entities.some(entity=>entity.sprite===codeSpriteId&&entity.standardMovement))}
             initialMovement={roomView} onMovementPreset={({replaceLegacy})=>{
@@ -1383,7 +1400,6 @@
           </div>
           <label class="stack">Room name <input value={room.title??roomId} onchange={e=>setRoom('title',e.currentTarget.value)}></label>
           <p class="muted">{roomView==='top_down'?'Top-down':'Platformer'}</p>
-          <div class="row"><span>{room.cols} × {room.rows} tiles</span><button onclick={openResize}>Resize room…</button></div>
           <div class="stack asset-source">
             <SearchSelect label="Background image" value={roomBackground??''} disabled={busy||importingBackground}
               options={[{value:'',label:'None'},...artFiles.filter(file=>!art[file]?.error).map(value=>({value,label:value.split('/').at(-1)}))]}
@@ -1499,15 +1515,22 @@
   {:else if roomOperation==='resize'}
     <Modal title="Resize Room" onClose={()=>{roomOperation='';dimensions=null;}}>
       <form onsubmit={event=>{event.preventDefault();cropRoom();}}>
+        <p>Enter a negative number to trim an edge or a positive number to expand it.</p>
         <div class="pair">
-          <label>Columns<input type="number" min="1" max={maxTiles} required bind:value={dimensions.cols}></label>
-          <label>Rows<input type="number" min="1" max={maxTiles} required bind:value={dimensions.rows}></label>
+          {#each [['left','Left'],['right','Right'],['top','Top'],['bottom','Bottom']] as [edge,label]}
+            <label>{label} edge (tiles)<input type="number" min={-maxTiles} max={maxTiles} step="1" required bind:value={dimensions[edge]}></label>
+          {/each}
         </div>
+        {#if resizedRoom}
+          <p>Room size after resize is {resizedRoom.cols} × {resizedRoom.rows} tiles.</p>
+        {:else}
+          <p role="status">Each dimension must be between 1 and {maxTiles} tiles and the room must stay within the world map.</p>
+        {/if}
         {#if crops.tiles||crops.entities}
           <p role="status">Resizing will remove {crops.tiles} {crops.tiles===1?'tile':'tiles'} and {crops.entities} {crops.entities===1?'entity':'entities'} outside the new bounds.</p>
         {/if}
         <div class="dialog-actions"><button type="button" onclick={()=>{roomOperation='';dimensions=null;}}>Cancel</button>
-          <button class="primary">{crops.tiles||crops.entities?'Resize and crop':'Resize'}</button></div>
+          <button class="primary" disabled={!resizedRoom||!Object.values(dimensions).some(Boolean)}>{crops.tiles||crops.entities?'Resize and crop':'Resize'}</button></div>
       </form>
     </Modal>
   {:else if roomOperation==='removeLayer'}

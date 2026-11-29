@@ -1,4 +1,4 @@
-import { actorReadings, Blocks, Events, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, Opcodes, messageInputs, entityQueries, reporters, commandScopeError, collectionCommands, collectionQueries, valueInput } from './schema.mjs';
+import { actorReadings, Blocks, Events, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, Opcodes, messageInputs, entityQueries, entityQueryAliases, nextContactQuery, reporters, commandScopeError, collectionCommands, collectionQueries, roomTrackCommands, valueInput } from './schema.mjs';
 import {inventoryTypes,propertyAliases,propertyType,scalarTypes,validateCollections} from './collections.mjs';
 import {validResourceText} from './resource-tables.mjs';
 import {compileInitProperties} from './init-properties.mjs';
@@ -32,25 +32,47 @@ const realMath = [...unaryMath.slice(unaryMath.indexOf('sqrt')), 'atan2', 'pow']
 const reporterCodes=Object.keys(reporters);
 const paramType = (routine, index) => routine.paramTypes?.[index] ?? 'integer';
 
-export function formatParameters(routine) {
-  return routine.params.map((name,index)=>name+(paramType(routine,index)==='integer'?'':': '+paramType(routine,index))).join(', ');
+export function formatParameters(routine,formatName=name=>name) {
+  return routine.params.map((name,index)=>formatName(name)+(paramType(routine,index)==='integer'?'':': '+paramType(routine,index))).join(', ');
 }
 
 export function parseParameters(text) {
   const entries = text.trim() ? text.split(',').map(entry=>entry.trim().split(/\s*:\s*/)) : [];
-  if (entries.some(([name,type,...rest])=>!variableName(name) || rest.length || (type && !types.includes(type)) || type==='')) {
-    throw Error('Use parameter names such as amount or angle: real');
-  }
+  if(entries.some(entry=>entry.length>2))throw Error('Use one type per parameter');
+  return parameterSignature(entries);
+}
+export function parameterSignature(entries) {
+  if(entries.length>maxParameters)throw Error('Use up to '+maxParameters+' parameters');
   const params = entries.map(([name])=>name);
-  if(params.length>maxParameters||new Set(params).size!==params.length)throw Error('Use up to '+maxParameters+' unique parameters');
+  for(const [name,type] of entries){
+    const reason=scriptNameError(name);
+    if(reason)throw Error('Parameter '+JSON.stringify(name)+': '+reason);
+    if(type!==undefined&&!types.includes(type))throw Error('Parameter '+JSON.stringify(name)+' must be integer, real, boolean, or string');
+  }
+  if(new Set(params).size!==params.length)throw Error('Use a different name for each parameter');
   const paramTypes = entries.map(([,type])=>type??'integer');
   return {params,...(paramTypes.some(type=>type!=='integer')?{paramTypes}:{})};
 }
 export const tileSizes = [8,16,24,32];
 export const variableName = name => typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name);
-const reservedRoutines=new Set(['if','while','repeat','end','else','elif','wait','wait_seconds','item_key','init_properties',
-  'apply_shaders','apply_background_shaders',...controlTransfers]);
-export const routineName=name=>variableName(name)&&!reservedRoutines.has(name);
+export function scriptNameError(name){
+  if(typeof name!=='string'||!name.trim())return 'Enter a name';
+  if(name==='__proto__')return '__proto__ is reserved by the script file format';
+  if([...name].length>64)return 'Use at most 64 characters';
+  if(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(name))return 'Names cannot contain control characters or line breaks';
+  if(name!==name.trim())return 'Remove whitespace from the start and end of the name';
+  if(name.includes('.'))return 'Periods separate scopes and module names. Remove the period from the name';
+}
+export function routineNameError(name){
+  return scriptNameError(name)??(name==='item_key'?'item_key is reserved for item references':undefined);
+}
+const quotedUnqualifiedNames=new Set(['true','false','none','not','and','or','R','controller_connected','if','while','repeat',
+  'end','else','elif','wait','wait_seconds','init_properties','apply_shaders','apply_background_shaders',...controlTransfers]);
+export function formatName(name,unqualified=false){
+  if(variableName(name)&&(!unqualified||!quotedUnqualifiedNames.has(name)))return name;
+  return '`'+name.replace(/[`\\]/g,char=>'\\'+char)+'`';
+}
+export const globalScopes={integer:'global',real:'global_real',boolean:'global_bool',string:'global_string'};
 export function constantType(value){
   if(Number.isSafeInteger(value))return 'integer';
   if(value&&typeof value==='object'&&Object.keys(value).length===1&&Number.isFinite(value.real))return 'real';
@@ -92,7 +114,9 @@ function validateScriptDefinition(script,modules,routines,registry) {
   if(typeof constants!=='object'||Array.isArray(constants)||Object.keys(constants).length>128)
     throw Error('Use up to 128 constants per script');
   for(const [name,value] of Object.entries(constants)){
-    if(!variableName(name)||!constantType(value))throw Error('Invalid constant '+name);
+    const reason=scriptNameError(name);
+    if(reason)throw Error('Constant '+JSON.stringify(name)+': '+reason);
+    if(!constantType(value))throw Error('Constant '+JSON.stringify(name)+' requires a literal value');
   }
   if(registry&&!registry.gameScript&&(script.collections||Object.values(script.declarations??{}).some(group=>Object.keys(group).length)))
     throw Error('Use the Game script for global declarations, including resources');
@@ -101,14 +125,17 @@ function validateScriptDefinition(script,modules,routines,registry) {
   }
   for(const name of script.imports??[])if(!Object.hasOwn(modules,name))throw Error('Unknown module '+name);
   for(const [name,r] of routines){
-    if(!routineName(name) || !Array.isArray(r.params) ||
-       r.params.some(p=>!variableName(p)) || new Set(r.params).size!==r.params.length ||
-       r.params.length>maxParameters || (r.paramTypes!=null && (!Array.isArray(r.paramTypes) || r.paramTypes.length!==r.params.length ||
-       r.paramTypes.some(type=>!types.includes(type)))))throw Error('Invalid routine '+name);
+    try{
+      const reason=routineNameError(name);
+      if(reason)throw Error(reason);
+      if(!Array.isArray(r.params)||r.paramTypes!=null&&(!Array.isArray(r.paramTypes)||r.paramTypes.length!==r.params.length))
+        throw Error('Give each parameter a name and an optional type');
+      parameterSignature(r.params.map((param,index)=>[param,paramType(r,index)]));
+    }catch(error){throw Object.assign(Error('Routine '+JSON.stringify(name)+': '+error.message),{node:r});}
   }
 }
 function compileEvents(script, sourceEvents, modules, trace, registry, {collections,aliases}) {
-  let unit=script, parameters=new Map(), active=new Set(), current;
+  let unit=script, parameters=new Map(), active=new Set(), current, contactRegister;
   function call(name,args,isFunction,run,checkArgument){
     const parts=name.split('.');
     const qualified=parts.length===2;
@@ -119,16 +146,16 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if(!routine || isFunction===Array.isArray(routine.body))throw Error('Unknown '+(isFunction?'function ':'procedure ')+name);
     if(active.has(routine))throw Error('Recursive call to '+name);
     if(args.length!==routine.params.length)throw Error(name+' takes '+routine.params.length+' arguments');
-    const previousUnit=unit, previousParams=parameters;
-    const bindings=new Map(routine.params.map((param,index)=>[param,{value:args[index],unit,parameters,active:new Set(active),type:paramType(routine,index)}]));
-    active.add(routine);unit=owner;parameters=bindings;
+    const previousUnit=unit, previousParams=parameters, previousContact=contactRegister;
+    const bindings=new Map(routine.params.map((param,index)=>[param,{value:args[index],unit,parameters,active:new Set(active),type:paramType(routine,index),contactRegister}]));
+    active.add(routine);unit=owner;parameters=bindings;contactRegister=undefined;
     let result;
-    try { result=run(routine); } finally {unit=previousUnit;parameters=previousParams;active.delete(routine);}
+    try { result=run(routine); } finally {unit=previousUnit;parameters=previousParams;contactRegister=previousContact;active.delete(routine);}
     for(const [param,binding] of bindings)if(!binding.used)checkArgument(binding.value,binding.type,param);
     return result;
   }
   try {
-  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,tileSensing=false,assignsPlayer=false;
+  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,tileSensing=false,assignsPlayer=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -166,7 +193,8 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
       return index;
     };
     const named = (name,scope) => {
-      if (!variableName(name)) throw Error(`Invalid name: ${name}`);
+      const reason=scope==null?(variableName(name)?null:'Use letters, digits, or underscores, starting with a letter or underscore'):scriptNameError(name);
+      if(reason)throw Error('Name '+JSON.stringify(name)+': '+reason);
       const type = scope==null || scope==='flag' ? 'integer' : scopeType(scope);
       const prefix = {real:'real.',boolean:'bool.',string:'text.'}[type]??'';
       return intern(names,prefix+name);
@@ -298,22 +326,28 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           return expression(id,target,depth+1);
         }
         if (value.call.startsWith('entity.') && !unit.imports?.includes('entity')) {
-          const name=value.call.slice(7), query=Object.hasOwn(entityQueries,name)&&entityQueries[name];
+          const key=value.call.slice(7);
+          const name=Object.hasOwn(entityQueryAliases,key)?entityQueryAliases[key]:key;
+          const query=Object.hasOwn(entityQueries,name)&&entityQueries[name];
           if(name==='on_tile_top'&&registry&&!registry.tileScript)throw Error('Use the tile top query in a tile script');
           if(!query)throw Error('Unknown entity query '+name);
-          const operation=Object.keys(entityQueries).indexOf(name);
+          const index=Object.keys(entityQueries).indexOf(name);
+          const operation=index>=nextContactQuery?index+1:index;
           if(operation>=13)requiresAbi12=true;
           if(operation>=18)requiresAbi14=true;
           if(name==='mass')requiresAbi19=true;
-          if(name==='touching')requiresAbi20=true;
+          if(name==='touching_me')requiresAbi20=true;
+          if(name==='touching_my_side'||name==='is_type')requiresAbi24=true;
           const [,result,params]=query;
           if(value.args.length!==params.length)throw Error(value.call+' takes '+params.length+' arguments');
           params.forEach(([expected],index)=>{
             const register=target+index;
+            if(Array.isArray(expected)&&!expected.includes(value.args[index]))
+              throw Error(value.call+' expects '+expected.join(', ')+' for the side');
             const actual=expression(value.args[index],register,depth+1);
             if(expected==='number'){
               if(actual!=='integer'&&actual!=='real')throw Error(value.call+' requires a radius in pixels');
-            }else requireType(actual,expected,value.call,register);
+            }else requireType(actual,Array.isArray(expected)?'string':expected,value.call,register);
           });
           emit(50,target,operation,target,params.length===1?target:target+1);
           return result;
@@ -335,12 +369,17 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         const binding=parameters.get(value.param);
         if(!binding)throw Error('Unknown parameter '+value.param);
         binding.used=true;
-        const oldUnit=unit,oldParams=parameters,oldActive=active;
-        unit=binding.unit;parameters=binding.parameters;active=binding.active;
+        const oldUnit=unit,oldParams=parameters,oldActive=active,oldContact=contactRegister;
+        unit=binding.unit;parameters=binding.parameters;active=binding.active;contactRegister=binding.contactRegister;
         try {
           requireType(expression(binding.value,target,depth+1),binding.type,'Parameter '+value.param,target);
           return binding.type;
-        } finally {unit=oldUnit;parameters=oldParams;active=oldActive;}
+        } finally {unit=oldUnit;parameters=oldParams;active=oldActive;contactRegister=oldContact;}
+      } else if(value?.contact===true){
+        if(contactRegister===undefined)throw Error('Use contact.entity inside for each contact, or pass it to a routine as an argument');
+        expression(0,target,depth+1);
+        emit(commands.calc,target,operations.indexOf('add'),contactRegister,target);
+        return 'integer';
       } else if (value?.get != null) {
         emit(commands.load,target,scope(value.scope),...word(named(value.get,value.scope)));
         return scopeType(value.scope);
@@ -429,7 +468,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         },(arg,type,name)=>checkArgument(arg,type,name,depth));
         else if (block.op==='return') flow.returns.push(jumpLater());
         else if (block.op==='break'||block.op==='continue') {
-          if(!flow.loop)throw Error('Use '+block.op+' inside a repeat or while loop');
+          if(!flow.loop)throw Error('Use '+block.op+' inside a repeat or while loop or a for each contact block');
           const targets=block.op==='break'?flow.loop.breaks:flow.loop.continues;
           targets.push(jumpLater());
         }
@@ -441,7 +480,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           const actual=expression(value,0,depth+1);
           if(type==='integer'&&actual==='real'){
             current=block;
-            const realVariable=`${block.scope}_real.${block.name}`;
+            const realVariable=`${block.scope}_real.${formatName(block.name)}`;
             throw Error(`Variable ${block.name} requires an integer value. Use ${realVariable} to keep decimals, or convert the value with math.to_integer.`);
           }
           requireType(actual,type,'Variable '+block.name,0);
@@ -508,6 +547,24 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           emit(commands.jump,...word(start));
           patch(falseTarget,bytes.length);
           patchAll(loop.breaks);
+        } else if(block.op==='for_contact'){
+          requiresAbi24=true;
+          const previousContact=contactRegister;
+          const cursor=63-repeatDepth;
+          expression(0,cursor,depth+1);
+          contactRegister=cursor;
+          repeatDepth++;
+          const start=bytes.length;
+          emit(50,cursor,nextContactQuery,cursor,cursor);
+          emit(commands.branch,cursor,0,0);
+          const end=bytes.length-2;
+          const loop=compileLoopBody(block.body??[],depth+1,flow);
+          patchAll(loop.continues,start);
+          emit(commands.jump,...word(start));
+          patch(end,bytes.length);
+          patchAll(loop.breaks);
+          repeatDepth--;
+          contactRegister=previousContact;
         } else if (block.op === 'repeat') {
           const count = 63-repeatDepth;
           requireType(expression(block.times===undefined?1:block.times,0,depth+1),'integer','repeat');
@@ -548,6 +605,11 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(Opcodes[block.op]>=144)requiresAbi16=true;
           if(block.op==='set_split_screen')requiresAbi18=true;
           if(block.op==='stop_sound')requiresAbi20=true;
+          if(block.op==='set_text_color'){
+            requiresAbi25=true;
+            if(typeof block.color==='string'&&!/^#[0-9a-f]{6}$/i.test(block.color))
+              throw Error('Choose a text color such as #a6e3a1');
+          }
           if(block.op==='draw_hud_sprite'||block.op==='draw_background_sprite'){
             if(!variableName(block.sprite)||registry?.sprites&&!Object.hasOwn(registry.sprites,block.sprite))throw Error('Choose a sprite asset to draw');
             (block.op==='draw_hud_sprite'?hudSprites:backgroundSprites).add(block.sprite);
@@ -559,8 +621,19 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
             if(typeof block[key]==='string'&&!/^#[0-9a-f]{6}$/i.test(block[key]))
               throw Error('Choose a health bar color such as #a6e3a1');
           }
-          if(['set_room_music','set_room_ambience'].includes(block.op) && block.sound && registry?.sounds && !Object.hasOwn(registry.sounds,block.sound))
-            throw Error('Choose a sound from Assets → Sounds');
+          const trackChannel=roomTrackCommands.indexOf(block.op);
+          if(trackChannel>=0){
+            const sound=block.sound??'',playback=block.playback??'keep_playing';
+            if(typeof sound!=='string'||sound.length>96||sound&&registry?.sounds&&!Object.hasOwn(registry.sounds,sound))
+              throw Error('Choose audio from Assets');
+            if(!['keep_playing','restart'].includes(playback))throw Error('Choose keep_playing or restart for the track');
+            const track=word(intern(names,sound));
+            if(playback==='restart'){
+              requiresAbi25=true;
+              emit(Opcodes.restart_room_track,...track,trackChannel);
+            }else emit(Opcodes[block.op],...track);
+            continue;
+          }
           if(block.op==='set_room_border')scriptBorder=true;
           if(block.op==='set_room_background_image'&&block.image)backgroundUses.add(block.image);
           if(block.op==='set_room_shader')shaderPresets.add(block.shader??Blocks.set_room_shader[1][0][2]);
@@ -613,8 +686,12 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
               requireType(expression(value,index,depth+1),'string',message);
               return index;
             }
-            if (['field','component'].includes(key) && !variableName(value))throw Error('Use a valid '+(key==='component'?'tag':key)+' name');
-            if (type === 'text' && typeof value === 'string' && value.length <= 96) return intern(names,value);
+            if(key==='field'){
+              const reason=scriptNameError(value);
+              if(reason)throw Error('Field '+JSON.stringify(value)+': '+reason);
+            }
+            if(key==='component'&&!variableName(value))throw Error('Use letters, digits, or underscores for a tag, starting with a letter or underscore');
+            if (type === 'text' && typeof value === 'string' && (key==='field'||value.length <= 96)) return intern(names,value);
             if (Array.isArray(type) && type.includes(value)) return intern(names,value);
             throw Error(`Invalid block value for ${key}`);
           });
@@ -633,6 +710,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

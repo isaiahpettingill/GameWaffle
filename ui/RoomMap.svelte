@@ -13,7 +13,7 @@
   let {
     room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, previewModes, authoredVariants, previewImage: image, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
-    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false, active=true,
+    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, onResize, busy, previewOnly=false, active=true,
   } = $props();
 
   const tools = [
@@ -776,6 +776,7 @@
       <small title="Room size in tiles">{room.cols} × {room.rows}</small>
     </div>
     <div class="row">
+      {#if onResize}<button disabled={busy} onclick={onResize}>Resize room…</button>{/if}
       {#if onPlay}<a class="button room-play" aria-label="Play room" title="Play the saved room" aria-disabled={busy}
         href={busy?undefined:`./player.html?playtest=1&room=${encodeURIComponent(roomId)}`} onclick={onPlay}><Play size={14}/><span>Play room</span></a>{/if}
     </div>

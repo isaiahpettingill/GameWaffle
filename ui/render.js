@@ -10,6 +10,25 @@ const rippleBuffers = new WeakMap();
 const sceneBuffers = new WeakMap();
 const frameBuffers = new WeakMap();
 const gradients = new WeakMap();
+const glyphTints = new WeakMap();
+
+function tintedGlyph(image, x, y, width, height, color) {
+  if(!glyphTints.has(image))glyphTints.set(image,new Map());
+  const glyphs=glyphTints.get(image),id=[x,y,width,height,...color].join(',');
+  const cached=glyphs.get(id);
+  if(cached)return cached;
+  const surface=document.createElement('canvas');
+  surface.width=width;surface.height=height;
+  const ctx=surface.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(image,x,y,width,height,0,0,width,height);
+  const pixels=ctx.getImageData(0,0,width,height);
+  for(let i=0;i<pixels.data.length;i+=4)for(let channel=0;channel<3;channel++)
+    pixels.data[i+channel]=Math.round(pixels.data[i+channel]*color[channel]/255);
+  ctx.putImageData(pixels,0,0);
+  if(glyphs.size>=256)glyphs.delete(glyphs.keys().next().value);
+  glyphs.set(id,surface);
+  return surface;
+}
 
 function drawBackground(ctx, owner, [x,y,width,height], settings, room) {
   const base=settings.background??room.background, gradient=settings.backgroundGradient;
@@ -146,7 +165,8 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const ripple=roomPipeline?null:shader?(shader.kind==='ripple'&&shader.strength>0?[Math.ceil(shader.strength*.12),32,1]:null):room.ripple;
   const scale=hd>0?2:1;
   canvas.dataset.viewWidth=width;canvas.dataset.viewHeight=height;
-  const [displayWidth,displayHeight]=resolution??[width*scale,height*scale];
+  const [baseWidth,baseHeight]=resolution??[width,height];
+  const displayWidth=baseWidth*scale, displayHeight=baseHeight*scale;
   if(canvas.width!==displayWidth)canvas.width=displayWidth;
   if(canvas.height!==displayHeight)canvas.height=displayHeight;
   const frame=displayWidth===width*scale&&displayHeight===height*scale
@@ -333,14 +353,19 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       const glyphWidth=layout?.width??6, glyphHeight=layout?.height??8, glyphColumns=layout?.columns??16;
       const fallback=layout?atlas.entries['ui/font-fallback']:font;
       const fallbackGlyphs=layout?cart.fontFallbackGlyphs:glyphs;
-      const text=(line,x,y)=>{
+      const text=(line,x,y,color)=>{
+        const tint=color?.some(channel=>channel!==255);
         for(const ch of line){
           const custom=layout ? glyphs?.[ch]??glyphs?.[ch.toUpperCase()]??glyphs?.[ch.toLowerCase()] : undefined;
           const code=ch.codePointAt(0);
           const i=custom??(code>=32&&code<127?code-32:fallbackGlyphs?.[ch]??31);
           const sheet=custom==null?fallback:font;
           const [cellWidth,cellHeight,columns]=custom==null?[6,8,16]:[glyphWidth,glyphHeight,glyphColumns];
-          if(sheet)ctx.drawImage(image,sheet[0]+i%columns*cellWidth,sheet[1]+Math.floor(i/columns)*cellHeight,cellWidth,cellHeight,x,y,glyphWidth,glyphHeight);
+          if(sheet){
+            const left=sheet[0]+i%columns*cellWidth,top=sheet[1]+Math.floor(i/columns)*cellHeight;
+            if(tint)ctx.drawImage(tintedGlyph(image,left,top,cellWidth,cellHeight,color),x,y,glyphWidth,glyphHeight);
+            else ctx.drawImage(image,left,top,cellWidth,cellHeight,x,y,glyphWidth,glyphHeight);
+          }
           x+=glyphWidth;
         }
       };
@@ -348,7 +373,9 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       painters.set(name,painter);
       return painter;
     }
-    const {text,glyphWidth,glyphHeight}=fontPainter(snapshot.hudFont??'');
+    const defaultFont=fontPainter(snapshot.hudFont??'');
+    const {glyphWidth,glyphHeight}=defaultFont;
+    const text=(line,x,y)=>defaultFont.text(line,x,y,settings.textColor);
     for(const entry of Object.values(snapshot.hudText??{})){
       const paint=fontPainter(entry.font||snapshot.hudFont||'');
       const lines=entry.value.split('\n');
@@ -358,7 +385,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       for(const line of lines){
         const textWidth=[...line].length*paint.glyphWidth;
         const px=anchor.endsWith('right')?width-textWidth-x:anchor.endsWith('center')?Math.floor((width-textWidth)/2)+x:x;
-        if(py>-paint.glyphHeight&&py<height)paint.text(line,px,py);
+        if(py>-paint.glyphHeight&&py<height)paint.text(line,px,py,entry.color);
         py+=paint.glyphHeight;
       }
     }
@@ -401,7 +428,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const dpr=globalThis.devicePixelRatio||1;
   const x0=Math.round(box.left*dpr), y0=Math.round(box.top*dpr);
   const areaWidth=Math.round(box.right*dpr)-x0, areaHeight=Math.round(box.bottom*dpr)-y0;
-  const outputSize=presentation?gamePixelSize(displayWidth,displayHeight,Math.min(4096,areaWidth),Math.min(4096,areaHeight)):undefined;
+  const outputSize=presentation?gamePixelSize(baseWidth,baseHeight,Math.min(4096,areaWidth),Math.min(4096,areaHeight)):undefined;
   const displayResult=runPasses(canvas,'display',canvas,cart.shaders,displayPipeline,snapshot.tick,outputSize);
   const rendered=displayResult.image;
   if(presentation && outputSize){

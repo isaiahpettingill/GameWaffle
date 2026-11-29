@@ -1,6 +1,6 @@
 <script>
   import {Plus,Trash2} from '@lucide/svelte';
-  import {constantType,parameterTypes,variableName} from '../src/script.mjs';
+  import {constantType,parameterTypes,scriptNameError} from '../src/script.mjs';
   import Modal from './Modal.svelte';
 
   let {constants,onApply,onClose}=$props();
@@ -14,9 +14,11 @@
   async function apply(){
     let values=Object.create(null);
     for(const row of rows){
-      const name=row.name.trim();
+      const name=row.name;
       const value=row.type==='real'?{real:row.value}:row.value;
-      if(!variableName(name)||Object.hasOwn(values,name)){error='Give each constant a unique name using letters, numbers, or underscores.';return;}
+      const reason=scriptNameError(name);
+      if(reason){error=reason+'.';return;}
+      if(Object.hasOwn(values,name)){error='The constant '+JSON.stringify(name)+' is already defined.';return;}
       if(constantType(value)!==row.type){error='Enter a '+row.type+' value for '+name+'.';return;}
       values[name]=value;
     }
@@ -29,7 +31,7 @@
   <form onsubmit={event=>{event.preventDefault();apply();}}>
     {#each rows as row,index (row)}
       <div class="constant-row">
-        <label>Name<input bind:value={row.name} required maxlength="64" disabled={busy}></label>
+        <label>Name<input bind:value={row.name} disabled={busy}></label>
         <label>Type<select value={row.type} disabled={busy} onchange={event=>{
           row.type=event.currentTarget.value;row.value=defaults[row.type];
         }}>

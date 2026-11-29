@@ -11,7 +11,7 @@ const respawnFields={respawn_mode:['Respawn mode',['default','never','on_entry',
   respawn_ticks:['Respawn delay (ticks)','integer'],respawn_flag:['Respawn flag','string'],respawn_when:['Respawn flag state','boolean']};
 const entityFields={...spawnFields,...respawnFields,
   width:['Body width','number'],height:['Body height','number'],gravity_mode:['Gravity control',['room','script']],
-  collider:['Collider shape',['box','silhouette']],always_active:['Run off camera','boolean'],remember_state:['Remember state','boolean']};
+  collider:['Collider shape',['silhouette','box']],always_active:['Run off camera','boolean'],remember_state:['Remember state','boolean']};
 const tileFields={...spawnFields,remember_removal:['Remember destroyed tiles','boolean']};
 const roomFields={room_view:['Room view',['platformer','top_down']]};
 const gameFields={default_font:['Default bitfont','string']};
@@ -26,6 +26,13 @@ export const initialDefinitionFields=Object.fromEntries(Object.entries(allDefini
 export function initialFieldsFor(scope){
   const physics=scope==='entity'||scope==='tile'?initialPhysicsFields:{};
   return {...physics,...Object.fromEntries(Object.entries(definitionFields[scope]??{}).map(([name,[label]])=>[name,label]))};
+}
+export function initialEnumOptions(name){
+  const choices=allDefinitionFields[name]?.[1];
+  if(!Array.isArray(choices))return;
+  const labels=name==='gravity_mode'?{room:'Room gravity',script:'Script-controlled'}
+    :name==='collider'?{silhouette:'Convex hull by frame',box:'Bounding box'}:{};
+  return choices.map(value=>[labels[value]??value.replaceAll('_',' '),value]);
 }
 const placementKeys={spawn_flag:'flag',spawn_when:'when',remember_state:'rememberState',
   remember_removal:'persistRemoval',flip_x:'flipX',standard_movement:'standardMovement',spawn_when_connected:'spawnWhenConnected',layer:'layer',animation:'animation',
