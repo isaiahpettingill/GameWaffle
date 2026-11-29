@@ -90,7 +90,7 @@ end
   assert.deepEqual(parseScript(formatScript(room)),room);
   const scripts=new Map([['game',game],['room:'+project.start,room]]);
   const cart=await compileProject(temporary,{project,scripts,store});
-  assert.equal(cart.runtimeAbi,13);
+  assert.equal(cart.runtimeAbi,23);
   assert.deepEqual(Object.keys(cart.shaders),['preset:scanlines','my_shader','preset:fog']);
   assert.throws(()=>compileScript(room,{},undefined,{roomScript:false,shaders:cart.shaderDefinitions}),/Room or Game/);
   assert.throws(()=>compileScript(parseScript('on init\n set_room_shader("fog",50)\nend'),{},undefined,{gameScript:true,roomScript:true}),/Room script/);
@@ -149,7 +149,7 @@ end
   assert.deepEqual(parseScript(formatScript(gradientRoom)),gradientRoom);
   assert.throws(()=>compileScript(gradientRoom,{},undefined,{roomScript:false}),/room script/);
   const gradientCart=await compileProject(temporary,{project,scripts:new Map([['room:'+project.start,gradientRoom]]),store});
-  assert.equal(gradientCart.runtimeAbi,16);
+  assert.equal(gradientCart.runtimeAbi,23);
   const gradientRuntime=Runtime.from_cartridge(pack(gradientCart));
   try{
     const step=(input=0)=>{

@@ -66,7 +66,7 @@ assert.deepEqual(parseScript(formatScript(hero)),hero);
 const scripts=new Map([['hero',hero],['game',game]]);
 await assert.rejects(compileProject('demo',{project,scripts:new Map([...scripts,['room:yard',parseScript('on clone\nend')]])}),/When cloned/);
 const cartridge=await compileProject('demo',{project,scripts});
-assert.equal(cartridge.runtimeAbi,14);
+assert.equal(cartridge.runtimeAbi,23);
 
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
 const runtime=Runtime.from_cartridge(pack(cartridge));

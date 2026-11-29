@@ -46,7 +46,7 @@ assert.equal(implicit.localization.locale,'en');
 assert.equal(implicit.localization.tables.en.greeting,'Hello');
 project.localization={locale:'en',tables:{en:{},es:{greeting:'¡Hola!'}}};
 const cart=await compileProject('demo',{project,scripts});
-assert.equal(cart.runtimeAbi,17);
+assert.equal(cart.runtimeAbi,23);
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
 for(const [locale,greeting] of [['en','Hello'],['es','¡Hola!']]){
   const bytes=pack(cart,{locale});

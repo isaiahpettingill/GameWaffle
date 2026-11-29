@@ -174,7 +174,7 @@ on pressed.a
  set_split_screen(false, 0)
 end`));
 const splitCartridge=await compileProject('demo',split);
-assert.equal(splitCartridge.runtimeAbi,18);
+assert.equal(splitCartridge.runtimeAbi,23);
 const splitRuntime=Runtime.from_cartridge(pack(splitCartridge));
 assert.equal(decodeFrame(splitRuntime.snapshot()).gameSettings.splitScreen,96);
 const splitSave=splitRuntime.save_game();
