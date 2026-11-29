@@ -159,7 +159,7 @@ scaling_cart = subprocess.check_output(
           return {sprite,player,x,y:54};
         });
         scripts.set('game',parseScript(`on game startup
-          set_adaptive_display(128, 128, 512, 512, 2)
+          set_display_resolution(320, 240)
           set_split_screen(true, 96)
         end
         on pressed.menu
