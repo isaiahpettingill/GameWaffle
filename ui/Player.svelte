@@ -56,20 +56,22 @@
     const next = unpack(bytes);
     const room = Object.hasOwn(next.rooms, requestedRoom) ? requestedRoom : next.start;
     const version = ++loadVersion;
-    const firstAtlas = await loadAtlas(next.atlases[room]);
-    const loadedRuntime = await createRuntime(bytes, room, Math.min(connectedPads().length,4),cameraWindow(),aot);
+    const seed=crypto.getRandomValues(new Uint32Array(1))[0];
+    const loadedRuntime=await createRuntime(bytes,room,Math.min(connectedPads().length,4),cameraWindow(),aot,seed);
+    const first=decodeFrame(loadedRuntime.snapshot());
+    let firstAtlas;
+    try{firstAtlas=await loadAtlas(next.atlases[first.room]);}catch(error){loadedRuntime.free();throw error;}
     if (version !== loadVersion) { loadedRuntime.free(); return; }
     runtime?.free();
     runtime = loadedRuntime;
-    runtime.set_seed(crypto.getRandomValues(new Uint32Array(1))[0]);
     cart = next;
     currentBytes = bytes;
     currentAot = aot;
     startingRoom = room;
-    atlasImages = {[room]:firstAtlas};
+    atlasImages = {[first.room]:firstAtlas};
     audio.setCart(next);
     error = '';
-    show(decodeFrame(runtime.snapshot()));
+    show(first);
     status = 'Local game';
     if(window.__GAMEWAFFLE_PLAYTEST__&&muted&&!manuallyMuted)enableAudio();
   }
@@ -77,6 +79,7 @@
     if (snapshot?.room!==frame.room || snapshot?.tick>frame.tick) {
       const current=cart;
       for(const id of cart.rooms[frame.room].neighbors??[]){
+        if(atlasImages[id])continue;
         loadAtlas(cart.atlases[id]).then(image=>{if(current===cart)atlasImages[id]=image;}).catch(e=>{if(current===cart)error=e.message;});
       }
     }
@@ -359,7 +362,7 @@
     <small>Local players share this screen. Connect a gamepad for each additional player.</small>
     {#if players>1}<small>Player 2 uses IJKL, N, M, comma, and period.</small>{/if}
   </section>{/if}
-  <div class="feedback" role="status">{shaderStatus||status}{#if lanSlots.length} · P{lanSlots.map(n=>n+1).join(', P')}{/if}</div>
+  <div class="feedback" role="status">{shaderStatus||status}{#if snapshot?.roomSettings?.scrollDistance!=null} · {Math.floor(snapshot.roomSettings.scrollDistance)} px{/if}{#if lanSlots.length} · P{lanSlots.map(n=>n+1).join(', P')}{/if}</div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <div class="playfield">
     <div class="screen">

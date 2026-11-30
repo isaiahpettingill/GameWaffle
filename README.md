@@ -59,6 +59,10 @@ The top-down view uses zero gravity. **Move with D-pad** moves the sprite on bot
 
 Use a collidable layer for walls. Top-down enemies use four-direction A* on the tile grid. Platform enemies search for supported landing cells and use gravity to estimate jumps and falls.
 
+### Procedural rooms
+
+Use **Roguelike** to build seeded dungeons from room templates and weighted encounter tables, or **Infinite scroll** to stitch a repeating course together while you play. See [Procedural room styles](docs/room-styles.md) for setup and source examples.
+
 ## Shader pipelines
 
 Open **Shaders** and select an existing graph from the library or choose **New shader…** to start from a template. Templates include CRT scanlines, drifting mist, a day/night cycle, heat shimmer, pixelation, and duotone. The inline workspace keeps the library and live room preview beside the graph.
@@ -131,7 +135,7 @@ Select an asset to rename it or edit its tags. Renaming updates the display name
 
 ## Prepare assets and scripts
 
-Put art and audio files in the project's `assets/` directory. Studio rebuilds the saved project when these files change. Select **Rebuild assets** to start a rebuild manually.
+Put art and audio files in the project's `assets/` directory. Studio rebuilds the saved project when these files change. Select **Rebuild assets** to start a rebuild manually. Use the [text pixel-art CLI](docs/pixel-art.md) to compile character grids into editable Aseprite sprites.
 
 - **Entities.** Choose a sprite file in **Entities → New entity**. Open **Code** and select the entity in the Project sidebar or **Script file** picker. Set its starting physics and appearance in the script. Studio opens **Text** by default and saves new scripts as `.ws` files. Switch to **Blocks** to edit the same logic in Blockly. Studio still loads JSON5 and legacy CBOR scripts.
 - **Tiles.** Set the project tile size to 8 × 8, 16 × 16, 24 × 24, or 32 × 32 pixels. Use the same size for all tile frames. Import the Aseprite file as a tile set. Studio creates a tile for each tag. To add a tile while Studio is open, add a tag to the Aseprite file in the project folder and save the file. The new tile appears in the room palette. Save the project to keep the tile definition. The project sidebar lists each source file once. Select a tile in the room palette to paint with it. Each frame in the tag is a variant. Use `:animated:` or `:fluid:` to play the frames in sequence. Use `:mirror-x:`, `:mirror-y:`, or `:rot-90:` to add transformed variants to the painter. Combine modifiers to add combinations, or use `:mirror-all:` for all three flips. Select a variant from its preview or use Random. Editing modifiers keeps the tile’s ID when its tag name still identifies it uniquely. Set tile properties in Studio.

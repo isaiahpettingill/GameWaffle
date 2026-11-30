@@ -328,4 +328,7 @@ export const reporters={
   'physics.gravity':['motion','Room gravity','real',[]],
   'math.random_chance':['operators','%1% chance?','boolean',[['real',{real:50}]]],
   'math.random_sign':['operators','Random sign (−1 or 1)','integer',[]],
+  'room.instance_index':['world','Generated room number (1-based)','integer',[]],
+  'room.scroll_distance':['world','Distance scrolled in pixels','integer',[]],
+  'room.generated':['world','In a generated room?','boolean',[]],
 };

@@ -12,7 +12,7 @@ import {pack,preparePack} from './pack.mjs';
 import {fileHistory} from './file-history.mjs';
 import {recoveryStore} from './recovery.mjs';
 import {projectStore} from './project-store.mjs';
-import {projectBasename} from './resource-name.mjs';
+import {projectBasename,resourceName} from './resource-name.mjs';
 import {inheritGameDeclarations,initialGameScript,readGameScript,readGameScriptFile} from './game-script.mjs';
 import {initialTileScript,readTileScriptFile,tileStartsAnimated} from './tile-script.mjs';
 import {initialRoomScript,readRoomScriptFile,roomSettingKeys} from './room-script.mjs';
@@ -65,9 +65,7 @@ const slots = Array(4).fill(null);
 const connections = new Set();
 
 function createRuntime(data,connected=1) {
-  const runtime=Runtime.from_cartridge_with_controllers(data,undefined,connected,undefined);
-  runtime.set_seed(crypto.getRandomValues(new Uint32Array(1))[0]);
-  return runtime;
+  return Runtime.from_cartridge_seeded(data,undefined,connected,undefined,640,480,crypto.getRandomValues(new Uint32Array(1))[0]);
 }
 
 const local = req => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
@@ -370,6 +368,32 @@ const server = createServer(async (req, res) => {
         const gameScript=await readGameScript(project,store.read);
         return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
           shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store), revision, previewKey});
+      }
+      const roomCopy=url.pathname.match(/^\/api\/room-copy\/([a-zA-Z0-9_-]+)$/);
+      if(roomCopy&&req.method==='POST'){
+        const {name}=await jsonBody(req);
+        const title=typeof name==='string'?name.trim():'';
+        if(!title||title.length>100)throw Error('Enter a room name of up to 100 characters');
+        const result=await change(async()=>{
+          const source=roomCopy[1],project=JSON.parse(await store.read('project.json','utf8'));
+          if(!Object.hasOwn(project.rooms,source))throw Error('Choose a room to duplicate');
+          const original=project.rooms[source],id=resourceName(title,'room',[project.rooms]);
+          const copy={...original,title};
+          for(const key of ['mapPosition','generation','script'])delete copy[key];
+          const {path,unit}=await readRoomScriptFile(source,original,store.read);
+          const files=[];
+          const scripts=new Map();
+          if(unit){
+            copy.script=roomScriptPath(id).replace(/\.ws$/,extname(path));
+            files.push([copy.script,await store.read(path)]);
+            scripts.set('room:'+id,unit);
+          }
+          project.rooms[id]=copy;
+          files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
+          const edit=await history.saveMany(files,()=>recompile(project,scripts,()=>store.save(files)));
+          return {id,project,edit,roomAuthoring:cartridge.roomAuthoring};
+        });
+        return send(res,200,result);
       }
       const playerPlacement=url.pathname.match(/^\/api\/room-player\/([a-zA-Z0-9_-]+)$/);
       if(playerPlacement&&req.method==='POST'){

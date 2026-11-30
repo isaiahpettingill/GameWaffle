@@ -58,31 +58,41 @@ proc draw_ledge(index)
     fill("#aa815b55")
     rect(local.x + global.frame % 5, local.y + 4, 4, 2)
   else
-    fill("#263941")
+    # Stepped silhouette, contrasting seam, and a varied pixel texture.
+    local_string.body = "#364757"
+    local_string.crest = "#d5dce5"
+    local_string.flecks = "#63758a"
     if local.kind == 1
-      fill("#547f9f")
+      local_string.body = "#436984"
+      local_string.crest = "#d8fbff"
+      local_string.flecks = "#91d4e2"
     elif local.kind == 2
-      fill("#735244")
-    elif local.kind == 3
-      fill("#386757")
-    elif local.kind == 4
-      fill("#4e3a26")
-    end
-    rect(local.x + 1, local.y, local.width - 2, 7)
-    fill("#bfcbd4")
-    if local.kind == 1
-      fill("#d7f9fa")
-    elif local.kind == 2
-      fill("#e2aa77")
+      local_string.body = "#745043"
+      local_string.crest = "#ebba86"
+      local_string.flecks = "#b68061"
       if local.crack > 0 and local.crack < 150 and global.frame / 4 % 2 == 1
-        fill("#9c6f58")
+        local_string.crest = "#a06b52"
+        local_string.flecks = "#382d36"
       end
     elif local.kind == 3
-      fill("#a2d1a4")
+      local_string.body = "#2b6159"
+      local_string.crest = "#b5e1ac"
+      local_string.flecks = "#75ae90"
     elif local.kind == 4
-      fill("#ffca70")
+      local_string.body = "#614538"
+      local_string.crest = "#ffcd76"
+      local_string.flecks = "#ab8056"
     end
-    rect(local.x, local.y, local.width, 2)
+    fill("#202939")
+    rect(local.x + 3, local.y + 2, local.width - 6, 7)
+    fill(local_string.body)
+    rect(local.x + 1, local.y + 1, local.width - 2, 5)
+    fill(local_string.crest)
+    rect(local.x, local.y, local.width, 1)
+    rect(local.x + 2, local.y + 1, local.width / 3, 1)
+    fill(local_string.flecks)
+    rect(local.x + 4 + index % 5, local.y + 3, local.width / 4, 1)
+    rect(local.x + local.width * 2 / 3, local.y + 5, 3 + index % 3, 1)
   end
   if local.kind == 4 and index > 0
     fill("#eee0b0")

@@ -277,10 +277,13 @@ velocity in px/s, gravity in px/s², force in mass units × px/s², and impulse
 in mass units × px/s. `physics.gravity()` reads the room’s current gravity.
 Use `entity.mass` for the current body or `entity.mass(id)` for a target.
 
-Water has density `1`. Keep **Mass** blank to compute it from the collider area
-and entity density. An entity with density below `1` floats in water with the
-default buoyancy of `1`. Use **Drag** on the fluid to damp motion. Projects
-created with meter-based physics keep their original units unless migrated.
+Set room gravity as acceleration: a positive value pulls down, zero disables gravity, and a negative value pulls up. A dynamic body's **Gravity multiplier** scales the room's acceleration; `1` leaves it unchanged. In **Script-controlled** mode the body starts each tick with gravity off. `apply_gravity(none)` uses the normal multiplier for that tick. Static, kinematic, and sensor bodies do not fall under gravity.
+
+For a Dynamic body, choose **Density (mass by area)** or **Fixed mass (instead of density)**. Density multiplies collider area; fixed mass stays constant even if an animation changes the collider. If you set neither, density defaults to `1`. New projects report a build error if you set both. Buoyancy uses the same effective density as collisions: with fluid density and buoyancy both `1`, a fully submerged body with effective density below `1` rises. Use **Fluid drag** to damp motion.
+
+In new projects, `apply_gravity` is an error if the entity explicitly selects **Room gravity**. Choose **Script-controlled** if your code should decide when gravity applies.
+
+Existing projects keep their original behavior. To adopt these rules in an existing or hand-authored project, set `"physicsModel": "collider"` in the project file and resolve any conflicting properties. This does not change the project's units.
 
 ### Early exits and loops
 

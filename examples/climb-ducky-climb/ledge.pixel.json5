@@ -1,0 +1,17 @@
+{
+  // A palette and sprite rows are enough for a single-frame ledge.
+  width: 16,
+  height: 8,
+  palette: { l: '#d8fbff', b: '#436984', f: '#91d4e2', s: '#202939' },
+  frames: [{ pixels: [
+    'llllllllllllllll',
+    '.llllbbblllbbbb.',
+    '.bbffbbbbbbbbbb.',
+    '.bbbbbbfffbbfbb.',
+    '.bbbbbbbbbbbbbb.',
+    '..ssssssbbssss..',
+    '...sssssssss....',
+    '.....sss.ss.....',
+  ] }],
+  tags: [{name: 'Ice ledge'}],
+}

@@ -9,6 +9,7 @@ import {projectBasename} from './resource-name.mjs';
 import {encodeScriptSource,gameScriptPath,roomScriptPath} from './script-source.mjs';
 import {initialGameScript} from './game-script.mjs';
 import {initialRoomScript} from './room-script.mjs';
+import {roomStyles,starterRoom} from './room-styles.mjs';
 
 export async function launch(port,open){
   const home=join(homedir(),'GameWaffle');
@@ -88,9 +89,9 @@ export async function launch(port,open){
         const destination=form.get('parent')||location;
         if(!isAbsolute(destination)||!(await stat(destination)).isDirectory())throw Error('Select a project location.');
         title=name;
-        const view=form.get('view')==='top_down'?'top_down':'platformer';
-        const room={title:'First room',cols:24,rows:16,view,entities:[],layers:[{name:'Ground',order:0,collidable:true,cells:[]}]};
-        const settings={name,start:'room',tileSize:16,physicsUnits:'pixels',sprites:{},tiles:{},audio:{},rooms:{room},gameScript:gameScriptPath};
+        const style=roomStyles.some(([id])=>id===form.get('view'))?form.get('view'):'platformer';
+        const room={title:'First room',...starterRoom(style,16,{cols:24,rows:16})};
+        const settings={name,start:'room',tileSize:16,physicsUnits:'pixels',physicsModel:'collider',sprites:{},tiles:{},audio:{},rooms:{room},gameScript:gameScriptPath};
         const manifest=JSON.stringify(settings,null,2);
         const script=Buffer.from(encodeScriptSource(gameScriptPath,initialGameScript(settings,{examples:true})));
         const roomScript=Buffer.from(encodeScriptSource(roomScriptPath('room'),initialRoomScript(room)));

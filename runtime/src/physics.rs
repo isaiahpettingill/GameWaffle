@@ -274,6 +274,14 @@ impl World {
         self.pending.push(body);
     }
 
+    pub fn collider_mass(&self, body: Body) -> f32 {
+        self.physics.colliders[self.body(body).colliders()[0]].mass()
+    }
+
+    pub fn collider_density(&self, body: Body) -> f32 {
+        self.physics.colliders[self.body(body).colliders()[0]].density()
+    }
+
     pub fn set_shape(&mut self, body: Body, w: f32, h: f32, shapes: &[Collider]) {
         let handle = self.body(body).colliders()[0];
         let collider = &mut self.physics.colliders[handle];
