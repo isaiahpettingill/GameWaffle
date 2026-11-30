@@ -1578,6 +1578,36 @@ const editTile=await authoring.getByRole('button',{name:'Edit tile script',exact
 assert.ok(tileTag&&editTile&&Math.abs(tileTag.y+tileTag.height-editTile.y-editTile.height)<1);
 await assetLibrary.locator('.asset').filter({hasText:'water.aseprite'}).click();
 await until('Tileset asset opens the tag script',async()=>await scriptFile.inputValue()==='tile:water');
+await scriptFile.selectOption('entity:maker');
+await authoring.getByRole('button',{name:'Text',exact:true}).click();
+const guidingLine=`const \`Guide Line Length\` = 16
+
+proc \`Draw Guiding Line\`()
+  line(entity.x_real, entity.y_real, entity.x_real + local.\`X Direction\` * const.\`Guide Line Length\`, entity.y_real + local.\`Y Direction\` * const.\`Guide Line Length\`)
+end
+
+on tick
+  \`Draw Guiding Line\`()
+end
+`;
+await authoring.locator('.cm-content').fill(guidingLine);
+await until('Guide line procedure saved',async()=>{
+  const script=await(await authoring.request.get(url+'/api/script/maker')).json();
+  return script.source===guidingLine;
+});
+await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
+const line=canvas.locator('.waffle_line');
+await line.waitFor();
+const rows=await line.evaluate(block=>{
+  const top=selector=>[...block.querySelectorAll(':scope > '+selector)].map(input=>input.getBoundingClientRect().top);
+  return {start:top('.waffle_actor_real'),end:top('.waffle_arithmetic')};
+});
+assert.equal(rows.start.length,2);
+assert.ok(Math.abs(rows.start[0]-rows.start[1])<1,'Short coordinates stay on one row');
+assert.equal(rows.end.length,2);
+assert.ok(Math.abs(rows.end[0]-rows.end[1])>5,'The long endpoint expressions wrap onto separate rows');
+await authoring.getByRole('button',{name:'Text',exact:true}).click();
+assert.equal(await authoring.locator('.cm-content').evaluate(content=>content.cmTile.root.view.state.doc.toString()),guidingLine);
 await authoring.close();
 console.log('Passed authoring, Blocks/Text round trips, shader node canvas and wiring, Shaders tab imports, and room gradient scripts');
 

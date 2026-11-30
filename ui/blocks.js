@@ -71,6 +71,7 @@ const commandType = id => 'waffle_'+id+(messageInputs[id]?'_text':'');
 const statementLabels={
   damage:'Attack for %1 damage in a %2 × %3 box',
   fire:'Fire %1 at %2 speed for %3 damage',
+  line:'Line from X %1 Y %2\nto X %3 Y %4',
   draw_text:'HUD text %2\nnamed %1 in %3\nat %4 · X %5 Y %6',
   set_room_shader:'Set shader to %1\nat %2% strength',
   set_health_bar:'Show health bar %1\nfill %2 · background %3',
@@ -564,6 +565,29 @@ function variableDefault(scope,value) {
   return value;
 }
 
+const preferredRowWidth=620;
+class WrappingRenderInfo extends Blockly.zelos.RenderInfo {
+  shouldStartNewRow_(input,previous){
+    if(super.shouldStartNewRow_(input,previous))return true;
+    const row=this.inputRows.at(-1);
+    if(!this.isInline||!row.hasInlineInput||!input.connection)return false;
+    const {MEDIUM_PADDING:spacing,EMPTY_INLINE_INPUT_PADDING:empty}=this.constants_;
+    const used=row.elements.reduce((width,element)=>width+element.width+spacing,0);
+    const labels=input.fieldRow.reduce((width,field)=>width+(field.isVisible()?field.getSize().width+spacing:0),0);
+    const child=input.connection.targetBlock();
+    const valueWidth=child?.getHeightWidth().width??empty;
+    return used+labels+valueWidth+spacing*2>preferredRowWidth;
+  }
+}
+
+class WrappingRenderer extends Blockly.zelos.Renderer {
+  makeRenderInfo_(block){
+    return new WrappingRenderInfo(this,block);
+  }
+}
+
+Blockly.blockRendering.register('gamewaffle',WrappingRenderer);
+
 class ResponsiveFlyout extends Blockly.VerticalFlyout {
   getFlyoutScale(){
     const width=this.targetWorkspace.getMetricsManager().getViewMetrics().width;
@@ -592,7 +616,7 @@ Blockly.registry.register(Blockly.registry.Type.FLYOUTS_VERTICAL_TOOLBOX,'respon
 
 export function mountBlocks(node, onChange, sprites, items, actions, animations, keys, menus, references, onToolboxChange, onEditRoutine, onImports, isRoom=false, onEditConstants, createEvent, createField, isGame=false, isTile=false) {
   const workspace = Blockly.inject(node,{
-    theme, renderer:'zelos', trashcan:true, media:'./blockly-media/',
+    theme, renderer:'gamewaffle', trashcan:true, media:'./blockly-media/',
     grid:{spacing:24,length:1,colour:'#4a485c',snap:false},
     move:{scrollbars:{horizontal:true,vertical:true},drag:true,wheel:true},
     zoom:{controls:true,wheel:false,startScale:.75,minScale:.16,maxScale:1.6,scaleSpeed:1.15},
