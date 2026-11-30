@@ -1,7 +1,10 @@
 import {platformGravity, roomBorder} from './schema.mjs';
 import {shaderPresets} from './shader-presets.mjs';
 
-export const roomScriptPath=id=>`scripts/rooms/${id}.cbor`;
+import {roomScriptPath,legacyScriptPath,readScriptFile} from './script-source.mjs';
+
+export const readRoomScriptFile=(id,room,read)=>readScriptFile(read,room.script??roomScriptPath(id),
+  room.script?undefined:legacyScriptPath(roomScriptPath(id)));
 export const roomSettingKeys=['cameraZoom','cameraBottomInset','border','closedEdges','gravity','background',
   'backgroundImage','backgroundParallax','ySort','music','ambience','shader','groupCamera'];
 

@@ -6,9 +6,9 @@ import {homedir} from 'node:os';
 import {zipSync} from 'fflate';
 import {projectStore} from './project-store.mjs';
 import {projectBasename} from './resource-name.mjs';
-import {encodeCbor} from './cartridge.mjs';
-import {gameScriptPath,initialGameScript} from './game-script.mjs';
-import {initialRoomScript,roomScriptPath} from './room-script.mjs';
+import {encodeScriptSource,gameScriptPath,roomScriptPath} from './script-source.mjs';
+import {initialGameScript} from './game-script.mjs';
+import {initialRoomScript} from './room-script.mjs';
 
 export async function launch(port,open){
   const home=join(homedir(),'GameWaffle');
@@ -92,8 +92,8 @@ export async function launch(port,open){
         const room={title:'First room',cols:24,rows:16,view,entities:[],layers:[{name:'Ground',order:0,collidable:true,cells:[]}]};
         const settings={name,start:'room',tileSize:16,physicsUnits:'pixels',sprites:{},tiles:{},audio:{},rooms:{room},gameScript:gameScriptPath};
         const manifest=JSON.stringify(settings,null,2);
-        const script=encodeCbor(initialGameScript(settings,{examples:true}));
-        const roomScript=encodeCbor(initialRoomScript(room));
+        const script=Buffer.from(encodeScriptSource(gameScriptPath,initialGameScript(settings,{examples:true})));
+        const roomScript=Buffer.from(encodeScriptSource(roomScriptPath('room'),initialRoomScript(room)));
         const archive=form.get('storage')==='archive';
         const base=projectBasename(name);
         const occupied=new Set((await readdir(destination)).map(entry=>entry.toLowerCase()));

@@ -513,7 +513,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           emit(commands.store,scope(variableScope),...word(named(name,variableScope)),0);
         } else if(block.op==='apply_shaders'||block.op==='apply_background_shaders'){
           const background=block.op==='apply_background_shaders';
-          if(registry && !registry.gameScript && !registry.roomScript)throw Error('Apply shaders in a Room or Game script');
+          if(registry&&!registry.moduleScript&&!registry.gameScript&&!registry.roomScript)throw Error('Apply shaders in a Room or Game script');
           if(background&&registry?.gameScript)throw Error('Apply background shaders in a Room script');
           if(!Array.isArray(block.passes)||block.passes.length>8)throw Error('Use up to eight passes in a shader pipeline');
           requiresAbi13=true;

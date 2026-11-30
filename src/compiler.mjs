@@ -12,7 +12,8 @@ import {readGameScript} from './game-script.mjs';
 import {readTileScript,tileTagFlags} from './tile-script.mjs';
 import {resolveTileTag} from './tile-tag.mjs';
 import {pixelsPerMeter} from './physics-units.mjs';
-import {roomScriptPath} from './room-script.mjs';
+import {readRoomScriptFile} from './room-script.mjs';
+import {readScriptFile} from './script-source.mjs';
 import {propertyAliases,validateCollections} from './collections.mjs';
 import {pack} from './pack.mjs';
 import {defaultFont,readBitfont} from './font.mjs';
@@ -25,9 +26,7 @@ import { decodePng, encodePng } from './png.mjs';
 import { COVER_SIZE, coverCropRect } from './cover.mjs';
 import {runCodec} from './asset-codec.mjs';
 import { readAseprite, tagFrames } from './ase.mjs';
-import { decodeCbor } from './cartridge.mjs';
 import {loadModules} from './modules.mjs';
-import {parseScript} from './wafflescript.mjs';
 import { compileScript, constantType, scriptNameError, tileSizes, variableName } from './script.mjs';
 import { instanceNames } from './instances.mjs';
 import {resourceTables,validResourceText} from './resource-tables.mjs';
@@ -292,7 +291,7 @@ function respawnRule(config,flags) {
   return {mode:config.mode,ticks,flag:config.flag??null,when:config.when??true};
 }
 
-export async function compileProject(root, { project: draft, scripts = new Map(), store } = {}) {
+export async function compileProject(root, { project: draft, scripts = new Map(), store, changedModule } = {}) {
   if (!store && root.endsWith('.waffleproj')) store=await (await import('./project-store.mjs')).projectStore(root);
   const read = store?.read ?? ((name,encoding)=>readFile(projectPath(root,name),encoding));
   const project = draft ?? JSON.parse(await read('project.json','utf8'));
@@ -345,6 +344,10 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const registry={pixelUnits,shaders:allShaders,tiles:project.tiles??{},fonts:{...project.bitfonts,builtin:true},controls,menus,events,sounds:project.audio??{},roomScript:false,
     sprites:project.sprites??{},flags:flagValues,constants:gameUnit?.constants,collections,items:project.items??{},
     propertyAliases:propertyAliases({...project.variables,...declarations?.globals},flagValues,project.items),text:localization.tables[localization.locale]??{}};
+  if(changedModule){
+    const modules=await loadModules({imports:[changedModule]},read);
+    compileScript(modules[changedModule],modules,undefined,{...registry,moduleScript:true});
+  }
   const gameScript=gameUnit?compileScript(gameUnit,await loadModules(gameUnit,read),undefined,{...registry,gameScript:true,roomScript:true}):null;
   const frames = new Map(), sources = new Map();
   async function source(file) {
@@ -376,15 +379,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const clip=(frames,repeat)=>({frames,repeat,durationMs:frames.reduce((ms,frame)=>ms+Math.max(1,frame.ms),0)});
     clips.default=clip(all,0);
     for (const tag of ase.tags) clips[tag.name]=clip(tagFrames(tag).map(i=>all[i]),tag.repeat);
-    let script = compileScript(initialScript(asset));
-    if (asset.script || scripts.has(id)) {
-      try {
-        const unit=scripts.get(id) ?? (asset.script.endsWith('.ws') ? parseScript(await read(asset.script,'utf8')) : decodeCbor(await read(asset.script)));
-        script=compileScript(unit,await loadModules(unit,read),undefined,registry);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
+    const unit=scripts.get(id)??(asset.script?(await readScriptFile(read,asset.script)).unit:null);
+    const script=unit?compileScript(unit,await loadModules(unit,read),undefined,registry):compileScript(initialScript(asset));
     const sprite=placementProperties(asset,script.definition);
     entityTypes.set(id,sprite);
     if(sprite.gravityMode!=null && !['room','script'].includes(sprite.gravityMode))throw Error('Invalid gravity control for '+id);
@@ -538,12 +534,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const roomScripts=new Map(),roomExits=new Map();
   for (const [id, room] of Object.entries(project.rooms ?? {})) {
     key(id, 'room');
-    const scriptKey='room:'+id, file=room.script??roomScriptPath(id), isText=file.endsWith('.ws');
-    const data=scripts.has(scriptKey)?null:await read(file,isText?'utf8':undefined).catch(error=>{
-      if(error.code!=='ENOENT')throw error;
-      return null;
-    });
-    const unit=scripts.get(scriptKey)??(data==null?null:isText?parseScript(data):decodeCbor(data));
+    const unit=scripts.get('room:'+id)??(await readRoomScriptFile(id,room,read)).unit;
     if(unit){
       const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,roomScript:true});
       assignsPlayer||=script.assignsPlayer;

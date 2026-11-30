@@ -45,7 +45,7 @@
   import { instanceNames, newInstanceName, spriteDragType } from '../src/instances.mjs';
 
   let project=$state(null), assets=$state([]), art=$state({}), tab=$state('room'), roomId=$state(''), spriteId=$state(''),
-    scriptMode=$state('blocks'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
+    scriptMode=$state('text'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
     dirty=$state(false), busy=$state(false), error=$state(''), status=$state('Opening project…'), newId=$state(''),
     newSource=$state('');
   let importFile=$state.raw(null), filePicker=$state(), assetError=$state('');
@@ -781,7 +781,7 @@
     })().finally(()=>projectWrite=null);
     return projectWrite;
   }
-  function saveScript(id,isRoom,isGame,data,isTile,authoring){
+  function saveScript(id,isRoom,isGame,data,isTile,authoring,path){
     if(authoring)roomAuthoring=authoring;
     if(isTile){status='Script saved';return;}
     if(isRoom){
@@ -796,7 +796,7 @@
       gameScript={declarations:data.declarations,constants:data.constants,collections:data.collections};
       const baseline=JSON.parse(savedProject);
       for(const key of ['flags','events','variables','controls','menus','camera','minimap']){delete project[key];delete baseline[key];}
-      project.gameScript??='scripts/game.cbor';
+      project.gameScript=path;
       baseline.gameScript=project.gameScript;
       savedProject=JSON.stringify(baseline);
       updateDirty(undefined,false);
@@ -805,7 +805,6 @@
     }
     const collection=isRoom?'rooms':'sprites';
     if(!project[collection][id].script){
-      const path=`scripts/${collection}/${id}.cbor`;
       project[collection][id].script=path;
       const baseline=JSON.parse(savedProject);
       if(baseline[collection][id])baseline[collection][id].script=path;

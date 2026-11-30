@@ -7,7 +7,7 @@ if(!prebuilt){
   for(const file of ['src','package.json','LICENSE','packaging/dependency-licenses','packaging/studio.mjs','packaging/gamewaffle.svg','web-built/runtime','web-built/asset-codec','web-built/site','web-built/standalone']){
     await cp(file,join(target,file),{recursive:true});
   }
-  const packages=['ws','pngjs','qoa-format','fflate','cbor-x','@webgpu/glslang'];
+  const packages=['ws','pngjs','qoa-format','fflate','cbor-x','json5','@webgpu/glslang'];
   const seen=new Set();
   async function dependency(name){
     if(seen.has(name))return;

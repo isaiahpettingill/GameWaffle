@@ -1,7 +1,5 @@
-import {decodeCbor} from './cartridge.mjs';
-import {formatScript,parseScript} from './wafflescript.mjs';
-
-export const gameScriptPath='scripts/game.cbor';
+import {gameScriptPath,legacyScriptPath,readScriptFile} from './script-source.mjs';
+import {formatScript} from './wafflescript.mjs';
 
 export function initialGameScript(project,{examples=false}={}){
   const camera=project.camera??{};
@@ -24,12 +22,15 @@ export function initialGameScript(project,{examples=false}={}){
   };
 }
 
+export const readGameScriptFile=(project,read)=>readScriptFile(read,project.gameScript??gameScriptPath,
+  project.gameScript?undefined:legacyScriptPath(gameScriptPath));
+
 export async function readGameScript(project,read){
-  const path=project.gameScript??gameScriptPath;
-  const data=await read(path).catch(error=>{if(error.code!=='ENOENT')throw error;});
-  if(!data)return null;
-  const source=path.endsWith('.ws')?data.toString():null;
-  const unit=source!=null?{...parseScript(source),source}:decodeCbor(data);
+  const {unit}=await readGameScriptFile(project,read);
+  return unit?inheritGameDeclarations(project,unit):null;
+}
+
+export function inheritGameDeclarations(project,unit){
   const inherited=Object.fromEntries(['controls','menus']
     .filter(key=>unit.declarations?.[key]==null&&Object.keys(project[key]??{}).length)
     .map(key=>[key,project[key]]));

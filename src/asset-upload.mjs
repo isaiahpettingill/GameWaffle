@@ -1,7 +1,7 @@
 import {assetGroups,assetKinds,tagList,tileAssetTitle} from './asset-types.mjs';
 import {projectBasename,resourceName} from './resource-name.mjs';
-import {initialTileScript,tileScriptPath,tileStartsAnimated,tileTagFlags} from './tile-script.mjs';
-import {encodeCbor} from './cartridge.mjs';
+import {initialTileScript,tileStartsAnimated,tileTagFlags} from './tile-script.mjs';
+import {encodeScriptSource,tileScriptPath} from './script-source.mjs';
 import {inspectBitfont,previewRoomArt,previewTiles} from './compiler.mjs';
 import {readAseprite} from './ase.mjs';
 import {normalizeCoverCrop} from './cover.mjs';
@@ -52,8 +52,8 @@ export async function prepareAssetUpload(project, store, upload) {
     }
     await previewTiles(imports,project.tileSize??24,read);
     for(const [id,config] of Object.entries(imports))if(tileStartsAnimated(config)){
-      const unit=encodeCbor(initialTileScript(config));
-      pending.set(tileScriptPath(id),unit);
+      const file=tileScriptPath(id);
+      pending.set(file,Buffer.from(encodeScriptSource(file,initialTileScript(config))));
     }
   }else if(kind==='font'){
     const fonts=project.bitfonts??={};

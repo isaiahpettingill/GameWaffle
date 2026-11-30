@@ -1,0 +1,13 @@
+{
+  // The structured script format uses the same Blockly tree as CBOR.
+  imports: ['scenery'],
+  events: {
+    init: [{op: 'init_properties', body: [
+      {op: 'init_property', name: 'room_view', value: 'platformer'},
+      {op: 'instance_property', instance: 'Ducky', name: 'player', value: 1},
+      {op: 'set_room_border', border: 'open'},
+      {op: 'camera', x: 80, y: 72},
+    ]}],
+    tick: [{op: 'call', name: 'scenery.draw_scene', args: []}],
+  },
+}
