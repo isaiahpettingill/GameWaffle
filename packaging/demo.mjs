@@ -1,6 +1,6 @@
 import { writeFile, mkdir } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
-import { encodeCbor } from './cartridge.mjs';
+import { encodeCbor } from '../src/cartridge.mjs';
 
 const w = 24;
 function chunk(type, data) {

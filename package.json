@@ -11,7 +11,7 @@
     "prebuild": "node src/check-dependencies.mjs",
     "build": "node src/build.mjs --check-demo",
     "start": "node src/start-studio.mjs",
-    "demo": "node src/demo.mjs",
+    "demo": "node packaging/demo.mjs",
     "cart": "node src/compiler.mjs",
     "export:web": "node src/web-export.mjs",
     "studio:browser": "node src/start-studio.mjs --browser",

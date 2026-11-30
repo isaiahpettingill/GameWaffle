@@ -14,7 +14,7 @@ npm run build
 npm start
 ```
 
-Studio opens to the Projects screen. Select a recent project or use **Open Project** to browse for a project folder or a `.waffleproj` file. To start a game, select **New Project**, enter a game name, and choose a first room. Studio generates a folder name from the game title. Use **Change…** to choose another location. Use **File → Project Manager** to return to this screen from the editor. Select **Open Basalt Works example** to open a copy of the demo. On Linux, install the WebKitGTK 4.1 and GTK 3 development packages before building Studio. Use `npm run studio:browser` for the browser edition. Select **Top-down Courtyard**, then select **Play room** to try the top-down controls.
+Studio opens to the Projects screen. Select a recent project or use **Open Project** to browse for a project folder or a `.waffleproj` file. To start a game, select **New Project**, enter a game name, and choose a first room. Studio generates a folder name from the game title. Use **Change…** to choose another location. Use **File → Project Manager** to return to this screen from the editor. On Linux, install the WebKitGTK 4.1 and GTK 3 development packages before building Studio. Use `npm run studio:browser` for the browser edition.
 
 To open a different project, run this command.
 
@@ -131,7 +131,7 @@ Select an asset to rename it or edit its tags. Renaming updates the display name
 
 ## Prepare assets and scripts
 
-Use [demo/project.json](demo/project.json) as an example. Put art and audio files in the project's `assets/` directory. Studio rebuilds the saved project when these files change. Select **Rebuild assets** to start a rebuild manually.
+Put art and audio files in the project's `assets/` directory. Studio rebuilds the saved project when these files change. Select **Rebuild assets** to start a rebuild manually.
 
 - **Entities.** Choose a sprite file in **Entities → New entity**. Open **Code** and select the entity in the Project sidebar or **Script file** picker. Set its starting physics and appearance in the script. Select **Blocks** or **Text** in the script editor. Studio saves each sprite script as CBOR. The compiler converts the blocks to operation codes and operands.
 - **Tiles.** Set the project tile size to 8 × 8, 16 × 16, 24 × 24, or 32 × 32 pixels. Use the same size for all tile frames. Import the Aseprite file as a tile set. Studio creates a tile for each tag. To add a tile while Studio is open, add a tag to the Aseprite file in the project folder and save the file. The new tile appears in the room palette. Save the project to keep the tile definition. The project sidebar lists each source file once. Select a tile in the room palette to paint with it. Each frame in the tag is a variant. Use `:animated:` or `:fluid:` to play the frames in sequence. Use `:mirror-x:`, `:mirror-y:`, or `:rot-90:` to add transformed variants to the painter. Combine modifiers to add combinations, or use `:mirror-all:` for all three flips. Select a variant from its preview or use Random. Editing modifiers keeps the tile’s ID when its tag name still identifies it uniquely. Set tile properties in Studio.

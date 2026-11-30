@@ -1,6 +1,6 @@
 <script>
   import {onMount,tick} from 'svelte';
-  import {Folder,FolderOpen,FolderPlus,FileArchive,ArrowUp,House,DoorOpen,ChevronRight,HardDrive,X} from '@lucide/svelte';
+  import {Folder,FolderOpen,FolderPlus,FileArchive,ArrowUp,House,ChevronRight,HardDrive,X} from '@lucide/svelte';
   import icon from '../packaging/gamewaffle.svg?inline';
   import {projectBasename} from '../src/resource-name.mjs';
 
@@ -132,7 +132,6 @@
       {/each}
     </div>
   {/if}
-  <button class="example" disabled={!ready||busy} onclick={()=>submit('demo')}><DoorOpen size={16}/>Open Basalt Works example</button>
   {#if error}<p role="alert">{error}</p>{/if}
 </main>
 
@@ -208,7 +207,6 @@
   .recent>div:last-child{border-bottom:0}
   .recent .recent-open{flex:1;min-width:0;justify-content:flex-start;border:0;background:transparent;text-align:left}
   .recent-open span{min-width:0}.recent-open small{display:block}
-  .example{margin-top:1rem}
   dialog{background:var(--panel);color:inherit;border:1px solid var(--line);width:min(34rem,calc(100% - 1.5rem));max-height:92dvh;padding:1rem;overflow-x:hidden;overflow-y:auto}
   dialog.new-project{width:min(27rem,calc(100% - 1.5rem))}
   dialog::backdrop{background:#11111bcc}

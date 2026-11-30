@@ -1,6 +1,6 @@
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
-import {mkdir,writeFile,cp,mkdtemp,readFile,readdir,stat,rename} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,readdir,stat,rename} from 'node:fs/promises';
 import {join,resolve,dirname,isAbsolute,sep} from 'node:path';
 import {homedir} from 'node:os';
 import {zipSync} from 'fflate';
@@ -82,47 +82,43 @@ export async function launch(port,open){
       if(action==='open'){
         if(!isAbsolute(form.get('path')||''))throw Error('Select a project folder or file.');
         project=resolve(form.get('path'));title=JSON.parse(await (await projectStore(project)).read('project.json','utf8')).name;
-      }else{
-
-        if(action==='demo'){project=await mkdtemp(join(home,'basalt-works-'));await cp('demo',project,{recursive:true});title=JSON.parse(await readFile(join(project,'project.json'),'utf8')).name;}
-        else{
-          const name=form.get('name')?.trim();
-          if(action!=='new'||!name||name.length>80||/[\p{Cc}\p{Cs}]/u.test(name))throw Error('Enter a game name of up to 80 characters.');
-          const destination=form.get('parent')||location;
-          if(!isAbsolute(destination)||!(await stat(destination)).isDirectory())throw Error('Select a project location.');
-          title=name;
-          const view=form.get('view')==='top_down'?'top_down':'platformer';
-          const room={title:'First room',cols:24,rows:16,view,entities:[],layers:[{name:'Ground',order:0,collidable:true,cells:[]}]};
-          const settings={name,start:'room',tileSize:16,physicsUnits:'pixels',sprites:{},tiles:{},audio:{},rooms:{room},gameScript:gameScriptPath};
-          const manifest=JSON.stringify(settings,null,2);
-          const script=encodeCbor(initialGameScript(settings,{examples:true}));
-          const roomScript=encodeCbor(initialRoomScript(room));
-          const archive=form.get('storage')==='archive';
-          const base=projectBasename(name);
-          const occupied=new Set((await readdir(destination)).map(entry=>entry.toLowerCase()));
-          const data=archive?zipSync({'project.json':Buffer.from(manifest),[gameScriptPath]:script,[roomScriptPath('room')]:roomScript}):null;
-          for(let suffix=1;;suffix++){
-            const filename=base+(suffix>1?'-'+suffix:'')+(archive?'.waffleproj':'');
-            if(occupied.has(filename))continue;
-            project=join(destination,filename);
-            try{
-              if(archive)await writeFile(project,data,{flag:'wx'});
-              else await mkdir(project);
-              break;
-            }catch(err){
-              if(err.code!=='EEXIST')throw err;
-            }
-          }
-          if(!archive){
-            await mkdir(join(project,'assets'));
-            await mkdir(join(project,'scripts'));
-            await writeFile(join(project,gameScriptPath),script,{flag:'wx'});
-            await mkdir(join(project,'scripts','rooms'));
-            await writeFile(join(project,roomScriptPath('room')),roomScript,{flag:'wx'});
-            await writeFile(join(project,'project.json'),manifest,{flag:'wx'});
+      }else if(action==='new'){
+        const name=form.get('name')?.trim();
+        if(!name||name.length>80||/[\p{Cc}\p{Cs}]/u.test(name))throw Error('Enter a game name of up to 80 characters.');
+        const destination=form.get('parent')||location;
+        if(!isAbsolute(destination)||!(await stat(destination)).isDirectory())throw Error('Select a project location.');
+        title=name;
+        const view=form.get('view')==='top_down'?'top_down':'platformer';
+        const room={title:'First room',cols:24,rows:16,view,entities:[],layers:[{name:'Ground',order:0,collidable:true,cells:[]}]};
+        const settings={name,start:'room',tileSize:16,physicsUnits:'pixels',sprites:{},tiles:{},audio:{},rooms:{room},gameScript:gameScriptPath};
+        const manifest=JSON.stringify(settings,null,2);
+        const script=encodeCbor(initialGameScript(settings,{examples:true}));
+        const roomScript=encodeCbor(initialRoomScript(room));
+        const archive=form.get('storage')==='archive';
+        const base=projectBasename(name);
+        const occupied=new Set((await readdir(destination)).map(entry=>entry.toLowerCase()));
+        const data=archive?zipSync({'project.json':Buffer.from(manifest),[gameScriptPath]:script,[roomScriptPath('room')]:roomScript}):null;
+        for(let suffix=1;;suffix++){
+          const filename=base+(suffix>1?'-'+suffix:'')+(archive?'.waffleproj':'');
+          if(occupied.has(filename))continue;
+          project=join(destination,filename);
+          try{
+            if(archive)await writeFile(project,data,{flag:'wx'});
+            else await mkdir(project);
+            break;
+          }catch(err){
+            if(err.code!=='EEXIST')throw err;
           }
         }
-      }
+        if(!archive){
+          await mkdir(join(project,'assets'));
+          await mkdir(join(project,'scripts'));
+          await writeFile(join(project,gameScriptPath),script,{flag:'wx'});
+          await mkdir(join(project,'scripts','rooms'));
+          await writeFile(join(project,roomScriptPath('room')),roomScript,{flag:'wx'});
+          await writeFile(join(project,'project.json'),manifest,{flag:'wx'});
+        }
+      }else throw Error('Unknown project action');
       if(!sessions.has(project))sessions.set(project,new Promise((ok,fail)=>{
         const child=spawn(process.execPath,['src/server.mjs','--project',project,'--port','0'],{stdio:['pipe','pipe','pipe'],env:{...process.env,GW_PARENT_PIPE:"1",GAMEWAFFLE_LAUNCHER:`http://127.0.0.1:${server.address().port}/`}});
         children.add(child);let log='';
@@ -131,7 +127,7 @@ export async function launch(port,open){
         child.stdout.on('data',b=>{const m=String(b).match(/localhost:(\d+)/);if(m)ok('http://127.0.0.1:'+m[1]);});
       }));
       const url=await sessions.get(project);
-      await remember(action==='demo'?location:dirname(project),{path:project,name:title||project.split(sep).at(-1)});
+      await remember(dirname(project),{path:project,name:title||project.split(sep).at(-1)});
       json({url});
     }catch(err){res.writeHead(400,{'Content-Type':'text/plain; charset=utf-8'});res.end(err.code==='EEXIST'?'A project with this name already exists.':err.code==='ENOENT'?'The file or folder is missing. Browse to its current location.':err.message);}
   });

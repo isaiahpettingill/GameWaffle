@@ -772,6 +772,9 @@ await openDialog.getByRole('button',{name:'Cancel'}).click();
 assert.equal(await openButton.evaluate(el=>el===document.activeElement),true);
 
 const launcher=new URL(setup.url()).origin;
+assert.equal(await launch.getByRole('button',{name:'Open Basalt Works example',exact:true}).count(),0);
+const removedExample=await setup.request.post(launcher+'/',{headers:{Origin:launcher},form:{action:'demo'}});
+assert.equal(removedExample.status(),400);
 const createButton=launch.getByRole('button',{name:'New Project',exact:true});
 await createButton.click();
 const create=setup.getByRole('dialog',{name:'New Project'});
