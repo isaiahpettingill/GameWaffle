@@ -1,6 +1,12 @@
 # GameWaffle SDK reference
 
-The source structure and opcode assignments are provisional. Use the compiler to make cartridges. Use the player or the Rust runtime to load a cartridge.
+Use the compiler to make cartridges and the player or Rust runtime to load them. The source schema can evolve, but released cartridge formats and opcode numbers are compatibility contracts.
+
+### Cartridge compatibility
+
+New players keep accepting older released cartridges. Add instructions without renumbering existing opcodes or reporter selectors. Set the cartridge card's `runtimeAbi` to the minimum needed by the features actually used; do not raise it for every export. A player checks the declared ABI before it loads or executes the game. If the cartridge needs a newer player, show an update message and keep the library or player open.
+
+Run `node packaging/check-cartridge-compatibility.mjs` after a Studio build. It opens an older Ducky cartridge and a legacy format-v2 container, rejects a signed future-ABI cartridge, and verifies the player can still load a valid cartridge afterward.
 
 ## Build interfaces
 

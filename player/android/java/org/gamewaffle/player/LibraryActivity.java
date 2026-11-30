@@ -185,7 +185,10 @@ public final class LibraryActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == GAME_REQUEST) {
-            if (result == RESULT_FIRST_USER) message("Could not run this cartridge.");
+            if (result == RESULT_FIRST_USER) {
+                String error = data == null ? null : data.getStringExtra("error");
+                message(error == null ? "Could not run this cartridge." : error);
+            }
             return;
         }
         if (result != RESULT_OK || data == null || data.getData() == null) return;

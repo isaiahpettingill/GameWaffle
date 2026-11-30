@@ -214,6 +214,9 @@ configureValue(name){
   }
   this.setTooltip(name==='gravity_mode'
     ? 'Room gravity applies automatically. With Script-controlled gravity, use apply_gravity on each tick you want gravity applied.'
+    : name==='mass'?'Use a fixed total mass on a Dynamic body. Remove the Density property when you use Fixed mass.'
+    : name==='density'?'Mass is density × collider area. For a Dynamic body, choose Density or Fixed mass, not both. On fluids, this sets fluid density.'
+    : name==='gravity'?'Multiply room gravity by this amount. Use 1 for normal gravity, 0 for none, or a negative number to reverse it.'
     : name==='scale'?'Multiply the sprite and its collider by this amount. Use 1 for the base size.'
     : 'Set this property before the game starts.');
 }};

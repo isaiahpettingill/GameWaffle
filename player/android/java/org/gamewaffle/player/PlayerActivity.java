@@ -23,6 +23,8 @@ public final class PlayerActivity extends SDLActivity {
     private int slot = 1;
     private AlertDialog pause;
     private static native boolean isOnlinePlaying();
+    private static native int runtimeAbi();
+    private final Runnable updateLayout = this::layoutPad;
     private final Runnable updateOnline = new Runnable() {
         @Override public void run() {
             if (isFinishing() || isDestroyed()) return;
@@ -36,6 +38,13 @@ public final class PlayerActivity extends SDLActivity {
         }
     };
 
+    @Override public void loadLibraries() {
+        super.loadLibraries();
+        // This activity is one screen in the library, not the whole process.
+        // Set the hint before any cartridge validation can exit the activity.
+        nativeSetenv("SDL_ANDROID_ALLOW_RECREATE_ACTIVITY", "1");
+    }
+
     @Override protected String[] getArguments() {
         String path = new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).getAbsolutePath();
         if (!getIntent().getBooleanExtra("online", false)) return new String[]{path};
@@ -44,7 +53,7 @@ public final class PlayerActivity extends SDLActivity {
 
     @Override protected void main() {
         int result = nativeRunMain(getMainSharedObject(), getMainFunction(), getArguments());
-        if (result != 0) runOnUiThread(() -> setResult(RESULT_FIRST_USER));
+        if (result != 0) runOnUiThread(() -> { setResult(RESULT_FIRST_USER); finish(); });
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -56,6 +65,17 @@ public final class PlayerActivity extends SDLActivity {
             setResult(RESULT_FIRST_USER);
             finish();
             return;
+        }
+        if (!online || getIntent().getBooleanExtra("cartridge", false)) {
+            try (java.io.InputStream input = new java.io.FileInputStream(new File(getCacheDir(), LibraryActivity.ACTIVE_GAME))) {
+                if (CartridgeCard.read(input, false).runtimeAbi > runtimeAbi()) {
+                    reportOpenError("Update GameWaffle Player to open this cartridge.");
+                    return;
+                }
+            } catch (java.io.IOException error) {
+                reportOpenError(error.getMessage());
+                return;
+            }
         }
         gameSurface = mLayout.getChildAt(0);
         gameSurface.setContentDescription("Game display");
@@ -84,14 +104,22 @@ public final class PlayerActivity extends SDLActivity {
         mLayout.addView(pad);
         mLayout.addView(menu);
         mLayout.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (right-left != oldRight-oldLeft || bottom-top != oldBottom-oldTop) layoutPad();
+            if (right-left != oldRight-oldLeft || bottom-top != oldBottom-oldTop) {
+                view.removeCallbacks(updateLayout);
+                view.post(updateLayout);
+            }
         });
         layoutPad();
         if (online) pad.post(updateOnline);
     }
 
+    private void reportOpenError(String message) {
+        setResult(RESULT_FIRST_USER, new android.content.Intent().putExtra("error", message));
+        finish();
+    }
+
     private void layoutPad() {
-        if (pad == null) return;
+        if (pad == null || isFinishing()) return;
         if (online && !onlinePlaying) {
             pad.setVisibility(View.GONE);
             menu.setVisibility(View.GONE);
@@ -191,6 +219,7 @@ public final class PlayerActivity extends SDLActivity {
 
     @Override protected void onDestroy() {
         if (pad != null) pad.removeCallbacks(updateOnline);
+        if (mLayout != null) mLayout.removeCallbacks(updateLayout);
         super.onDestroy();
     }
 

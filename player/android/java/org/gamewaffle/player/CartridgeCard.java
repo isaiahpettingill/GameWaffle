@@ -15,12 +15,14 @@ final class CartridgeCard {
     final String locale;
     final boolean hasCover;
     final byte[] cover;
+    final int runtimeAbi;
 
-    private CartridgeCard(String title, String locale, boolean hasCover, byte[] cover) {
+    private CartridgeCard(String title, String locale, boolean hasCover, byte[] cover, int runtimeAbi) {
         this.title = title;
         this.locale = locale;
         this.hasCover = hasCover;
         this.cover = cover;
+        this.runtimeAbi = runtimeAbi;
     }
 
     static CartridgeCard read(InputStream stream, boolean loadCover) throws IOException {
@@ -48,7 +50,8 @@ final class CartridgeCard {
         String title = "", locale = "";
         boolean hasCover = false;
         byte[] cover = null;
-        for (int i = 0; i < Math.min(entries, 4); i++) {
+        int runtimeAbi = 0;
+        for (int i = 0; i < Math.min(entries, version == 3 ? 8 : 4); i++) {
             String key = text(in, 32);
             if ("name".equals(key)) title = text(in, 4096);
             else if ("locale".equals(key)) locale = text(in, 128);
@@ -59,11 +62,18 @@ final class CartridgeCard {
                 if (loadCover) {
                     cover = new byte[(int) size];
                     in.readFully(cover);
-                }
-                break;
+                } else if (version == 3) skip(in, size);
+                if (version == 2) break;
+            } else if ("runtimeAbi".equals(key) && version == 3) {
+                long abi = length(in, 0);
+                if (abi > Integer.MAX_VALUE) throw new IOException("Invalid cartridge runtime version");
+                runtimeAbi = (int) abi;
+            } else if ("shareable".equals(key) && version == 3) {
+                int flag = in.readUnsignedByte();
+                if (flag != 244 && flag != 245) throw new IOException("Invalid cartridge sharing setting");
             } else break;
         }
-        return new CartridgeCard(title, locale, hasCover, cover);
+        return new CartridgeCard(title, locale, hasCover, cover, runtimeAbi);
     }
 
     private static String text(DataInputStream in, int limit) throws IOException {

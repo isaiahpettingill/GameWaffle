@@ -12,10 +12,11 @@ import {pack,preparePack} from './pack.mjs';
 import {fileHistory} from './file-history.mjs';
 import {recoveryStore} from './recovery.mjs';
 import {projectStore} from './project-store.mjs';
-import {projectBasename} from './resource-name.mjs';
-import {gameScriptPath,initialGameScript,readGameScript} from './game-script.mjs';
-import {initialTileScript,readTileScript,tileScriptPath,tileStartsAnimated} from './tile-script.mjs';
-import {initialRoomScript,roomScriptPath,roomSettingKeys} from './room-script.mjs';
+import {projectBasename,resourceName} from './resource-name.mjs';
+import {inheritGameDeclarations,initialGameScript,readGameScript,readGameScriptFile} from './game-script.mjs';
+import {initialTileScript,readTileScriptFile,tileStartsAnimated} from './tile-script.mjs';
+import {initialRoomScript,readRoomScriptFile,roomSettingKeys} from './room-script.mjs';
+import {decodeScriptSource,encodeScriptSource,entityScriptPath,readScriptFile,roomScriptPath,tileScriptPath} from './script-source.mjs';
 import {updateRoomInit} from './room-exits.mjs';
 import {initialPropertyRows} from './init-properties.mjs';
 import { spawn } from 'node:child_process';
@@ -64,9 +65,7 @@ const slots = Array(4).fill(null);
 const connections = new Set();
 
 function createRuntime(data,connected=1) {
-  const runtime=Runtime.from_cartridge_with_controllers(data,undefined,connected,undefined);
-  runtime.set_seed(crypto.getRandomValues(new Uint32Array(1))[0]);
-  return runtime;
+  return Runtime.from_cartridge_seeded(data,undefined,connected,undefined,640,480,crypto.getRandomValues(new Uint32Array(1))[0]);
 }
 
 const local = req => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
@@ -121,8 +120,8 @@ function thumbnailKey(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function recompile(project, scripts, save, sourceStore=store) {
-  const next = await compileProject(root, { project, scripts, store:sourceStore });
+async function recompile(project, scripts, save, sourceStore=store, changedModule) {
+  const next = await compileProject(root, {project,scripts,store:sourceStore,changedModule});
   const packNext = preparePack(next);
   const updated = packNext(false);
   const preview = thumbnailData(next);
@@ -370,6 +369,32 @@ const server = createServer(async (req, res) => {
         return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
           shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store), revision, previewKey});
       }
+      const roomCopy=url.pathname.match(/^\/api\/room-copy\/([a-zA-Z0-9_-]+)$/);
+      if(roomCopy&&req.method==='POST'){
+        const {name}=await jsonBody(req);
+        const title=typeof name==='string'?name.trim():'';
+        if(!title||title.length>100)throw Error('Enter a room name of up to 100 characters');
+        const result=await change(async()=>{
+          const source=roomCopy[1],project=JSON.parse(await store.read('project.json','utf8'));
+          if(!Object.hasOwn(project.rooms,source))throw Error('Choose a room to duplicate');
+          const original=project.rooms[source],id=resourceName(title,'room',[project.rooms]);
+          const copy={...original,title};
+          for(const key of ['mapPosition','generation','script'])delete copy[key];
+          const {path,unit}=await readRoomScriptFile(source,original,store.read);
+          const files=[];
+          const scripts=new Map();
+          if(unit){
+            copy.script=roomScriptPath(id).replace(/\.ws$/,extname(path));
+            files.push([copy.script,await store.read(path)]);
+            scripts.set('room:'+id,unit);
+          }
+          project.rooms[id]=copy;
+          files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
+          const edit=await history.saveMany(files,()=>recompile(project,scripts,()=>store.save(files)));
+          return {id,project,edit,roomAuthoring:cartridge.roomAuthoring};
+        });
+        return send(res,200,result);
+      }
       const playerPlacement=url.pathname.match(/^\/api\/room-player\/([a-zA-Z0-9_-]+)$/);
       if(playerPlacement&&req.method==='POST'){
         const {slot,placement}=await jsonBody(req);
@@ -381,10 +406,8 @@ const server = createServer(async (req, res) => {
           if(!Object.hasOwn(project.rooms,id)||!Object.hasOwn(project.sprites??{},placement.sprite))throw Error('Choose a room and entity type');
           const {name,sprite,x,y}=placement;
           if(typeof name!=='string'||!name.trim())throw Error('Name the player instance');
-          const file=room.script??roomScriptPath(id), isText=file.endsWith('.ws');
-          const data=await store.read(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
-          const unit=data?(isText?{...parseScript(data.toString()),source:data.toString()}:decodeCbor(data)):initialRoomScript(room);
-          const script=updateRoomInit(unit,[
+          const {path:file,unit}=await readRoomScriptFile(id,room,store.read);
+          const script=updateRoomInit(unit??initialRoomScript(room),[
             {op:'instance_property',instance:name,name:'player',value:slot},
             {op:'instance_property',instance:name,name:'spawn_when_connected',value:true},
           ]);
@@ -393,7 +416,7 @@ const server = createServer(async (req, res) => {
           room.script=file;
           for(const key of roomSettingKeys)delete room[key];
           const files=[['project.json',JSON.stringify(project,null,2)+'\n'],
-            [file,isText?script.source??formatScript(script):encodeCbor(script)]];
+            [file,encodeScriptSource(file,script)]];
           const edit=await history.saveMany(files,()=>recompile(project,new Map([['room:'+id,script]]),()=>store.save(files)));
           return {edit,room,roomAuthoring:cartridge.roomAuthoring};
         });
@@ -416,11 +439,13 @@ const server = createServer(async (req, res) => {
               unit.imports=['room_defaults'];
               unit.events.init.push({op:'call',name:'room_defaults.configure',args:[]});
             }
-            scripts.set('room:'+id,unit);files.push([roomScriptPath(id),encodeCbor(unit)]);
+            const path=roomScriptPath(id),source=encodeScriptSource(path,unit);
+            scripts.set('room:'+id,decodeScriptSource(path,source));files.push([path,source]);
           }
-          for(const [id,tile] of Object.entries(project.tiles??{}))if(!Object.hasOwn(old.tiles??{},id)&&tileStartsAnimated(tile)){
-            const unit=initialTileScript(tile);
-            scripts.set('tile:'+id,unit);files.push([tileScriptPath(id),encodeCbor(unit)]);
+          for(const [id,tile] of Object.entries(project.tiles??{}))if(!Object.hasOwn(old.tiles??{},id)&&!tile.script&&tileStartsAnimated(tile)){
+            if(!/^[A-Za-z0-9_-]{1,64}$/.test(id))throw Error('Invalid tile name');
+            const path=tileScriptPath(id),source=encodeScriptSource(path,initialTileScript(tile));
+            scripts.set('tile:'+id,decodeScriptSource(path,source));files.push([path,source]);
           }
           await recompile(project,scripts,()=>store.save(files));
         });
@@ -434,23 +459,21 @@ const server = createServer(async (req, res) => {
       if(mod){
         const path='scripts/modules/'+mod[1]+'.ws';
         if(req.method==='GET'){
-          const source=await store.read(path,'utf8');return send(res,200,{...parseScript(source),source});
+          return send(res,200,decodeScriptSource(path,await store.read(path,'utf8')));
         }
         if(req.method==='PUT'){
           const draft=await jsonBody(req);
-          const source=draft.source??formatScript(draft),unit=parseScript(source);
+          const source=encodeScriptSource(path,draft),unit=decodeScriptSource(path,source);
           if(Object.keys(unit.events).length)throw Error('Modules can contain procedures and functions only');
           const edit=await change(async()=>{
             const override={...store,read:(file,encoding)=>file===path?Promise.resolve(encoding?source:Buffer.from(source)):store.read(file,encoding)};
-            const modules=await loadModules({imports:[mod[1]]},override.read);
-            compileScript(unit,modules);
             const project=JSON.parse(await store.read('project.json','utf8'));
             const migrated=explicitBehavior(project);
             return history.save(path,source,()=>recompile(project,undefined,()=>store.save([
               [path,source],...(migrated?[['project.json',JSON.stringify(project,null,2)+'\n']]:[]),
-            ]),override));
+            ]),override,mod[1]));
           });
-          return send(res,200,{ok:true,edit});
+          return send(res,200,{ok:true,edit,source:unit.source});
         }
       }
       if(url.pathname==='/api/modules' && req.method==='POST'){
@@ -463,18 +486,19 @@ const server = createServer(async (req, res) => {
       if (match || isGame || isTile) {
         const kind=match?.[1],id=tileMatch?.[1]??match?.[2];
         const isRoom=kind==='room-script', collection=isRoom?'rooms':isTile?'tiles':'sprites';
-        const defaultPath=isGame?gameScriptPath:isTile?tileScriptPath(id):`scripts/${collection}/${id}.cbor`;
-        const tileUnit=tile=>readTileScript(id,tile,cartridge.tilePreviews[id]?.variants.length??0,store.read);
+        const scriptFile=project=>isGame?readGameScriptFile(project,store.read):
+          isTile?readTileScriptFile(id,project.tiles[id],cartridge.tilePreviews[id]?.variants.length??0,store.read):
+          isRoom?readRoomScriptFile(id,project.rooms[id],store.read):
+          readScriptFile(store.read,project.sprites[id].script??entityScriptPath(id));
         if (req.method === 'GET') {
           await mutation;
           const project = JSON.parse(await store.read('project.json','utf8'));
           if (!isGame&&!Object.hasOwn(project[collection]??{},id)) return send(res, 404, {error:isRoom?'Unknown room':isTile?'Unknown tile tag':'Unknown entity type'});
-          const file = (isGame?project.gameScript:isTile?null:project[collection][id].script) ?? defaultPath;
-          const data = isTile?null:await store.read(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
-          const script=isTile?(await tileUnit(project.tiles[id])??initialTileScript(project.tiles[id])):
-            data?(isGame?await readGameScript(project,store.read):file.endsWith('.ws')?{...parseScript(data.toString()),source:data.toString()}:decodeCbor(data)):
-            isGame?initialGameScript(project):isRoom?initialRoomScript(project.rooms[id]):initialScript(project.sprites[id]);
-          if(!data&&!isGame&&!isTile&&!isRoom)script.events.init[0].body.unshift(...initialPropertyRows(project.sprites[id]));
+          const {path:file,unit:stored}=await scriptFile(project);
+          const script=stored?(isGame?inheritGameDeclarations(project,stored):stored):
+            isGame?initialGameScript(project):isTile?initialTileScript(project.tiles[id]):
+            isRoom?initialRoomScript(project.rooms[id],project.roomDefaults):initialScript(project.sprites[id]);
+          if(!stored&&!isGame&&!isTile&&!isRoom)script.events.init[0].body.unshift(...initialPropertyRows(project.sprites[id]));
           if(url.searchParams.has('debug')){
             const labels=new WeakMap();
             function index(source,name){
@@ -509,27 +533,25 @@ const server = createServer(async (req, res) => {
           const script = await jsonBody(req);
           if((script.declarations||script.collections)&&!isGame)throw Error('Move game declarations into the Game script');
           if(script.source!=null && formatScript(parseScript(script.source))!==formatScript(script))throw Error('Text and blocks differ');
-          const edit=await change(async () => {
+          const saved=await change(async () => {
             const project = JSON.parse(await store.read('project.json','utf8'));
             if (!isGame&&!Object.hasOwn(project[collection]??{},id)) throw Error(isRoom?'Unknown room':isTile?'Unknown tile tag':'Unknown entity type');
             const migrated=explicitBehavior(project);
-            const established = isGame?project.gameScript:isTile?defaultPath:project[collection][id].script;
-            const file = established ?? defaultPath;
+            const established=isGame?project.gameScript:project[collection][id].script;
+            const {path:file}=await scriptFile(project);
             if(isGame)project.gameScript=file;
             else if(!isTile)project[collection][id].script = file;
             const roomMigrated=isRoom&&roomSettingKeys.some(key=>Object.hasOwn(project.rooms[id],key));
             if(roomMigrated)for(const key of roomSettingKeys)delete project.rooms[id][key];
-            const data=file.endsWith('.ws')?(script.source??formatScript(script)):encodeCbor(script);
-            const previous=encodeCbor(isGame?initialGameScript(project):isTile?(await tileUnit(project.tiles[id])??initialTileScript(project.tiles[id])):{events:{}});
+            const data=encodeScriptSource(file,script),unit=decodeScriptSource(file,data);
             if(isGame)for(const key of ['variables','flags','events','controls','menus','camera','minimap'])delete project[key];
             const scriptId=isGame?'game':isTile?'tile:'+id:isRoom?'room:'+id:id;
             const files=[[file,data]];
-            const manifest=isGame||migrated||roomMigrated||!established;
-            if(manifest)files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
-            const commit=()=>recompile(project,new Map([[scriptId,script]]),()=>store.save(files));
-            return manifest?history.saveMany(files,commit):history.save(file,data,commit,file.endsWith('.ws')?Buffer.from(''):previous);
+            if(isGame||migrated||roomMigrated||!isTile&&!established)files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
+            const edit=await history.saveMany(files,()=>recompile(project,new Map([[scriptId,unit]]),()=>store.save(files)));
+            return {edit,path:file,source:unit.source};
           });
-          return send(res, 200, {ok:true,edit,roomAuthoring:cartridge?.roomAuthoring??{}});
+          return send(res, 200, {ok:true,...saved,roomAuthoring:cartridge?.roomAuthoring??{}});
         }
       }
       return send(res, 404, {error:'Unknown editor route'});
@@ -555,7 +577,7 @@ const server = createServer(async (req, res) => {
 if (!cartFile && !store.archive) {
   let rebuildTimer;
   const watcher = watch(root, { recursive:true, persistent:false }, (_, file) => {
-    if (!file || !/^(assets|scripts)[\\/]/.test(file)) return;
+    if(!file||file!=='project.json'&&!/^(assets|scripts)[\\/]/.test(file))return;
     clearTimeout(rebuildTimer);
     rebuildTimer = setTimeout(() => {
       change(() => recompile(undefined, undefined, () => {}))

@@ -57,7 +57,7 @@ pub(super) fn variables(source: &BTreeMap<String, String>) -> Result<vm::Variabl
 }
 impl Runtime {
     pub(super) fn room_memory(&self) -> BTreeMap<String, Record> {
-        let mut records = self.memory.get(&self.room).cloned().unwrap_or_default();
+        let mut records = self.memory.get(&self.room_key()).cloned().unwrap_or_default();
         for a in self.actors.values() {
             if let Some(key) = &a.persistence {
                 records.insert(
@@ -390,14 +390,15 @@ impl Scene {
         }
     }
 
-    fn compatible(&self, runtime: &Runtime, room: &Room) -> bool {
+    fn compatible(&self, runtime: &Runtime, room: &Room, run: Option<&room_style::RunRoom>, seed: u32) -> bool {
         self.solids == room.solids.len()
             && self.layout == room.layout_key
             && self.gates.len()
                 == room
                     .entities
                     .iter()
-                    .filter(|spawn| spawn.is_gated())
+                    .filter(|spawn| spawn.is_gated() && !(spawn.player.is_some() && run.is_some_and(|run| run.index != 0)))
+                    .filter(|spawn| spawn.encounter.is_empty() || room_style::resolve_encounter((*spawn).clone(), &self.room, run, seed).is_some())
                     .count()
             && self.actors.iter().all(|actor| {
                 actor
@@ -578,6 +579,8 @@ struct Save {
     version: u8,
     game: String,
     room: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_room: Option<room_style::RunRoom>,
     seed: u32,
     rng: u32,
     players: BTreeMap<usize, [f32; 2]>,
@@ -626,7 +629,7 @@ impl Runtime {
     }
     pub fn save_game(&self) -> Result<Vec<u8>, String> {
         let mut memory = self.memory.clone();
-        memory.insert(self.room.clone(), self.room_memory());
+        memory.insert(self.room_key(), self.room_memory());
         let state = Save {
             respawns: self.respawns.clone(),
             visited: self.visited.clone(),
@@ -635,6 +638,7 @@ impl Runtime {
             version: 1,
             game: self.game.id.clone(),
             room: self.room.clone(),
+            run_room: self.run_room.clone(),
             seed: self.seed,
             rng: self.rng,
             players: self
@@ -707,9 +711,13 @@ impl Runtime {
                 variables(&record.locals)?;
             }
         }
+        if let Some(run) = state.run_room.as_mut() { run.prepare(&self.game); }
+        if state.run_room.as_ref().is_some_and(|run| run.target(&self.game) != Some(state.room.as_str())) {
+            return Err("The saved generated room does not match this project".into());
+        }
         let scene = state.scene.take().filter(|scene| {
             scene.room == state.room
-                && scene.compatible(self, &self.game.rooms[&state.room])
+                && scene.compatible(self, &self.game.rooms[&state.room], state.run_room.as_ref(), state.seed.max(1))
                 && state.players.iter().all(|(slot, xy)| {
                     scene
                         .actors
@@ -758,7 +766,8 @@ impl Runtime {
         self.sounds.clear();
         self.clear_hud();
         self.shapes.clear();
-        self.load(&state.room)?;
+        self.run_room = None;
+        self.load_instance(&state.room, state.run_room)?;
         self.counters = state.counters;
         self.restored = true;
         if let Some(scene) = scene {
@@ -828,8 +837,18 @@ impl Runtime {
     }
 
     fn enter_room(&mut self, id: &str, edge: Option<RoomEdge>, inputs: &[Input; 4]) -> Result<(), String> {
+        self.enter_instance(id, edge, None, inputs)
+    }
+
+    pub(super) fn enter_generated(&mut self, run: room_style::RunRoom, entry: room_style::Entry, inputs: &[Input; 4]) -> Result<(), String> {
+        let id = run.target(&self.game).ok_or("Unknown generated room")?.to_owned();
+        self.enter_instance(&id, None, Some((run, entry)), inputs)
+    }
+
+    fn enter_instance(&mut self, id: &str, edge: Option<RoomEdge>, generated: Option<(room_style::RunRoom,room_style::Entry)>, inputs: &[Input; 4]) -> Result<(), String> {
         let adjacent = edge.as_ref().is_some_and(|edge| edge.adjacent);
-        let carry = self.game.carry_players && id != self.room;
+        let entry = generated.as_ref().map(|(_, entry)| *entry);
+        let carry = entry.is_some() || (self.game.carry_players && id != self.room);
         let incoming: BTreeMap<_, _> = self.actors.values().filter_map(|actor| {
             let slot = actor.player?;
             let connected = self.connected_players & (1 << slot) != 0;
@@ -837,11 +856,17 @@ impl Runtime {
                 .then(|| (slot, SavedActor::capture(actor, &self.world)))
         }).collect();
 
-        self.load(id)?;
-        let destination = &self.game.rooms[id];
+        if let Some((run, _)) = generated { self.load_instance(id, Some(run))?; }
+        else { self.load(id)?; }
+        let destination = &self.game.rooms[&self.room];
         let width = destination.size * destination.cols as f32;
         let height = destination.height;
         for (slot, mut player) in incoming {
+            if entry.is_some() {
+                if let Some(id) = self.actors.values().find(|actor| actor.player == Some(slot)).map(|actor| actor.id)
+                    && let Some(body) = self.remove_entity_record(id).and_then(|actor| actor.body)
+                { self.world.remove(body); }
+            }
             if let Some(actor) = self.actors.values_mut().find(|actor| actor.player == Some(slot)) {
                 if adjacent {
                     let arrival = edge.as_ref().unwrap().arrival(player.xy, width, height, actor.collider_bounds);
@@ -867,10 +892,12 @@ impl Runtime {
                     .map_or(&[][..], |sprite| sprite.collider.as_slice());
                 let [w, h] = player.dimensions;
                 let bounds = physics::bounds(colliders, w, h);
-                let arrival = edge.as_ref().map_or_else(|| Vec2::new(
+                let arrival = if let Some(entry) = entry { entry.arrival(player.xy, bounds, width, height) }
+                else { edge.as_ref().map_or_else(|| Vec2::new(
                     entry_axis(player.xy[0], width, bounds[0], bounds[2], None),
                     entry_axis(player.xy[1], height, bounds[1], bounds[3], None),
-                ), |edge| edge.arrival(player.xy, width, height, bounds));
+                ), |edge| edge.arrival(player.xy, width, height, bounds)) };
+                if matches!(entry, Some(room_style::Entry::Dungeon { .. })) { player.velocity = [0.; 2]; }
 
                 player.id = self.next;
                 player.spawn = arrival.to_array();

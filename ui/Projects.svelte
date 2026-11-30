@@ -1,4 +1,5 @@
 <script>
+  import {roomStyles} from '../src/room-styles.mjs';
   import {onMount,tick} from 'svelte';
   import {Folder,FolderOpen,FolderPlus,FileArchive,ArrowUp,House,ChevronRight,HardDrive,X} from '@lucide/svelte';
   import icon from '../packaging/gamewaffle.svg?inline';
@@ -140,8 +141,7 @@
     <h2 id="new-heading">New Project</h2>
     <label>Game name<input bind:this={nameInput} bind:value={name} required maxlength="80" placeholder="My game" disabled={busy}></label>
     <label>First room<select bind:value={view} disabled={busy}>
-      <option value="platformer">Platformer</option>
-      <option value="top_down">Top-down</option>
+      {#each roomStyles as [id,label]}<option value={id}>{label}</option>{/each}
     </select></label>
     <div class="location">
       <div><small>Save in</small><output>{destination}</output></div>

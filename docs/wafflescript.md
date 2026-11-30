@@ -277,10 +277,13 @@ velocity in px/s, gravity in px/s², force in mass units × px/s², and impulse
 in mass units × px/s. `physics.gravity()` reads the room’s current gravity.
 Use `entity.mass` for the current body or `entity.mass(id)` for a target.
 
-Water has density `1`. Keep **Mass** blank to compute it from the collider area
-and entity density. An entity with density below `1` floats in water with the
-default buoyancy of `1`. Use **Drag** on the fluid to damp motion. Projects
-created with meter-based physics keep their original units unless migrated.
+Set room gravity as acceleration: a positive value pulls down, zero disables gravity, and a negative value pulls up. A dynamic body's **Gravity multiplier** scales the room's acceleration; `1` leaves it unchanged. In **Script-controlled** mode the body starts each tick with gravity off. `apply_gravity(none)` uses the normal multiplier for that tick. Static, kinematic, and sensor bodies do not fall under gravity.
+
+For a Dynamic body, choose **Density (mass by area)** or **Fixed mass (instead of density)**. Density multiplies collider area; fixed mass stays constant even if an animation changes the collider. If you set neither, density defaults to `1`. New projects report a build error if you set both. Buoyancy uses the same effective density as collisions: with fluid density and buoyancy both `1`, a fully submerged body with effective density below `1` rises. Use **Fluid drag** to damp motion.
+
+In new projects, `apply_gravity` is an error if the entity explicitly selects **Room gravity**. Choose **Script-controlled** if your code should decide when gravity applies.
+
+Existing projects keep their original behavior. To adopt these rules in an existing or hand-authored project, set `"physicsModel": "collider"` in the project file and resolve any conflicting properties. This does not change the project's units.
 
 ### Early exits and loops
 
@@ -538,12 +541,74 @@ and circular module imports cause a build error.
 | `assets/sprites/` | Sprite sources in PNG or Aseprite format |
 | `assets/tiles/` | Tile sources |
 | `assets/audio/` | Sound and music sources |
-| `scripts/sprites/` | One CBOR script per entity |
-| `scripts/modules/` | Shared WaffleScript modules with the .ws extension |
+| `scripts/game.ws` | Game rules, declarations, and startup |
+| `scripts/rooms/<id>.ws` | Room settings, instance properties, and room logic |
+| `scripts/sprites/<id>.ws` | Entity logic; set `sprites.<id>.script` in the manifest |
+| `scripts/tiles/<id>.ws` | Logic shared by all variants of a tile |
+| `scripts/modules/<name>.ws` | Shared procedures, functions, and constants |
 
-A sprite can use a .ws file as its source. Set its script path in project.json.
-Keep one source per sprite. Studio reads and writes that source in either view.
-A folder project and a .waffleproj archive use the same paths.
+Studio creates WaffleScript (`.ws`) and opens the **Text** view by default.
+Switch to **Blocks** to edit the same script in Blockly. Saving a Blockly edit
+that changes the program regenerates its WaffleScript; a layout-only edit keeps
+handwritten text and comments. Leave `#@layout` and `#@detached` metadata in place
+if you want to preserve block positions and unconnected blocks.
+
+Game, room, entity, and tile scripts can also use the JSON5 form of the Blockly
+script tree. Set `gameScript`, `rooms.<id>.script`, `sprites.<id>.script`, or
+`tiles.<id>.script` in `project.json` to the source path. For example, a
+`scripts/rooms/yard.json5` file can contain:
+
+```json5
+{
+  // The same values and op names as the Blockly tree.
+  events: {
+    init: [{op: 'set_room_background', color: '#243851'}],
+  },
+}
+```
+
+Studio opens JSON5 and legacy CBOR scripts in both views and saves them back in
+the original format. JSON5 saves rewrite the tree and do not preserve JSON5
+comments or formatting. Use WaffleScript for readable code and comments.
+Without an explicit Game, Room, or Tile path, Studio tries the default `.ws`
+path first, then the legacy `.cbor` path. Modules always use `.ws`. The selected
+source format does not change the compiled `.waffle` format. Folder projects and
+`.waffleproj` archives use the same internal paths.
+
+### Start from an empty folder
+
+Create `project.json` with one room. No art or script is required to create the
+project. This example adds a Game script:
+
+```json
+{
+  "name": "First Game",
+  "start": "yard",
+  "tileSize": 16,
+  "physicsUnits": "pixels",
+  "gameScript": "scripts/game.ws",
+  "rooms": {"yard": {"cols": 16, "rows": 12, "view": "top_down", "layers": [], "entities": []}}
+}
+```
+
+Put this in `scripts/game.ws`:
+
+```wafflescript
+on game startup
+  set_display_resolution(256, 192)
+end
+
+on tick
+  draw_text("hello", "Hello, world!", "", "top_left", 8, 8)
+end
+```
+
+Run `npm run cart -- path/to/project path/to/game.waffle` or open the folder
+with `npm start -- --project path/to/project`. After editing files outside
+Studio, reopen the script to load the new text. Reopen the project if you also
+changed its manifest. See the [block reference](blocks.md) for command names
+and arguments and [Climb, Ducky, Climb!](../examples/climb-ducky-climb) for a
+complete mixed-source project.
 
 ## Desktop export and updates
 

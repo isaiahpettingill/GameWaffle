@@ -45,23 +45,22 @@ struct Game {
     media: Media,
 }
 impl Game {
-    fn open(path: &Path, connected: u8, gamepads: Option<u8>, window: [u32; 2]) -> Result<Self, Error> {
+    fn open(path: &Path, connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         let mut bytes = Vec::new();
         sdl3::iostream::IOStream::from_file(path, "rb")?
             .take(256 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)?;
-        Self::from_cartridge(&bytes, connected, gamepads, window)
+        Self::from_cartridge(&bytes, connected, gamepads, window, seed)
     }
-    fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2]) -> Result<Self, Error> {
+    fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0",
         );
-        let mut runtime = Runtime::from_cartridge_with_view(bytes, None, connected, gamepads, window[0], window[1], false)?;
-        runtime.set_seed(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .subsec_nanos(),
-        );
+        let seed = match seed {
+            Some(seed) => seed,
+            None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos(),
+        };
+        let runtime = Runtime::from_cartridge_seeded(bytes, None, connected, gamepads, window[0], window[1], seed)?;
         Self::with_media(runtime, bytes)
     }
 
@@ -204,6 +203,9 @@ fn scene_origin(
     let room = &game.media.rooms[snapshot.room];
     let source = &game.media.atlases[snapshot.room];
     let [vx, vy, w, h] = view;
+    if snapshot.room_settings.scroll_distance.is_some() {
+        return [snapshot.viewport[0], snapshot.viewport[1]];
+    }
     let focus = focus.or(snapshot.focus);
     let seam = |edge: &str, name: &str, horizontal: bool| {
         if room.seams.get(edge) != Some(&true) {
@@ -800,7 +802,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             FRect::new(0., 0., w as f32, h as f32), None,
             |target| {
                 draw_world(target, game, snapshot, atlas, origin, [w, h], rectangles, gradient, background_effects.take())?;
-                draw_shapes(target, snapshot.shapes, false, scene_origin)
+                draw_shapes(target, &snapshot.shapes, false, scene_origin)
             },
         )?;
         true
@@ -879,7 +881,7 @@ fn draw<T: sdl3::render::RenderTarget>(
         if let Some(shader) = shader {
             draw_weather(canvas, shader, [w, h], snapshot.tick, rectangles)?;
         }
-        draw_shapes(canvas, snapshot.shapes, false, scene_origin)?;
+        draw_shapes(canvas, &snapshot.shapes, false, scene_origin)?;
     }
     if let Some(texture) = hd_target {
         let raw = canvas.read_pixels(sdl3::rect::Rect::new(0, 0, w, h))?;
@@ -908,7 +910,7 @@ fn draw<T: sdl3::render::RenderTarget>(
         )?;
         canvas.set_scale(2., 2.)?;
     }
-    draw_shapes(canvas, snapshot.shapes, true, [0.0; 2])?;
+    draw_shapes(canvas, &snapshot.shapes, true, [0.0; 2])?;
     if snapshot.menu.is_none()
         && snapshot.dialog.is_none()
         && let Some(map) = &game.media.minimap
@@ -1126,14 +1128,16 @@ fn run_player(
         (1, Some(controllers.len().min(4) as u8)),
         |(session, _)| (session.connected(), None),
     );
-    let mut game = if online_at_start { None } else {
-        path.as_deref().map(|path| Game::open(path, connected, gamepads, initial_view)).transpose()?
-    };
+    let mut game = if online_at_start { None } else if let Some(path) = path.as_deref() {
+        let seed = network.as_ref().map(|(_, seed)| *seed);
+        match Game::open(path, connected, gamepads, initial_view, seed) {
+            Ok(game) => Some(game),
+            Err(error) if verify || network.is_some() || cfg!(target_os = "android") => return Err(error),
+            Err(error) => { status = error.to_string(); None }
+        }
+    } else { None };
     let mut controller_slots = [None; 4];
     let mut first_controller_slot = None;
-    if let (Some((_, seed)), Some(game)) = (&network, &mut game) {
-        game.runtime.set_seed(*seed);
-    }
     let mut texture = None;
     let mut frame_texture = None;
     let mut ripple_texture = None;
@@ -1461,7 +1465,7 @@ fn run_player(
             }
             let (width, height) = canvas.output_size()?;
             let gamepads = controllers.iter().filter(|pad| pad.connected()).count().min(4) as u8;
-            match Game::open(&selected, 1, Some(gamepads), [width, height]) {
+            match Game::open(&selected, 1, Some(gamepads), [width, height], None) {
                 Ok(new) => {
                     let title = format!("GameWaffle — {}", new.media.name.replace('\0', ""));
                     canvas.window_mut().set_title(&title)?;
@@ -1906,6 +1910,15 @@ extern "system" fn Java_org_gamewaffle_player_PlayerActivity_isOnlinePlaying(
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+extern "system" fn Java_org_gamewaffle_player_PlayerActivity_runtimeAbi(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> i32 {
+    gamewaffle_runtime::cartridge::RUNTIME_ABI as i32
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -> i32 {
     if !(2..=3).contains(&argc) || argv.is_null() {
         return 1;
@@ -1928,7 +1941,9 @@ pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -
     match result {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("{error}");
+            if let Ok(message) = std::ffi::CString::new(error.to_string()) {
+                unsafe { sdl3::sys::log::SDL_LogError(0, c"%s".as_ptr(), message.as_ptr()) };
+            }
             1
         }
     }

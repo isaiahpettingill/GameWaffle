@@ -26,6 +26,7 @@ impl Layout {
         display: [u32; 2],
         view: [u32; 2],
     ) -> Self {
+        if snapshot.room_settings.scroll_distance.is_some() { return Self::default(); }
         let Some(merge_distance) = snapshot.game_settings.split_screen else {
             return Self::default();
         };

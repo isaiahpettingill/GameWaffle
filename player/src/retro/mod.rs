@@ -3,6 +3,7 @@ mod audio;
 mod video;
 use crate::{Error, Game, buttons};
 use audio::Audio;
+use gamewaffle_runtime::Runtime;
 use std::{
     cell::RefCell,
     ffi::{c_char, c_void},
@@ -107,11 +108,12 @@ struct Core {
 impl Core {
     fn load(bytes: &[u8], ports: Ports) -> Result<Self, Error> {
         let connected = connected_ports(ports, 0);
-        let mut game = Game::from_cartridge(bytes, connected, None, [0, 0])?;
         // The same cartridge starts from the same seed on every peer.
-        let signature: [u8; 32] = bytes[bytes.len() - 32..].try_into().unwrap();
-        game.runtime
-            .set_seed(u32::from_le_bytes(signature[..4].try_into().unwrap()));
+        let signature: [u8; 32] = bytes.get(bytes.len().saturating_sub(32)..)
+            .and_then(|tail| tail.try_into().ok()).ok_or("Invalid cartridge signature")?;
+        let seed = u32::from_le_bytes(signature[..4].try_into().unwrap());
+        let runtime = Runtime::from_cartridge_seeded(bytes, None, connected, None, 0, 0, seed)?;
+        let mut game = Game::with_media(runtime, bytes)?;
         let video = Video::new(&game)?;
         let [width, height] = video.dimensions;
         game.runtime.set_view_size(width, height);

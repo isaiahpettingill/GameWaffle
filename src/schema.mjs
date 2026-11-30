@@ -223,7 +223,9 @@ const instanceCommands=new Set([
   'animate','animate_once','flip_sprite_x','flip_sprite_y','set_sprite_rotation','rotate_sprite',
   'damage','fire','fire_projectile','follow','remove_self','set_sprite_shadow','set_health_bar',
 ]);
-export function commandScopeError(op,{gameScript,roomScript,tileScript,inertTile}){
+export function commandScopeError(op,{gameScript,roomScript,tileScript,inertTile,moduleScript}){
+  // A module's commands run in the importing script's scope.
+  if(moduleScript)return;
   if(gameCommands.includes(op)&&!gameScript)return 'Use '+op+' in the Game script';
   if(tileCommands.includes(op)&&!tileScript)return 'Use '+op+' in a tile script';
   if(op==='set_tile_body'&&inertTile)return 'The :inert: tag disables tile physics';
@@ -326,4 +328,7 @@ export const reporters={
   'physics.gravity':['motion','Room gravity','real',[]],
   'math.random_chance':['operators','%1% chance?','boolean',[['real',{real:50}]]],
   'math.random_sign':['operators','Random sign (−1 or 1)','integer',[]],
+  'room.instance_index':['world','Generated room number (1-based)','integer',[]],
+  'room.scroll_distance':['world','Distance scrolled in pixels','integer',[]],
+  'room.generated':['world','In a generated room?','boolean',[]],
 };

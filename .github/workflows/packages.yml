@@ -2,7 +2,7 @@ name: Build GameWaffle
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', 'android-v*']
   workflow_dispatch:
     inputs:
       launch_packages:
@@ -20,6 +20,7 @@ jobs:
     outputs:
       build: ${{ steps.plan.outputs.build }}
       tag: ${{ steps.plan.outputs.tag }}
+      android_only: ${{ steps.plan.outputs.android_only }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
@@ -29,14 +30,18 @@ jobs:
         run: |
           tag=
           build=true
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          android_only=false
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            tag=$GITHUB_REF_NAME
+            android_only=true
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag=$GITHUB_REF_NAME
           elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
             version=$(node -p 'require("./package.json").version')
             tag="v$version"
           fi
           if [[ -n "$tag" ]]; then
-            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$tag" =~ ^(android-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             # Only a missing release can start publication.
             status=$(curl -sS -o "$RUNNER_TEMP/release.json" -w '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
@@ -52,6 +57,7 @@ jobs:
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "android_only=$android_only" >> "$GITHUB_OUTPUT"
   studio:
     needs: version
     if: needs.version.outputs.build == 'true'
@@ -79,7 +85,7 @@ jobs:
         with: {name: package-Android-Studio, path: GameWaffle-Android-Studio.tar.gz, compression-level: 0, retention-days: 7}
   desktop-native:
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: needs.version.outputs.build == 'true' && needs.version.outputs.android_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +117,7 @@ jobs:
         with: {name: 'desktop-native-${{ runner.os }}', path: desktop-native.tgz, compression-level: 0, retention-days: 1}
   desktop:
     needs: [version, studio, desktop-native]
+    if: needs.version.outputs.android_only != 'true'
     env:
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
     strategy:
@@ -265,6 +272,7 @@ jobs:
           export ANDROID_PLATFORM_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           version=${RELEASE_TAG:-$GITHUB_REF_NAME}
+          version=${version#android-}
           export RELEASE_VERSION_CODE="$GITHUB_RUN_NUMBER" RELEASE_VERSION_NAME="${version#v}"
           export SDL_SOURCE="$RUNNER_TEMP/SDL"
           USE_PREBUILT_ANDROID_LIBS=1 bash player/android/build.sh GameWaffle-Player.apk
@@ -294,7 +302,7 @@ jobs:
             GameWaffle-Libretro-android-*.zip
   release:
     needs: [version, desktop, android]
-    if: needs.version.outputs.tag != ''
+    if: ${{ !cancelled() && needs.version.outputs.tag != '' && needs.android.result == 'success' && (needs.version.outputs.android_only == 'true' || needs.desktop.result == 'success') }}
     runs-on: ubuntu-24.04
     concurrency: publish-${{ needs.version.outputs.tag }}
     permissions: {contents: write, id-token: write, attestations: write}
@@ -323,14 +331,20 @@ jobs:
             echo "The tag points to a different commit." >&2
             exit 1
           fi
+          files=(dist/*)
+          options=()
+          if [[ "$RELEASE_TAG" == android-v* ]]; then
+            files=(dist/GameWaffle-Player.apk)
+            options=(--latest=false --title "GameWaffle Player ${RELEASE_TAG#android-v} for Android")
+          fi
           if [[ "$current" == true ]]; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --draft=false
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --target "$GITHUB_SHA" --draft=false "${options[@]}"
           else
             notes="packaging/release-notes/$RELEASE_TAG.md"
             if [[ -f "$notes" ]]; then
-              gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --notes-file "$notes"
+              gh release create "$RELEASE_TAG" "${files[@]}" --target "$GITHUB_SHA" --notes-file "$notes" "${options[@]}"
             else
-              gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --generate-notes
+              gh release create "$RELEASE_TAG" "${files[@]}" --target "$GITHUB_SHA" --generate-notes "${options[@]}"
             fi
           fi

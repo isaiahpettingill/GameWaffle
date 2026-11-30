@@ -119,6 +119,8 @@ for(const width of [1280,800,390,320]){
       if(width===1280){
         await settings.getByRole('button',{name:'Open game script'}).click();
         const game=page.getByRole('region',{name:'Game code'});
+        await game.getByRole('textbox',{name:'WaffleScript source'}).waitFor();
+        await game.getByRole('button',{name:'Blocks',exact:true}).click();
         await game.locator('.blocklySvg:visible').waitFor();
         assert.equal(await game.getByLabel('Script file').inputValue(),'game');
         const workspace=game.locator('.block-workspace');
@@ -795,6 +797,8 @@ const created=await (await setup.request.get(new URL('/api/project',setup.url())
 assert.equal(created.project.name,gameName);
 assert.equal(path.basename(created.path),'cafe-racer-red-blue');
 assert.equal(created.project.rooms.room.view,'top_down');
+assert.equal(created.project.gameScript,'scripts/game.ws');
+assert.match(await fs.readFile(path.join(created.path,'scripts','rooms','room.ws'),'utf8'),/on init/);
 
 await setup.goto(launcher+'/?action=manager');
 await openButton.click();
@@ -1168,7 +1172,7 @@ await until('Room camera and shader script',async()=>{
   return script.events?.start?.[1]?.op==='camera_zoom' && script.events.start[2].shader==='snow' &&
     script.events['received.door_opened']?.[0]?.value?.actor==='event_sender'&&script.events['received.door_opened']?.[1]?.font==='tagged';
 });
-assert.equal((await readProject()).rooms.upper_deck.script,'scripts/rooms/upper_deck.cbor');
+assert.equal((await readProject()).rooms.upper_deck.script,'scripts/rooms/upper_deck.ws');
 await roomCode.getByRole('button',{name:'Blocks',exact:true}).click();
 await roomCode.getByRole('button',{name:'Fit blocks',exact:true}).click();
 const roomWorkspace=roomCode.locator('.block-workspace:visible');

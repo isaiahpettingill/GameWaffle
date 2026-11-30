@@ -155,7 +155,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const player=snapshot.actors.find(actor=>actor.player===0);
   const focus=snapshot.focus??(player?[player.x,player.y]:[room.width/2,room.height/2]);
   const localView=cameraView(snapshot.gameSettings?.display??cart.camera??{},room,atlas,[box.width,box.height],focus,settings.zoom,settings.cameraHeight);
-  const [x,y,width,height]=presentation&&cart.runtimeAbi>=15&&snapshot.viewport
+  const [x,y,width,height]=(settings.scrollDistance!=null||presentation&&cart.runtimeAbi>=15)&&snapshot.viewport
     ? snapshot.viewport : [localView.x,localView.y,localView.width,localView.height];
   const {resolution}=localView;
   const roomPipeline=settings.shaderPipeline;
