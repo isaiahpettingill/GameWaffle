@@ -702,7 +702,8 @@ end
     await page.locator('summary[aria-label="Script actions"]').click();
     await page.getByRole('button',{name:'Auto-format blocks',exact:true}).click();
     await page.getByRole('button',{name:'Text',exact:true}).click();
-    assert.equal((await page.locator('.cm-content').innerText()).trim(),typedCode.trim());
+    const scriptText=await page.locator('.cm-content').evaluate(content=>content.cmTile.root.view.state.doc.toString());
+    assert.equal(scriptText.trim(),typedCode.trim());
     await page.getByRole('button',{name:'Blocks',exact:true}).click();
     const fields=page.locator('.blocklyBlockCanvas .blocklyDropdownText');
     const entityField=fields.filter({hasText:/^maker$/});
