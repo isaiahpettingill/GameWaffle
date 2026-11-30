@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {compileProject} from '../src/compiler.mjs';
 import {pack} from '../src/pack.mjs';
-import {decodeCbor} from '../src/cartridge.mjs';
+import {decodeCbor,readCartridgeCard} from '../src/cartridge.mjs';
 import {decodeWireFrame} from '../src/frame.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
 const cart=pack(await compileProject('examples/climb-ducky-climb'));
+assert.ok(readCartridgeCard(cart).runtimeAbi<=23,'Keep the example playable in the released v0.3.0 player');
 let engine=Runtime.from_cartridge(cart);
 const globals=()=>decodeCbor(engine.inspect_actor(0)).globals;
 const at=key=>Number(globals()[key]??0);

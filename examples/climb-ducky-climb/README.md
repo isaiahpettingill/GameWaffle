@@ -4,6 +4,8 @@ Climb Everest as a duck with one wingbeat. This GameWaffle remake uses the origi
 
 ## Play or edit
 
+[Download the cartridge](download/Climb-Ducky-Climb.waffle) and open it in the GameWaffle player (including the v0.3.0 Android app).
+
 From the GameWaffle repository root, after `npm run build`:
 
 ```sh

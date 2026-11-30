@@ -82,7 +82,7 @@ proc draw()
   rect(0, local.panel_top, 160, 144 - local.panel_top)
   fill("#ecc785")
   rect(0, local.panel_top, 160, 1)
-  set_text_color("#fdf2d6")
+  # Use the built-in HUD color for compatibility with the v0.3.0 player.
   draw_text("one", local_string.one, "", "top_left", 5, local.panel_top + 4)
   draw_text("two", local_string.two, "", "top_left", 5, local.panel_top + 13)
   draw_text("three", local_string.three, "", "top_left", 5, local.panel_top + 22)
