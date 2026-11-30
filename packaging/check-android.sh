@@ -16,6 +16,7 @@ adb shell pm clear "$app"
 adb logcat -c
 adb shell mkdir -p /sdcard/Download/GameWaffleTest/Fixtures
 adb push "$fixture" /sdcard/Download/GameWaffleTest/Fixtures/Smoke.waffle
+adb push examples/climb-ducky-climb/download/Climb-Ducky-Climb.waffle /sdcard/Download/GameWaffleTest/Fixtures/Ducky.waffle
 adb shell am start -W -n "$app/.LibraryActivity"
 python3 - <<'PYLIBRARY'
 import re
@@ -59,6 +60,14 @@ wait('Basalt Works', click=True)
 display = wait('Game display')
 gamepad = wait('Touch gamepad')
 assert display[3] <= gamepad[1], 'The portrait gamepad overlaps gameplay'
+pid = adb('shell', 'pidof', 'org.gamewaffle.player').strip()
+for _ in range(2):
+    wait('Game menu', click=True)
+    wait('Game library', click=True)
+    wait('Climb, Ducky, Climb!', click=True)
+    wait('Game display')
+    assert adb('shell', 'pidof', 'org.gamewaffle.player').strip() == pid, 'Reopening SDL quit the Android app'
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
 PYLIBRARY
 adb shell pidof "$app" >/dev/null
 adb shell input keyevent KEYCODE_F5

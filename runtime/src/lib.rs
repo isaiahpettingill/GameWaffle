@@ -49,7 +49,9 @@ const SCRIPT_FUEL: usize = RESUME_FUEL + EVENT_FUEL + TICK_FUEL + LATE_FUEL + CO
 type SpritePrograms = BTreeMap<String, vm::Programs>;
 
 fn read_cartridge_game(bytes: &[u8]) -> Result<Game, String> {
-    let data = cartridge::Sections::read(verify_cartridge(bytes)?)?.simulation()?;
+    let sections = cartridge::Sections::read(verify_cartridge(bytes)?)?;
+    sections.require_compatible_player()?;
+    let data = sections.simulation()?;
     ciborium::from_reader(data.as_slice()).map_err(|error| error.to_string())
 }
 

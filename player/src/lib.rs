@@ -1906,6 +1906,15 @@ extern "system" fn Java_org_gamewaffle_player_PlayerActivity_isOnlinePlaying(
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+extern "system" fn Java_org_gamewaffle_player_PlayerActivity_runtimeAbi(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> i32 {
+    gamewaffle_runtime::cartridge::RUNTIME_ABI as i32
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -> i32 {
     if !(2..=3).contains(&argc) || argv.is_null() {
         return 1;
@@ -1928,7 +1937,9 @@ pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -
     match result {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("{error}");
+            if let Ok(message) = std::ffi::CString::new(error.to_string()) {
+                unsafe { sdl3::sys::log::SDL_LogError(0, c"%s".as_ptr(), message.as_ptr()) };
+            }
             1
         }
     }
