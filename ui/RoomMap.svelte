@@ -11,7 +11,7 @@
   import {paintPixels,positionPixels,wheelPixels} from './pixel-display.js';
 
   let {
-    room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, previewModes, authoredVariants, previewImage: image, backgroundUrl, layerIndex,
+    room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, previewModes, authoredVariants, previewImage: image, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
     hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false, active=true,
   } = $props();
@@ -73,6 +73,8 @@
   }
 
   function spriteSize(actor) {
+    const compiled=spriteSizes[actor.sprite];
+    if(compiled)return compiled;
     const definition = sprites[actor.sprite];
     const img = image(spriteArt[actor.sprite]);
     return [definition?.width ?? (img?.naturalWidth || size), definition?.height ?? (img?.naturalHeight || size)];

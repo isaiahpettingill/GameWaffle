@@ -113,8 +113,9 @@ function explicitBehavior(project) {
   return migrated;
 }
 
-function thumbnailData({tilePreviews,spritePreviews,coverArt}) {
-  return encodeCbor({tilePreviews,spritePreviews,coverArt});
+function thumbnailData({tilePreviews,spritePreviews,sprites,coverArt}) {
+  const spriteSizes=Object.fromEntries(Object.keys(spritePreviews).map(id=>[id,[sprites[id].width,sprites[id].height]]));
+  return encodeCbor({tilePreviews,spritePreviews,spriteSizes,coverArt});
 }
 function thumbnailKey(bytes) {
   return createHash('sha256').update(bytes).digest('hex');

@@ -662,6 +662,7 @@ for(const width of [1280,800,390,320]){
     const typedCode=`on init
   init_properties
     property gravity_mode = "script"
+    property scale = 1.5
   end
 end
 on tick
@@ -695,6 +696,7 @@ end
     await page.locator('.blocklyBlockCanvas').getByText('Am I touching',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Stop playing sounds for',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Script-controlled',{exact:true}).waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas').getByText('Sprite scale',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Current contact entity',{exact:true}).first().waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Current selected entity',{exact:true}).waitFor({state:'attached'});
     await page.locator('summary[aria-label="Script actions"]').click();
@@ -727,8 +729,20 @@ end
     await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.name==='current target?'));
     await page.getByRole('button',{name:'Text',exact:true}).click();
     assert.match(await page.locator('.cm-content').innerText(),/local\.`current target\?` = entity\.original_named\("runner"\)/);
-
-
+    await page.evaluate(()=>{
+      const ctx=document.querySelector('canvas[aria-label="Room map"]').getContext('2d');
+      const draw=ctx.drawImage;
+      ctx.drawImage=function(...args){
+        if(args.length===5&&args[3]===30&&args[4]===34.5){
+          window.drewScaledPilot=true;
+          delete ctx.drawImage;
+        }
+        return draw.apply(this,args);
+      };
+    });
+    await nav.getByText('Room',{exact:true}).click();
+    await page.getByRole('button',{name:'Collision',exact:true}).click();
+    await page.waitForFunction(()=>window.drewScaledPilot);
   }
   await page.goto(url+'/player.html');
   await page.getByText('Choose a cartridge',{exact:true}).waitFor();

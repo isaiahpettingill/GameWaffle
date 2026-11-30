@@ -213,6 +213,7 @@ configureValue(name){
   }
   this.setTooltip(name==='gravity_mode'
     ? 'Room gravity applies automatically. With Script-controlled gravity, use apply_gravity on each tick you want gravity applied.'
+    : name==='scale'?'Multiply the sprite and its collider by this amount. Use 1 for the base size.'
     : 'Set this property before the game starts.');
 }};
 for(const [name,[style,message0,result,parameters]] of Object.entries(reporters)){
@@ -503,6 +504,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
     events:[...(isModule?[]:[...(isGame?[init('game_startup'),block('declare',{kind:'events',name:'started'},{value:'Started'})]:[]),
       init('init'),block('init_properties'),
       ...(!isRoom&&!isGame?[block('init_body',{mode:'static'}),block('init_property',{name:'density'},{value:1})]:[]),
+      ...(!isRoom&&!isGame&&!isTile?[block('init_property',{name:'scale'},{value:1})]:[]),
       ...(isGame?[block('init_property',{name:'default_font'},{value:'builtin'})]:[]),
       ...(isRoom&&!isGame?[block('init_property',{name:'room_view',choice:'platformer'}),
         block('instance_property',{name:'layer'},{value:0}),block('layer_property',{name:'collidable'},{value:true}),

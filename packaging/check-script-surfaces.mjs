@@ -138,6 +138,8 @@ assert.deepEqual(compileScript(wall,{},undefined,{tileScript:true}).events,{});
 assert.throws(()=>compileScript(typeInit('    property density = global_real.water'),{},undefined,{tileScript:true}),/literal number/);
 assert.throws(()=>compileScript(typeInit('    property density = 1','tick'),{},undefined,{tileScript:true}),/directly below On init/);
 assert.throws(()=>compileScript(water,{},undefined,{roomScript:true}),/entity type or tile variant/);
+assert.throws(()=>compileScript(typeInit('    property scale = 0')),/Sprite scale must be greater than 0/);
+assert.throws(()=>compileScript(typeInit('    property scale = 2'),{},undefined,{tileScript:true}),/Unknown initial property scale/);
 assert.throws(()=>compileScript(typeInit('    set_entity_team(3, 2)')),/Use This entity/);
 const definitions=structuredClone(project);
 definitions.tiles.water=sample.tiles.stone;
@@ -157,6 +159,7 @@ assert.equal(initial.roomPreviewBackgrounds.yard,'assets/sprites/key.png');
 const scriptFirst=structuredClone(project);
 scriptFirst.flags={gate:false};
 scriptFirst.rooms.yard.layers[0].name='Ground';
+scriptFirst.sprites.hero.frameColliders={0:[{kind:'rectangle',x:2,y:2,w:8,h:8}]};
 const authoredEntity=typeInit('    property width = 18\n    property gravity_mode = "script"\n    property collider = "silhouette"\n    property always_active = true');
 const authoredRoom=typeInit('    property room_view = "top_down"\n    instance_property("Hero", "health", 15)\n    instance_property("Hero", "remember_state", true)\n    instance_property("Hero", "respawn_mode", "never")\n    instance_property("Spare", "player", 3)\n    layer_property("Ground", "spawn_flag", "gate")');
 const authored=await compileProject('demo',{project:scriptFirst,scripts:new Map([['hero',authoredEntity],['room:yard',authoredRoom]])});
@@ -173,6 +176,14 @@ assert.equal(authored.rooms.yard.gravity,0);
 assert.equal(authored.roomAuthoring.yard.view,'top_down');
 assert.equal(authored.rooms.yard.entities.find(entity=>entity.name==='Spare').player,2);
 assert.equal(authored.roomAuthoring.yard.players.Spare,2);
+const scaledEntity=typeInit('    property width = 18\n    property scale = 0.5');
+const scaled=await compileProject('demo',{project:scriptFirst,scripts:new Map([['hero',scaledEntity],['room:yard',authoredRoom]])});
+const baseSprite=authored.sprites.hero, scaledSprite=scaled.sprites.hero;
+assert.deepEqual([scaledSprite.width,scaledSprite.height],[baseSprite.width/2,baseSprite.height/2]);
+const half=points=>points.map(point=>point.map(coordinate=>coordinate/2));
+assert.deepEqual(scaledSprite.collider[0].points,half(baseSprite.collider[0].points));
+assert.deepEqual(scaledSprite.frameColliders['sprite/hero/0'][0].points,half(baseSprite.frameColliders['sprite/hero/0'][0].points));
+await assert.rejects(compileProject('demo',{project:scriptFirst,scripts:new Map([['hero',typeInit('    property scale = 0.001')]])}),/Invalid scaled sprite width/);
 const visualLayer=typeInit('    layer_property("Ground", "collidable", false)');
 const visual=await compileProject('demo',{project:scriptFirst,scripts:new Map([['room:yard',visualLayer]])});
 assert.deepEqual(visual.roomAuthoring.yard.collision,[false]);
@@ -191,6 +202,11 @@ assert.equal(cartridge.runtimeAbi,13);
 assert.equal(cartridge.controls.pause_game,cartridge.controls.menu);
 assert.deepEqual(cartridge.menus.pause,{title:'Pause',options:['Resume']});
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
+const scaledRuntime=Runtime.from_cartridge(pack(scaled));
+try{
+  const actor=decodeFrame(scaledRuntime.step_buttons(0)).actors.find(actor=>actor.name==='Hero');
+  assert.deepEqual([actor.width,actor.height],[scaledSprite.width,scaledSprite.height]);
+}finally{scaledRuntime.free();}
 const loops=parseScript(`on tick
 repeat 75
  repeat 2

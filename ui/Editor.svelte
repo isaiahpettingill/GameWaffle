@@ -53,6 +53,7 @@
   let pendingTileSize=$state(null), editingColliders=$state('');
   const tileSets=$derived(groupTiles(project?.tiles??{}));
   let tileArt=$state.raw({}), spriteArt=$state.raw({}), previewModes=$state.raw({}), authoredVariants=$state.raw({});
+  let spriteSizes=$state.raw({});
   let historyVersion=$state(0), selectedEntity=$state(-1), roomPanel=$state('layers');
   let hiddenLayers=$state.raw(new Set());
   let scriptPanel=$state(),assetLibrary=$state(),projectTimer,projectWrite;
@@ -317,6 +318,7 @@
     if(JSON.stringify(previewModes)!==JSON.stringify(nextModes))previewModes=nextModes;
     if(JSON.stringify(authoredVariants)!==JSON.stringify(nextCounts))authoredVariants=nextCounts;
     if(JSON.stringify(spriteArt)!==JSON.stringify(nextSprites))spriteArt=nextSprites;
+    if(JSON.stringify(spriteSizes)!==JSON.stringify(next.spriteSizes??{}))spriteSizes=next.spriteSizes??{};
     coverPreview=nextCover;
     await tick();
     for(const url of retired)URL.revokeObjectURL(url);
@@ -1253,7 +1255,7 @@
         {#if room}
         {#key roomId}
           <RoomMap {room} {roomId} {projectPath} size={project.tileSize??24} tiles={project.tiles??{}} sprites={project.sprites??{}}
-            {tileArt} {spriteArt} {previewModes} {authoredVariants} {previewImage} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
+            {tileArt} {spriteArt} {spriteSizes} {previewModes} {authoredVariants} {previewImage} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
             active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
             onPlay={playtest} />

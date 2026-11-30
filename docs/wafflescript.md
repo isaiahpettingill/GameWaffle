@@ -139,6 +139,18 @@ end
 
 `for each entity with_tag("enemy", "all")` includes tagged originals and clones. Entity loops visit IDs in creation order, testing each entity when they reach it and skipping removed IDs. Entities created after a loop starts are picked up by the next loop. A group ends on room change, and `each.entity` gives `0` if a waiting Game script resumes in another room.
 
+## Sprite size
+
+In an entity script, connect **Initial Sprite scale** under **On init → Init entity properties**. Use `1` for the base size, `2` to double the sprite and its colliders, or `0.5` to halve them. The multiplier applies to both dimensions, including any starting body width or height you set.
+
+```ruby
+on init
+  init_properties
+    property scale = 1.5
+  end
+end
+```
+
 ## Sprite shadows
 
 In an entity script, open **Appearance → Set sprite shadow**. **Behind** draws an offset silhouette that follows the current animation, rotation, and flips. **Ground** draws a shadow at the sprite’s feet in top-down rooms and on the nearest surface below it in platformer rooms. Set opacity from 0 to 100. Choose **None** to clear the shadow.

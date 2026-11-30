@@ -397,11 +397,13 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     assignsPlayer||=script.assignsPlayer;
     dependencies.set(id,script.dependencies);
     for(const font of script.fontUses)hudFonts.add(font);
-    sprites[id] = { clips, components:components(sprite.components), respawn:respawnRule(sprite.respawn,flagValues), scriptJump:sprite.legacyBuiltInJump==null?script.scriptJump:!sprite.legacyBuiltInJump, scriptGravity:sprite.gravityMode!=null?sprite.gravityMode==='script':Boolean(sprite.scriptGravity||script.scriptGravity), program:script.events, physics: props({...sprite.physics,...script.initPhysics}, 'none',pixelUnits), width: sprite.width ?? ase.width,
-      height: sprite.height ?? ase.height, layer: sprite.layer ?? 0, animation: sprite.animation ?? 'default',
+    const scale=number(sprite.scale??1,Number.MIN_VALUE,8192,'sprite scale');
+    const width=number(sprite.width??ase.width,1,8192,'sprite width');
+    const height=number(sprite.height??ase.height,1,8192,'sprite height');
+    sprites[id] = { clips, components:components(sprite.components), respawn:respawnRule(sprite.respawn,flagValues), scriptJump:sprite.legacyBuiltInJump==null?script.scriptJump:!sprite.legacyBuiltInJump, scriptGravity:sprite.gravityMode!=null?sprite.gravityMode==='script':Boolean(sprite.scriptGravity||script.scriptGravity), program:script.events, physics: props({...sprite.physics,...script.initPhysics}, 'none',pixelUnits),
+      width:number(width*scale,1,8192,'scaled sprite width'),height:number(height*scale,1,8192,'scaled sprite height'),
+      layer: sprite.layer ?? 0, animation: sprite.animation ?? 'default',
       emitter:sprite.emitter?{effect:sprite.emitter.effect,rate:sprite.emitter.rate,offset:sprite.emitter.offset??[0,0]}:null, alwaysActive:sprite.alwaysActive??false, team: sprite.team ?? 0, projectile: sprite.projectile };
-    number(sprites[id].width, 1, 8192, 'sprite width');
-    number(sprites[id].height, 1, 8192, 'sprite height');
     if(sprite.collider!=='box'||Object.keys(sprite.frameColliders??{}).length){
       const config=compileColliders(sprite,ase,sprites[id],id);
       for(const [key,value] of Object.entries(config))if(value)sprites[id][key]=value;

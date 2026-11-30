@@ -10,7 +10,7 @@ export const spawnFields={spawn_flag:['Spawn flag','string'],spawn_when:['Spawn 
 const respawnFields={respawn_mode:['Respawn mode',['default','never','on_entry','delay']],
   respawn_ticks:['Respawn delay (ticks)','integer'],respawn_flag:['Respawn flag','string'],respawn_when:['Respawn flag state','boolean']};
 const entityFields={...spawnFields,...respawnFields,
-  width:['Body width','number'],height:['Body height','number'],gravity_mode:['Gravity control',['room','script']],
+  scale:['Sprite scale','number'],width:['Body width','number'],height:['Body height','number'],gravity_mode:['Gravity control',['room','script']],
   collider:['Collider shape',['silhouette','box']],always_active:['Run off camera','boolean'],remember_state:['Remember state','boolean']};
 const tileFields={...spawnFields,remember_removal:['Remember destroyed tiles','boolean']};
 const roomFields={room_view:['Room view',['platformer','top_down']]};
@@ -36,7 +36,7 @@ export function initialEnumOptions(name){
 }
 const placementKeys={spawn_flag:'flag',spawn_when:'when',remember_state:'rememberState',
   remember_removal:'persistRemoval',flip_x:'flipX',standard_movement:'standardMovement',spawn_when_connected:'spawnWhenConnected',layer:'layer',animation:'animation',
-  width:'width',height:'height',gravity_mode:'gravityMode',collider:'collider',always_active:'alwaysActive',collidable:'collidable'};
+  scale:'scale',width:'width',height:'height',gravity_mode:'gravityMode',collider:'collider',always_active:'alwaysActive',collidable:'collidable'};
 const respawnKeys={respawn_mode:'mode',respawn_ticks:'ticks',respawn_flag:'flag',respawn_when:'when'};
 
 export function initialPropertyRows(asset={},tile=false){
@@ -73,6 +73,7 @@ function literal(row, fields){
   const valid=Array.isArray(type)?type.includes(value):type==='number'?Number.isFinite(number):
     type==='integer'?Number.isSafeInteger(value):typeof value===type&&(type!=='string'||value.length<=96);
   if(!valid)fail(row,label+' requires '+(Array.isArray(type)?type.join(', '):'a literal '+type));
+  if(name==='scale'&&number<=0)fail(row,'Sprite scale must be greater than 0');
   return type==='number'?number:value;
 }
 
