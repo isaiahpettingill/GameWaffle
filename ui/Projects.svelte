@@ -98,7 +98,6 @@
       const action=new URLSearchParams(location.search).get('action');
       if(action==='open')await pick('open');
       else if(action==='new'){await tick();newProject();}
-      else if(!action&&data.resume&&recent.length)await submit('open',{path:recent[0].path});
     }catch(err){error=err.message;}
   });
 </script>

@@ -2,7 +2,7 @@
 
 Open **Code** and choose a script from the **Script file** menu. **Play room…** opens a playtest with a room picker above the game. Select **Stop** or press Esc to return to the script. Use **Room** to lay out the level. Select **Text** in Code to open CodeMirror. Studio saves valid edits automatically and keeps incomplete scripts as drafts.
 
-To trim or expand a room, choose **Resize room…** on the Room canvas. Enter the number of tiles to change on each edge, with negative values for trimming. Studio shows how many tiles and entities would be removed before applying the resize.
+To trim or expand a room, drag the handle on any edge of the Room canvas. The boundary snaps to tiles and highlights the affected area before you release. You can also focus a handle and use the arrow keys to move it one tile at a time. Press Escape to cancel a drag, or use Undo after releasing to restore the previous room.
 
 Both views use one compiler. The cartridge contains register bytecode. Studio
 keeps comments with the text until you change the program in Blocks.

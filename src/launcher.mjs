@@ -14,7 +14,7 @@ export async function launch(port,open){
   const home=join(homedir(),'GameWaffle');
   await mkdir(home,{recursive:true});
   const settings=join(home,'.studio-location.json');
-  let location=home,recent=[],resume=true,writes=Promise.resolve();
+  let location=home,recent=[],writes=Promise.resolve();
   try {
     const saved=JSON.parse(await readFile(settings,'utf8'));
     if(Array.isArray(saved.recent))recent=saved.recent.filter(entry=>typeof entry?.path==='string'&&isAbsolute(entry.path)&&typeof entry.name==='string').slice(0,20);
@@ -52,7 +52,7 @@ export async function launch(port,open){
       let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw Error('Project path too long');}
       const form=new URLSearchParams(body),action=form.get('action');let project,title;
       function json(value){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));}
-      if(action==='settings'){json({location,home:homedir(),sep,recent,resume});resume=false;return;}
+      if(action==='settings'){json({location,home:homedir(),sep,recent});return;}
       if(action==='forget'){
         recent=recent.filter(entry=>entry.path!==form.get('path'));
         await remember(location);json({recent});return;

@@ -39,7 +39,7 @@
   import ExportDialog from './ExportDialog.svelte';
   import { scriptNameError, tileSizes } from '../src/script.mjs';
   import { decodeCbor, encodeCbor } from '../src/cartridge.mjs';
-  import {growSeamNeighbors,resizeRoom} from '../src/room-geometry.mjs';
+  import {growSeamNeighbors} from '../src/room-geometry.mjs';
   import {updateRoomExit} from '../src/room-exits.mjs';
   import RoomMap from './RoomMap.svelte';
   import { instanceNames, newInstanceName, spriteDragType } from '../src/instances.mjs';
@@ -64,7 +64,6 @@
   const undo=[],redo=[];
   const draft=draftFile('project',message=>error=message);
   let recovery=$state.raw(null);
-  let dimensions=$state(null);
   let placementSprite=$state(''), mapTool=$state('select'), addForm=$state(false);
   let revision=-1, checking=false;
   let sourceError=$state(''), scriptBlocker=$state('');
@@ -86,7 +85,6 @@
   });
   const sortedLayers=$derived((room?.layers ?? []).map((layer,index)=>({layer,index,order:layer.order??index}))
     .sort((a,b)=>b.order-a.order || b.index-a.index));
-  const maxTiles=$derived(Math.floor(4096/(project?.tileSize??24)));
   let roomAuthoring=$state.raw({});
   const roomView=$derived(roomAuthoring[roomId]?.view??room?.view??(Math.abs(room?.gravity??platformGravity)<.01?'top_down':'platformer'));
   const actor=$derived(room?.entities[selectedEntity]);
@@ -414,7 +412,7 @@
     if(codeSpriteId&&!project.sprites?.[codeSpriteId])codeSpriteId='';
     if(!project.tiles?.[tileId])tileId=Object.keys(project.tiles??{})[0]??'';
     layerIndex=chooseInitialLayer(project.rooms[roomId]);
-    placementSprite=spriteId;selectedEntity=-1;dimensions=null;
+    placementSprite=spriteId;selectedEntity=-1;
     updateDirty('recovered edits',record);
     if(JSON.stringify(project.tiles)!==previousTiles)updatePreviews().catch(err=>error=err.message);
   }
@@ -560,23 +558,6 @@
     delete project.coverCrop;
     mark('cover removal');
   }
-  function openResize(){
-    dimensions={left:0,top:0,right:0,bottom:0};
-    roomOperation='resize';
-  }
-  const resizedRoom=$derived(dimensions&&room?resizeRoom(room,project.tileSize??24,dimensions):null);
-  const crops=$derived.by(()=>{
-    if(!resizedRoom)return {tiles:0,entities:0};
-    return {
-      tiles:room.layers.reduce((total,layer,index)=>total+layer.cells.length-resizedRoom.layers[index].cells.length,0),
-      entities:room.entities.length-resizedRoom.entities.length,
-    };
-  });
-  function cropRoom(){
-    if(!resizedRoom||busy)return;
-    replaceRoom(resizedRoom,'resize of '+(room.title??roomId));
-    selectedEntity=-1;roomOperation='';dimensions=null;
-  }
   function chooseLayer(index){
     layerIndex=index;
     roomPanel='layers';
@@ -673,7 +654,7 @@
     if(!project.rooms[id] || (changed&&!await finishScript()))return false;
     if(tab==='blocks'&&!changed&&scriptPanel&&!await scriptPanel.selectBase())return false;
     if(id!==roomId){
-      roomPanel='layers';selectedEntity=-1;dimensions=null;mapTool='select';hiddenLayers=new Set();
+      roomPanel='layers';selectedEntity=-1;mapTool='select';hiddenLayers=new Set();
       roomId=id;layerIndex=chooseInitialLayer(project.rooms[id]);
       inlinePlaytest=false;
     }
@@ -1275,7 +1256,7 @@
             {tileArt} {spriteArt} {previewModes} {authoredVariants} {previewImage} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
             active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
-            onPlay={playtest} onResize={openResize} />
+            onPlay={playtest} />
         {/key}
         {/if}
         </section>
@@ -1509,27 +1490,6 @@
         <label>Room name<input bind:value={newRoomName} maxlength="100" required></label>
         <label>Room template<select bind:value={newRoomView}><option value="platformer">Platformer</option><option value="top_down">Top-down</option></select></label>
         <div class="dialog-actions"><button type="button" onclick={()=>roomOperation=''}>Cancel</button><button class="primary">Create room</button></div>
-      </form>
-    </Modal>
-  {:else if roomOperation==='resize'}
-    <Modal title="Resize Room" onClose={()=>{roomOperation='';dimensions=null;}}>
-      <form onsubmit={event=>{event.preventDefault();cropRoom();}}>
-        <p>Enter a negative number to trim an edge or a positive number to expand it.</p>
-        <div class="pair">
-          {#each [['left','Left'],['right','Right'],['top','Top'],['bottom','Bottom']] as [edge,label]}
-            <label>{label} edge (tiles)<input type="number" min={-maxTiles} max={maxTiles} step="1" required bind:value={dimensions[edge]}></label>
-          {/each}
-        </div>
-        {#if resizedRoom}
-          <p>Room size after resize is {resizedRoom.cols} × {resizedRoom.rows} tiles.</p>
-        {:else}
-          <p role="status">Each dimension must be between 1 and {maxTiles} tiles and the room must stay within the world map.</p>
-        {/if}
-        {#if crops.tiles||crops.entities}
-          <p role="status">Resizing will remove {crops.tiles} {crops.tiles===1?'tile':'tiles'} and {crops.entities} {crops.entities===1?'entity':'entities'} outside the new bounds.</p>
-        {/if}
-        <div class="dialog-actions"><button type="button" onclick={()=>{roomOperation='';dimensions=null;}}>Cancel</button>
-          <button class="primary" disabled={!resizedRoom||!Object.values(dimensions).some(Boolean)}>{crops.tiles||crops.entities?'Resize and crop':'Resize'}</button></div>
       </form>
     </Modal>
   {:else if roomOperation==='removeLayer'}

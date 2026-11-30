@@ -14,7 +14,7 @@ npm run build
 npm start
 ```
 
-Studio opens a Tauri window. Select **New Project**, enter a game name, and choose a first room. Studio generates a folder name from the game title. Use **Change…** to choose another location. Select **Open Project** to browse for a project folder or a `.waffleproj` file. Studio opens your most recent project at startup. Use **File → Project Manager** to open another recent project. Select **Open Basalt Works example** to open a copy of the demo. On Linux, install the WebKitGTK 4.1 and GTK 3 development packages before building Studio. Use `npm run studio:browser` for the browser edition. Select **Top-down Courtyard**, then select **Play room** to try the top-down controls.
+Studio opens to the Projects screen. Select a recent project or use **Open Project** to browse for a project folder or a `.waffleproj` file. To start a game, select **New Project**, enter a game name, and choose a first room. Studio generates a folder name from the game title. Use **Change…** to choose another location. Use **File → Project Manager** to return to this screen from the editor. Select **Open Basalt Works example** to open a copy of the demo. On Linux, install the WebKitGTK 4.1 and GTK 3 development packages before building Studio. Use `npm run studio:browser` for the browser edition. Select **Top-down Courtyard**, then select **Play room** to try the top-down controls.
 
 To open a different project, run this command.
 

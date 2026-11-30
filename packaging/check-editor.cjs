@@ -79,11 +79,12 @@ if(openLog){
   Object.assign(studioEnv,{PATH:fixture+path.delimiter+process.env.PATH,TMPDIR:fixture,GW_EDITOR_OPEN_LOG:openLog});
 }
 async function startStudio(projectPath){
-  const server=require('node:child_process').spawn(process.execPath,['src/server.mjs','--project',projectPath,'--port','0'],{stdio:['ignore','pipe','inherit'],env:studioEnv});
+  const args=projectPath?['--project',projectPath]:[];
+  const server=require('node:child_process').spawn(process.execPath,['src/server.mjs',...args,'--port','0'],{stdio:['ignore','pipe','inherit'],env:studioEnv});
   const close=()=>server.kill();
   process.once('exit',close);
   const url=await new Promise((resolve,reject)=>{
-    server.stdout.on('data',chunk=>{const port=String(chunk).match(/localhost:(\d+)/);if(port)resolve('http://127.0.0.1:'+port[1]);});
+    server.stdout.on('data',chunk=>{const port=String(chunk).match(/(?:localhost|127\.0\.0\.1):(\d+)/);if(port)resolve('http://127.0.0.1:'+port[1]);});
     server.once('exit',code=>{process.off('exit',close);reject(Error('Studio exited: '+code));});
   });
   return {url,server};
@@ -265,13 +266,32 @@ for(const width of [1280,800,390,320]){
     await page.getByTitle('Fit and center room').click();
     const getProject=()=>page.evaluate(async()=> (await(await fetch('./api/project')).json()).project);
     const initial=(await getProject()).rooms.yard;
-    await page.getByRole('button',{name:'Resize room…',exact:true}).click();
-    const resizeDialog=page.getByRole('dialog',{name:'Resize Room'});
-    await resizeDialog.getByLabel('Left edge (tiles)').fill('-1');
-    await resizeDialog.getByLabel('Top edge (tiles)').fill('-1');
-    await resizeDialog.getByText(`Room size after resize is ${initial.cols-1} × ${initial.rows-1} tiles.`).waitFor();
-    await resizeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
-    await resizeDialog.waitFor({state:'hidden'});
+    const leftEdge=page.getByRole('button',{name:'Resize left edge',exact:true});
+    const roomSize=page.getByTitle('Room size in tiles');
+    async function dragLeftEdge(){
+      const handle=await leftEdge.boundingBox();
+      const cellWidth=(await roomMap.boundingBox()).width/initial.cols;
+      const x=handle.x+handle.width/2,y=handle.y+handle.height/2;
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x+cellWidth,y,{steps:4});
+      await until('Resize preview snaps to the tile grid',async()=>await roomSize.textContent()===`${initial.cols-1} × ${initial.rows}`,page);
+    }
+    await dragLeftEdge();
+    assert.equal((await getProject()).rooms.yard.cols,initial.cols);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal(await roomSize.textContent(),`${initial.cols} × ${initial.rows}`);
+    await dragLeftEdge();
+    await page.mouse.up();
+    await until('Dragging a room edge trims the map',async()=>(await getProject()).rooms.yard.cols===initial.cols-1,page);
+    const trimmed=(await getProject()).rooms.yard;
+    assert.deepEqual(trimmed.layers.map(layer=>layer.cells),initial.layers.map(layer=>
+      layer.cells.filter(([x])=>x>0).map(([x,...rest])=>[x-1,...rest])));
+    await page.getByText('Edit',{exact:true}).click();
+    await page.getByRole('button',{name:'Undo resize of Foundry Yard',exact:true}).click();
+    await until('Undo restores the original room',async()=>(await getProject()).rooms.yard.cols===initial.cols,page);
+    await page.getByTitle('Fit and center room').click();
     const maker=initial.entities.find(actor=>actor.player===0);
     const spriteEntry=page.locator('.project').getByRole('button',{name:maker.sprite,exact:true});
     await page.getByRole('button',{name:'Brush',exact:true}).click();
@@ -784,6 +804,18 @@ const archivedChooser=setup.waitForEvent('filechooser');
 await setup.getByRole('button',{name:'Browse for background image'}).click();
 await (await archivedChooser).setFiles({name:'Night.png',mimeType:'image/png',buffer:await fs.readFile('demo/assets/sprites/key.png')});
 await setup.waitForFunction(async()=> (await(await fetch('./api/project')).json()).roomBackgrounds.room==='assets/backgrounds/night.png');
+const restarted=await startStudio();
+try{
+  await setup.goto(restarted.url+'/');
+  const recentProject=setup.locator('button.recent-open').filter({has:setup.getByText('CON',{exact:true})});
+  await recentProject.waitFor();
+  assert.equal(await recentProject.isEnabled(),true);
+  assert.equal(setup.url(),restarted.url+'/','A normal launch waits for project selection');
+  await recentProject.click();
+  await setup.getByRole('navigation',{name:'Editor views'}).waitFor();
+  const reopened=await (await setup.request.get(new URL('/api/project',setup.url()).href)).json();
+  assert.equal(reopened.path,archived.path);
+}finally{restarted.server.kill();}
 await setup.close();
 console.log('Passed project dialogs, safe project names, file browsing, and collision handling');
 

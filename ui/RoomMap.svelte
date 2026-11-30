@@ -6,20 +6,24 @@
   import { platformGravity, roomBorder } from '../src/schema.mjs';
   import { onDestroy, tick, untrack } from 'svelte';
   import {draftFile} from './recovery.js';
-  import {growRoom} from '../src/room-geometry.mjs';
+  import {growRoom,mapPositionLimit,resizeRoom} from '../src/room-geometry.mjs';
   import { newInstanceName, spriteDragType } from '../src/instances.mjs';
   import {paintPixels,positionPixels,wheelPixels} from './pixel-display.js';
 
   let {
     room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, previewModes, authoredVariants, previewImage: image, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
-    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, onResize, busy, previewOnly=false, active=true,
+    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false, active=true,
   } = $props();
 
   const tools = [
     ['paint', 'B', 'Brush'], ['erase', 'E', 'Eraser'], ['rect', 'R', 'Rectangle'],
     ['pick', 'I', 'Pick tile'], ['spawn', 'P', 'Place entity'], ['select', 'V', 'Select instance'],
     ['hand', 'H', 'Pan'],
+  ];
+  const roomEdges=[
+    {name:'top',axis:1,direction:-1}, {name:'right',axis:0,direction:1},
+    {name:'bottom',axis:1,direction:1}, {name:'left',axis:0,direction:-1},
   ];
   const collision = {
     static: '#ffc875', one_way: '#97d2f0', ladder: '#a8d4aa', fluid: '#78d3cc',
@@ -31,6 +35,7 @@
   let grid = $state(true), collisionView = $state(false), snap = $state(true);
   let zoom = $state(null), viewportWidth = $state(1), viewportHeight = $state(1);
   let viewport=$state(), canvas = $state(), overlay=$state(), draft = $state.raw(null), hover = $state.raw(null), gesture;
+  let resizePreview=$state.raw(null);
   let mapStage, artwork, artworkFrame;
   let space = $state(false);
   let shift=$state.raw({left:0,top:0}), rightPaint=false, pendingOrigin;
@@ -340,6 +345,42 @@
     });
   }
 
+  function boundedResize(edge,amount){
+    const span=edge.axis===0?room.cols:room.rows;
+    const origin=edge.direction<0?room.mapPosition?.[edge.axis]:undefined;
+    const min=Math.max(1-span,origin==null?-Infinity:origin-mapPositionLimit);
+    const max=Math.min(maxTiles-span,origin==null?Infinity:origin+mapPositionLimit);
+    return Math.max(min,Math.min(max,amount));
+  }
+
+  function applyResize(edge,amount){
+    if(!amount||busy)return;
+    const edges={left:0,right:0,top:0,bottom:0,[edge.name]:amount};
+    const next=resizeRoom(room,size,edges);
+    if(!next)return;
+    zoom??=scale;
+    keepPaintOrigin(edges.left,edges.top);
+    onEdit(next,'resize of '+(room.title??roomId));
+    selectedEntity=-1;
+  }
+
+  function resizePoint(event,edge){
+    return edge.axis===0?event.clientX+viewport.scrollLeft:event.clientY+viewport.scrollTop;
+  }
+
+  function resizeAmount(event){
+    const {edge,start,cell}=gesture;
+    return boundedResize(edge,Math.round(edge.direction*(resizePoint(event,edge)-start)/cell));
+  }
+
+  function resizeFromKey(event,edge){
+    const arrows=edge.axis===0?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown'];
+    const key=arrows.indexOf(event.key);
+    if(key<0||gesture||event.ctrlKey||event.metaKey||event.altKey)return;
+    event.preventDefault();
+    applyResize(edge,boundedResize(edge,(key===0?-1:1)*edge.direction));
+  }
+
   function growTo(point){
     const add=gesture.growth;
     const x=Math.max(room.cols+add.right-maxTiles,Math.min(maxTiles-add.left-1,point.x));
@@ -469,7 +510,19 @@
   }
 
   function startPointer(event) {
-    if(previewOnly||busy)return;
+    if(previewOnly||busy||gesture?.kind==='resize')return;
+    if(event.button===0&&!space&&!gesture&&!touches.size){
+      const handle=event.target.closest?.('[data-room-edge]');
+      const edge=handle&&roomEdges.find(edge=>edge.name===handle.dataset.roomEdge);
+      if(edge){
+        handle.focus({preventScroll:true});
+        gesture={kind:'resize',id:event.pointerId,edge,start:resizePoint(event,edge),cell:size*scale};
+        hover=null;
+        viewport.setPointerCapture(event.pointerId);
+        event.preventDefault();
+        return;
+      }
+    }
     if(event.pointerType==='touch'){
       if(!touches.size){previousMode=tool;previousEntity=selectedEntity;}
       touches.set(event.pointerId,[event.clientX,event.clientY]);
@@ -494,6 +547,13 @@
 
   function movePointer(event) {
     if(previewOnly)return;
+    if(gesture?.kind==='resize'){
+      if(gesture.id===event.pointerId){
+        const amount=resizeAmount(event);
+        if(amount!==(resizePreview?.amount??0))resizePreview=amount?{edge:gesture.edge,amount}:null;
+      }
+      return;
+    }
     if(touches.has(event.pointerId))touches.set(event.pointerId,[event.clientX,event.clientY]);
     if(touchingPan){
       if(touchPan&&touches.size>=2){
@@ -506,6 +566,14 @@
   }
 
   function endPointer(event,commit) {
+    if(gesture?.kind==='resize'){
+      if(gesture.id===event.pointerId){
+        if(commit)applyResize(gesture.edge,resizeAmount(event));
+        gesture=undefined;
+        resizePreview=null;
+      }
+      return;
+    }
     const removed=touches.delete(event.pointerId);
     if(touchingPan&&removed){
       if(touches.size>=2){
@@ -723,6 +791,7 @@
   }
 
   function wheel(event){
+    if(gesture?.kind==='resize'){event.preventDefault();return;}
     const vertical=Math.abs(event.deltaY);
     // Discrete wheel steps zoom. Fine-grained touchpad scrolling pans.
     const discrete=event.deltaMode!==0 || (vertical>=100 && (vertical%100===0||vertical%120===0));
@@ -743,6 +812,14 @@
   function keydown(event) {
     if(previewOnly||!event.target.closest?.('.map-pane')||event.target.matches?.('input,select,textarea')||event.target.isContentEditable||busy)return;
     if(event.ctrlKey||event.metaKey||event.altKey)return;
+    if(event.key==='Escape'&&gesture?.kind==='resize'){
+      const pointer=gesture.id;
+      gesture=undefined;
+      resizePreview=null;
+      if(viewport.hasPointerCapture(pointer))viewport.releasePointerCapture(pointer);
+      event.preventDefault();
+      return;
+    }
     if(event.key==='Escape'&&(paintContext||tool==='pick'||tool==='spawn')){
       const pointer=gesture?.id;
       clearDraft(false);
@@ -773,10 +850,9 @@
   {#if !previewOnly}<header class="maphead">
     <div>
       <h2 title={room.title??roomId}>{room.title??roomId}</h2>
-      <small title="Room size in tiles">{room.cols} × {room.rows}</small>
+      <small title="Room size in tiles">{room.cols+(resizePreview?.edge.axis===0?resizePreview.amount:0)} × {room.rows+(resizePreview?.edge.axis===1?resizePreview.amount:0)}</small>
     </div>
     <div class="row">
-      {#if onResize}<button disabled={busy} onclick={onResize}>Resize room…</button>{/if}
       {#if onPlay}<a class="button room-play" aria-label="Play room" title="Play the saved room" aria-disabled={busy}
         href={busy?undefined:`./player.html?playtest=1&room=${encodeURIComponent(roomId)}`} onclick={onPlay}><Play size={14}/><span>Play room</span></a>{/if}
     </div>
@@ -827,6 +903,17 @@
       {#if !previewOnly}
         {#if grid && size*scale>=5}<div class="tile-grid" aria-hidden="true"></div>{/if}
         <canvas aria-hidden="true" class="overlay" bind:this={overlay} {width} {height}></canvas>
+        {#if resizePreview}
+          {@const {edge,amount}=resizePreview}
+          <div class="resize-band" class:trim={amount<0} data-edge={edge.name} aria-hidden="true"
+            style:--edge-start={(edge.direction<0?-Math.max(0,amount):Math.min(0,amount))*size*scale+'px'}
+            style:--edge-depth={Math.abs(amount)*size*scale+'px'}></div>
+        {/if}
+        {#each roomEdges as edge (edge.name)}
+          <button type="button" class="resize-edge" data-room-edge={edge.name} disabled={busy}
+            aria-label={'Resize '+edge.name+' edge'} title={'Drag to resize the '+edge.name+' edge'}
+            onkeydown={event=>resizeFromKey(event,edge)}></button>
+        {/each}
         {#if outsidePreview}
           {@const thumb=tileArt[tileId]?.[brushVariant()??0]}
           <div class="edge-preview" aria-hidden="true" style:left={hover.x*size*scale+'px'} style:top={hover.y*size*scale+'px'}
@@ -920,6 +1007,25 @@
   .canvas-space{display:grid;place-items:center;box-sizing:border-box;width:max-content;min-width:100%;min-height:100%;padding:16px;}
   canvas{display:block;touch-action:none;cursor:crosshair;box-shadow:0 0 0 1px #514958,0 8px 25px #0007;}
   .canvas-layer{position:relative;box-shadow:0 0 0 1px #514958,0 8px 25px #0007}
+  :global(body.studio #app) .resize-edge{position:absolute;z-index:1;min-height:0;max-width:100%;max-height:100%;padding:0;
+    border:0;background:transparent;touch-action:none;}
+  .resize-edge:is([data-room-edge="top"],[data-room-edge="bottom"]){width:42px;height:16px;left:50%;translate:-50% 0;cursor:ns-resize;}
+  .resize-edge:is([data-room-edge="left"],[data-room-edge="right"]){width:16px;height:42px;top:50%;translate:0 -50%;cursor:ew-resize;}
+  .resize-edge[data-room-edge="top"]{bottom:100%;}
+  .resize-edge[data-room-edge="bottom"]{top:100%;}
+  .resize-edge[data-room-edge="left"]{right:100%;}
+  .resize-edge[data-room-edge="right"]{left:100%;}
+  .resize-edge::after{content:'';position:absolute;inset:calc(50% - 2px) 8px;border-radius:2px;background:#9d8db3;}
+  .resize-edge:is([data-room-edge="left"],[data-room-edge="right"])::after{inset:8px calc(50% - 2px);}
+  .resize-edge:is(:hover,:focus-visible)::after{background:var(--accent);}
+  .resize-band{position:absolute;pointer-events:none;outline:1px solid var(--accent);outline-offset:-1px;background:#cba6f740;}
+  .resize-band.trim{outline-color:#f38ba8;background:#f38ba851;}
+  .resize-band:is([data-edge="top"],[data-edge="bottom"]){left:0;right:0;height:var(--edge-depth);}
+  .resize-band:is([data-edge="left"],[data-edge="right"]){top:0;bottom:0;width:var(--edge-depth);}
+  .resize-band[data-edge="top"]{top:var(--edge-start);}
+  .resize-band[data-edge="bottom"]{top:calc(100% + var(--edge-start));}
+  .resize-band[data-edge="left"]{left:var(--edge-start);}
+  .resize-band[data-edge="right"]{left:calc(100% + var(--edge-start));}
   .room-source{opacity:0}
   .pixel-art{position:absolute;pointer-events:none;box-shadow:none}
   .pixel-art[hidden]{display:none}
