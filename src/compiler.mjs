@@ -583,7 +583,12 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       rows:integer(room.rows,1,Math.floor(4096/size),'room rows'),mapPosition:room.mapPosition,exits:roomExits.get(id)}];
   }));
   const mapPositions=roomMapPositions(mapRooms,mapRooms,project.start);
-  const stylePlan=planRoomStyles(project,id=>roomScripts.get(id)?.script.definition?.room_view??project.rooms[id].view??
+  const generationRooms=Object.fromEntries(Object.entries(project.rooms).map(([id,room])=>{
+    const generation=roomScripts.get(id)?.script.generation;
+    if(generation&&room.generation)throw Error(`${id}: define room generation in Settings or the Room script, not both`);
+    return [id,generation?{...room,generation}:room];
+  }));
+  const stylePlan=planRoomStyles({...project,rooms:generationRooms},id=>roomScripts.get(id)?.script.definition?.room_view??project.rooms[id].view??
     (Math.abs(project.rooms[id].gravity??platformGravity)<.01?'top_down':'platformer'),size);
   if(stylePlan.roots.size)runtimeAbi=Math.max(runtimeAbi,28);
   const encounterPools=encounterTables(project.encounters,sprites);
@@ -865,7 +870,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(exit.flag && !Object.hasOwn(flags,exit.flag))throw Error('Unknown exit flag in '+id);
       exits[edge]={mode:exit.mode,targets:exit.targets,flag:exit.flag||null,when:exit.when??true,adjacent:exit.adjacent??false};
     }
-    roomAuthoring[id]={view,exits,collision,players:playerSlots};
+    roomAuthoring[id]={view,exits,collision,players:playerSlots,...(authored?.script.generation?{generation:authored.script.generation}:{})};
     const runtimeExits={...exits};
     for(const [edge,seamSpan] of seamlessEdges){
       if(seamSpan)runtimeExits[edge]={...exits[edge],seamSpan};

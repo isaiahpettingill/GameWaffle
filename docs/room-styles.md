@@ -26,7 +26,35 @@ Use **Room → Play room** to test the course from its entrance. For a climbing 
 
 ## Source and script reference
 
-Room generation lives in `project.json`, alongside `view`, `layers`, and `entities`:
+### Define a room style in WaffleScript or Blockly
+
+Use **Room → Open room script** and put the declarations in **Init room properties**. Define these settings in the Room script or in Settings, not both. When the script owns the settings, Studio shows the compiled values and links back to the script.
+
+```wafflescript
+on init
+  init_properties
+    property room_view = "top_down"
+    dungeon_grid(4, 3, true)
+    dungeon_template("crypt", 2, 15)
+    dungeon_template("hall", 1, 5)
+  end
+end
+```
+
+`dungeon_grid(columns, rows, vary_connections)` sets the grid and whether to vary the links. For `dungeon_template(room_id, weight, rotations)`, the rotation flags are `1` for 0°, `2` for 90°, `4` for 180°, and `8` for 270°. Add the flags to allow multiple angles (`15` allows all four). For an infinite-scroll room, declare `scroll_course("up", 36)` and add each `scroll_section("section_id")` in course order. The entrance is always the first section.
+
+### Control a run at runtime
+
+Use these commands in Game, Room, or entity events:
+
+- `start_room_run(room_id, seed)` starts a fresh run at that generated room's entrance. The room ID can be a string expression. The seed is an integer from `0` to `4294967295`. Starting a run clears that dungeon's saved encounters, not the game's globals or inventory.
+- `set_dungeon_auto_doors(false)` disables automatic transitions for the current dungeon. Use `room.has_door("right")` to check for a linked opening and `use_dungeon_door("right")` to travel through it. The generator still chooses the connected layout and handles player arrival and backtracking.
+- `set_room_scroll_speed(120)` changes the active course's speed in px/s. Set it to `0` to pause scrolling without pausing gameplay. The speed and automatic-door settings survive room transitions and save/load within the run.
+- `room.run_seed()` reports the current run's seed, or `0` outside a run. Use `room.generated()` to check whether a run is active.
+
+### Project file
+
+If you use Settings instead of Room script declarations, the configuration lives in `project.json`, alongside `view`, `layers`, and `entities`:
 
 ```json
 {

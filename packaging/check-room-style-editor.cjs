@@ -73,7 +73,37 @@ const {once}=require('node:events');
     assert.equal(await styles.getByLabel('Room style').inputValue(),'roguelike');
     assert.ok(await styles.getByRole('checkbox',{name:'90°',exact:true}).isChecked());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-    console.log('Passed template duplication, encounter tables, room rotations, persistence, and responsive controls');
+    await page.setViewportSize({width:1280,height:820});
+    saved=put();await styles.getByLabel('Room style').selectOption('');assert.ok((await saved).ok());
+    const {parseScript}=await import('../src/wafflescript.mjs');
+    const path=url+'/api/room-script/courtyard';
+    const existing=await page.request.get(path).then(r=>r.json());
+    const script=parseScript(`on init
+  init_properties
+    property room_view = "top_down"
+    dungeon_grid(3, 2, true)
+    dungeon_template("crypt_template", 2, 3)
+  end
+end
+on tick
+  if room.has_door("right")
+    set_dungeon_auto_doors(false)
+  end
+end`);
+    const response=await page.request.put(path,{data:{...existing,events:script.events,source:null}});
+    assert.ok(response.ok(),await response.text());
+    await page.reload();
+    await button(inspector,'Room').click();
+    assert.equal(await styles.getByLabel('Room style').inputValue(),'roguelike');
+    assert.ok(await styles.getByLabel('Room style').isDisabled());
+    await button(styles,'Edit room generation script').click();
+    await button(page,'Blocks').click();
+    await button(page,'Fit blocks').click();
+    await page.locator('.blocklyBlockCanvas .waffle_dungeon_grid').waitFor();
+    await page.locator('.blocklyBlockCanvas .waffle_reporter_room_has_door').waitFor();
+    await button(page,'Text').click();
+    assert.match(await page.getByRole('textbox',{name:'WaffleScript source'}).innerText(),/dungeon_template\("crypt_template", 2, 3\)/);
+    console.log('Passed room generation Settings, script ownership, Blockly and Text, duplication, persistence, and responsive controls');
   }finally{
     await browser?.close();
     if(server&&server.exitCode===null&&!server.signalCode){const exited=once(server,'exit');server.kill();await exited;}

@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     tags: ['v*', 'android-v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       launch_packages:
@@ -73,19 +75,24 @@ jobs:
           cp "$RUNNER_TEMP/wasm-bindgen-0.2.105-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.cargo/bin/"
 
       - run: npm ci --no-audit --no-fund && npm run check
-      - uses: actions/upload-artifact@v4
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
         with: {name: demo-cartridge, path: web-built/demo.waffle, if-no-files-found: error, retention-days: 1, compression-level: 0}
-      - run: cp web-built/standalone/gamewaffle-player.html GameWaffle-Player.html
-      - uses: actions/upload-artifact@v4
+      - if: github.event_name != 'pull_request'
+        run: cp web-built/standalone/gamewaffle-player.html GameWaffle-Player.html
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
         with: {name: package-Web, path: GameWaffle-Player.html, if-no-files-found: error, retention-days: 7}
-      - run: |
+      - if: github.event_name != 'pull_request'
+        run: |
           node packaging/stage.mjs GameWaffle-Studio --android-editor
           tar czf GameWaffle-Android-Studio.tar.gz GameWaffle-Studio
-      - uses: actions/upload-artifact@v4
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
         with: {name: package-Android-Studio, path: GameWaffle-Android-Studio.tar.gz, compression-level: 0, retention-days: 7}
   desktop-native:
     needs: version
-    if: needs.version.outputs.build == 'true' && needs.version.outputs.android_only != 'true'
+    if: github.event_name != 'pull_request' && needs.version.outputs.build == 'true' && needs.version.outputs.android_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -206,7 +213,7 @@ jobs:
             GameWaffle-x86_64.AppImage
   android-native:
     needs: version
-    if: needs.version.outputs.build == 'true'
+    if: github.event_name != 'pull_request' && needs.version.outputs.build == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

@@ -2,14 +2,15 @@
   import {Plus,X,ArrowUp,ArrowDown} from '@lucide/svelte';
   import {roomStyles,starterRoom} from '../src/room-styles.mjs';
   import SearchSelect from './SearchSelect.svelte';
-  let {room,roomId,rooms,roomAuthoring,view,size,onChange}=$props();
-  const config=$derived(room.generation);
+  let {room,roomId,rooms,roomAuthoring,view,size,onChange,onScript}=$props();
+  const fromScript=$derived(roomAuthoring[roomId]?.generation);
+  const config=$derived(fromScript??room.generation);
   const templates=$derived(config?.templates??[]);
   const canScrollX=$derived(room.cols*size>=256),canScrollY=$derived(room.rows*size>=256);
   const columns=$derived(config?.columns??3),rows=$derived(config?.rows??3);
   const styleOptions=$derived([...roomStyles.filter(([kind])=>kind==='scroll'||kind==='roguelike'&&view==='top_down'),['','Fixed room']]);
   const options=$derived(Object.entries(rooms).filter(([id,candidate])=>!templates.some(template=>template.room===id)
-    && (id===roomId?config?.kind==='roguelike':!candidate.generation)
+    && (id===roomId?config?.kind==='roguelike':!candidate.generation&&!roomAuthoring[id]?.generation)
     && (config?.kind==='roguelike'?(roomAuthoring[id]?.view??candidate.view)==='top_down':
       (roomAuthoring[id]?.view??candidate.view)===view&&candidate.cols===room.cols&&candidate.rows===room.rows))
     .map(([value,candidate])=>({value,label:candidate.title??value})));
@@ -41,6 +42,8 @@
 
 <section aria-label="Room generation">
   <h3>Room generation</h3>
+  {#if fromScript}<button class="small-button" onclick={onScript}>Edit room generation script</button>{/if}
+  <fieldset class="generation-fields" disabled={Boolean(fromScript)}>
   <label class="stack">Style
     <select aria-label="Room style" value={config?.kind??''} onchange={event=>setStyle(event.currentTarget.value)}>
       {#each styleOptions.toReversed() as [value,label]}
@@ -111,10 +114,12 @@
       </div>
     {/if}
   {/if}
+  </fieldset>
 </section>
 
 <style>
   section{display:grid;gap:.5rem;margin:.75rem 0;padding-top:.75rem;border-top:1px solid var(--line,#3c3b56);min-width:0}
+  .generation-fields{display:grid;gap:.5rem;min-width:0;margin:0;padding:0}
   h3,h4,p{margin:0} .stack{display:grid;gap:.3rem;min-width:0}
   .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
   input[type=number],select{width:100%;min-width:0}
