@@ -7,7 +7,7 @@
   "coverImage": "assets/sprites/title.png",
   "sprites": {
     "duck": {"title": "Ducky", "source": "assets/sprites/duck.aseprite", "script": "scripts/sprites/duck.ws", "animation": "Idle", "alwaysActive": true, "gravityMode": "room"},
-    "terrain": {"title": "Terrain painter", "source": "assets/sprites/painter.png", "script": "scripts/sprites/terrain.ws", "alwaysActive": true, "gravityMode": "room"},
+    "terrain": {"title": "Original Game Boy platforms", "source": "assets/sprites/platforms.aseprite", "script": "scripts/sprites/terrain.ws", "alwaysActive": true, "gravityMode": "room"},
     "title": {"source": "assets/sprites/title.png"},
     "summit": {"source": "assets/sprites/summit.png"},
     "sky_0": {"source": "assets/sprites/sky-0.png"},
@@ -38,9 +38,18 @@
       "script": "scripts/rooms/everest.json5",
       "layers": [],
       "entities": [
-        {"name": "Ducky", "sprite": "duck", "x": 24, "y": 112},
-        {"name": "Lower band", "sprite": "terrain", "x": 0, "y": 0},
-        {"name": "Upper band", "sprite": "terrain", "x": 8, "y": 0}
+        {"name": "Ducky", "sprite": "duck", "x": 24, "y": 112, "layer": 2},
+        {"name": "Platform 1", "sprite": "terrain", "x": 0, "y": 0},
+        {"name": "Platform 2", "sprite": "terrain", "x": 1, "y": 0},
+        {"name": "Platform 3", "sprite": "terrain", "x": 2, "y": 0},
+        {"name": "Platform 4", "sprite": "terrain", "x": 3, "y": 0},
+        {"name": "Platform 5", "sprite": "terrain", "x": 4, "y": 0},
+        {"name": "Platform 6", "sprite": "terrain", "x": 5, "y": 0},
+        {"name": "Platform 7", "sprite": "terrain", "x": 6, "y": 0},
+        {"name": "Platform 8", "sprite": "terrain", "x": 7, "y": 0},
+        {"name": "Platform 9", "sprite": "terrain", "x": 8, "y": 0},
+        {"name": "Platform 10", "sprite": "terrain", "x": 9, "y": 0},
+        {"name": "Platform 11", "sprite": "terrain", "x": 10, "y": 0}
       ]
     }
   }

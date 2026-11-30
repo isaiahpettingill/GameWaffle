@@ -31,6 +31,6 @@ Ice has less traction. Green ledges move, brown shale crumbles and reforms, and 
 
 ## Assets and verification
 
-The original route, editable duck sprite, background art, and traditional tune arrangements are from commit [`0aa7722`](https://github.com/isaiahpettingill/retro_games/tree/0aa77220b030594aca584f0aff5e7a773d100583/everest-little-wings) under the [0BSD license](LICENSE). The ledges and hazards are drawn by script, and the tunes use rendered pulse-wave tracks. Regenerate the imported assets and route with `node examples/climb-ducky-climb/import-original.mjs path/to/everest-little-wings`.
+The original route, editable duck sprite, platform tiles and palettes, background art, and traditional tune arrangements are from commit [`0aa7722`](https://github.com/isaiahpettingill/retro_games/tree/0aa77220b030594aca584f0aff5e7a773d100583/everest-little-wings) under the [0BSD license](LICENSE). The platforms use the original Game Boy Color tiles and RGB555 palettes. A fixed pool of sprites displays them without rebuilding the platform art each frame. Hazards are drawn by script, and the tunes use rendered pulse-wave tracks. Regenerate the imported assets and route with `node examples/climb-ducky-climb/import-original.mjs path/to/everest-little-wings`.
 
 Run `node packaging/check-climb-ducky.mjs` after building GameWaffle. It drives all 112 jumps through the WebAssembly player, checks the summit result and save/restore, and climbs 50 generated Hard ledges to verify that the 40-slot buffer wraps.
