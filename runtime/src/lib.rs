@@ -104,7 +104,7 @@ fn decode_programs(game: &mut Game) -> Result<(SpritePrograms, vm::Layouts), Str
 }
 
 #[cfg(target_arch = "wasm32")]
-const AOT_VERSION: &[u8] = b"GW-AOT\x01";
+const AOT_VERSION: &[u8] = b"GW-AOT\x03";
 
 fn numeric_regions(programs: &SpritePrograms) -> impl Iterator<Item = &jit::Region> + Clone {
     programs.values().flat_map(|events| events.values()).flat_map(|program| program.numeric_regions())
