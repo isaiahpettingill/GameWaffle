@@ -75,6 +75,13 @@ jobs:
           cp "$RUNNER_TEMP/wasm-bindgen-0.2.105-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.cargo/bin/"
 
       - run: npm ci --no-audit --no-fund && npm run check
+      - name: Build and verify future-ABI test cartridge
+        run: |
+          node packaging/future-abi-fixture.mjs web-built/demo.waffle web-built/future-abi.waffle
+          node packaging/check-cartridge-compatibility.mjs web-built/future-abi.waffle
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with: {name: future-abi-fixture, path: web-built/future-abi.waffle, if-no-files-found: error, retention-days: 1, compression-level: 0}
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with: {name: demo-cartridge, path: web-built/demo.waffle, if-no-files-found: error, retention-days: 1, compression-level: 0}
@@ -249,6 +256,8 @@ jobs:
         with: {distribution: temurin, java-version: 21}
       - uses: actions/download-artifact@v4
         with: {name: demo-cartridge, path: web-built}
+      - uses: actions/download-artifact@v4
+        with: {name: future-abi-fixture, path: web-built}
       - uses: actions/download-artifact@v4
         with: {pattern: native-*, merge-multiple: true}
       - name: Prepare APK inputs
