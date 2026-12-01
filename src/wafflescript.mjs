@@ -233,7 +233,7 @@ function parse(source,mode){
         const condition=expr();eol();
         row={op:'while',condition,body:body()};
         need('end');
-      }else if(peek()==='for'&&tokens[i+1]?.s==='each'){
+      }else if(peek()==='for'&&tokens[i+1]?.s==='each'&&tokens[i+2]?.s!=='from'){
         i+=2;
         if(eat('contact')){
           eol();row={op:'for_contact',body:body()};
@@ -249,6 +249,10 @@ function parse(source,mode){
           eol();row={op:'for_entity',by,match,clones,body:body()};
         }
         need('end');
+      }else if(peek()==='for'&&tokens[i+1]?.s!=='('){
+        i++;const name=id();need('from');const first=expr();need('to');const last=expr();
+        const step=eat('step')?expr():1;
+        eol();row={op:'for_range',name,first,last,step,body:body()};need('end');
       }else if(peek()==='repeat' && (tokens[i+1]?.s!=='(' || tokens[i+1].at>tokens[i].at+6)){
         i++;
         const times=expr();eol();row={op:'repeat',times,body:body()};need('end');
@@ -499,6 +503,11 @@ export function formatScript(script){
       if(b.op==='while'||b.op==='repeat'){
         lines.push(pad+b.op+' '+value(b.op==='repeat'?b.times:b.condition));body(b.body,n+1);
         lines.push(pad+'end');continue;
+      }
+      if(b.op==='for_range'){
+        lines.push(pad+'for '+b.name+' from '+value(b.first)+' to '+value(b.last)+
+          (b.step===undefined||b.step===1?'':' step '+value(b.step)));
+        body(b.body,n+1);lines.push(pad+'end');continue;
       }
       if(b.op==='for_contact'){
         lines.push(pad+'for each contact');body(b.body,n+1);

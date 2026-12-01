@@ -291,8 +291,16 @@ pub struct Exit {
     pub flag: Option<String>,
     pub when: bool,
     pub adjacent: bool,
+    #[serde(default, rename = "crossThrough")]
+    pub cross_through: bool,
     #[serde(default, rename = "seamSpan")]
     pub seam_span: Option<[i32; 3]>,
+}
+
+impl Exit {
+    pub(crate) fn includes(&self, along: f32) -> bool {
+        self.seam_span.is_none_or(|[_, start, end]| (start as f32..end as f32).contains(&along))
+    }
 }
 #[derive(Clone, Deserialize)]
 pub struct Room {

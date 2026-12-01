@@ -668,6 +668,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "ed25519-dalek",
+ "libm",
  "miniz_oxide 0.8.9",
  "naga",
  "num-bigint",

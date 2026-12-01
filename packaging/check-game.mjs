@@ -763,6 +763,52 @@ assert.equal(decodeSave(objects.save_game()).globals.crates_destroyed,'1');
 objects.free();
 console.log('Passed physical pushing, scripted impulses, damage, healing, and breakable entities');
 
+const checkpointProject={name:'Scripted checkpoints',start:'room',flags:{restore_on_damage:false},
+  sprites:{hero:{...objectArt,physics:{mode:'none',health:5}}},
+  rooms:{room:{cols:16,rows:12,view:'top_down',entities:[{sprite:'hero',name:'Hero',player:0,x:60,y:96}]}}};
+const checkpointScript=parseScript(`on a
+  set_position(100, 96)
+  checkpoint()
+end
+on b
+  set_position(150, 96)
+  damage_entity(entity.id, 1)
+end
+on x
+  damage_entity(entity.id, 10)
+end
+on menu
+  heal_entity(entity.id, 3)
+  flag.restore_on_damage = true
+end
+on take damage
+  if flag.restore_on_damage then
+    go_to_last_checkpoint()
+  end
+end
+on destroy
+  change global.defeats by 1
+end
+`);
+const checkpointCart=await compileProject('demo',{project:checkpointProject,scripts:new Map([['hero',checkpointScript]])});
+const checkpointRuntime=Runtime.from_cartridge(pack(checkpointCart));
+try{
+  const step=buttons=>{
+    const snapshot=decodeFrame(checkpointRuntime.step_buttons(buttons));
+    assert.deepEqual(snapshot.events.filter(event=>event.kind==='script_error'),[]);
+    const hero=player(snapshot);
+    return [hero.x,hero.health];
+  };
+  assert.deepEqual(step(16),[100,5]);
+  assert.deepEqual(step(32),[150,4]);
+  assert.deepEqual(step(64),[150,0],'Lethal damage stays at the point of impact');
+  assert.equal(decodeSave(checkpointRuntime.save_game()).globals.defeats,'1');
+  assert.deepEqual(step(128),[150,3],'Scripts can heal a defeated player');
+  assert.deepEqual(step(32),[100,5],'The damage handler explicitly restores the last checkpoint');
+  assert.equal(decodeSave(checkpointRuntime.save_game()).globals.defeats,undefined);
+}finally{checkpointRuntime.free();}
+console.log('Passed player defeat in place and explicit checkpoint restoration from a damage handler');
+
 const roomProject=structuredClone(source);
 roomProject.rooms.yard.script='scripts/rooms/yard.cbor';
 roomProject.rooms.yard.cameraZoom=1.25;

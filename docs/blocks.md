@@ -35,6 +35,7 @@
 | `force(x, y)` | Apply force X x Y y | 44 |
 | `give(item, count)` | Give item × count | 18 |
 | `give_player(item, player, count)` | Give item to player player count count | 34 |
+| `go_to_last_checkpoint()` | Go to last checkpoint | 32 |
 | `group_camera()` | Follow all players | 30 |
 | `heal_entity(entity, amount)` | Heal entity entity by amount | 89 |
 | `hide(label)` | Hide HUD element label | 22 |
@@ -52,7 +53,6 @@
 | `reset_room_camera()` | Reset room camera | 81 |
 | `reset_room_shader()` | Reset room shader | 83 |
 | `respawn_when(entity, flag, when)` | Entity entity respawns when flag is when | 66 |
-| `retry_checkpoint()` | Return to checkpoint | 32 |
 | `room(room)` | Go to room room | 8 |
 | `rotate_sprite(degrees)` | Rotate sprite by degrees° | 72 |
 | `say(text)` | Say text | 20 |
