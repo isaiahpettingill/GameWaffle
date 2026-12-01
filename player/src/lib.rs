@@ -65,7 +65,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -792,27 +792,41 @@ fn draw_weather<T: sdl3::render::RenderTarget>(
     shader: RoomShader,
     [w, h]: [u32; 2],
     tick: u64,
-    wind_direction: f32,
+    direction: Option<f32>,
     rectangles: &mut Vec<FRect>,
 ) -> Result<(), Error> {
-    if shader.kind == ShaderKind::Wind {
-        thread_local! { static WIND_VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
-        return WIND_VERTICES.with_borrow_mut(|vertices| {
+    let (limit, dx, dy, rgb) = match shader.kind {
+        ShaderKind::Snow => (80, 1, 1, [240, 246, 255]),
+        ShaderKind::Rain => (120, 1, 5, [177, 213, 245]),
+        ShaderKind::Wind => (0, 0, 0, [227, 240, 255]),
+        _ => return Ok(()),
+    };
+    let wind = shader.kind == ShaderKind::Wind;
+    if wind || direction.is_some() {
+        thread_local! { static WEATHER_VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        return WEATHER_VERTICES.with_borrow_mut(|vertices| {
             vertices.clear();
-            gamewaffle_runtime::weather::wind_strokes(w, h, tick as u32, wind_direction, shader.strength,
-                |[x0, y0, x1, y1], alpha| {
-                    let (dx, dy) = (x1 - x0, y1 - y0);
-                    let scale = 0.5 / dx.hypot(dy);
-                    let (nx, ny) = (-dy * scale, dx * scale);
-                    let a = [x0 + nx, y0 + ny];
-                    let b = [x0 - nx, y0 - ny];
-                    let c = [x1 - nx, y1 - ny];
-                    let d = [x1 + nx, y1 + ny];
-                    vertices.extend([a, b, c, a, c, d].map(|[x, y]| Vertex {
-                        position: FPoint::new(x, y), color: FColor::RGBA(0.89, 0.94, 1.0, alpha),
-                        tex_coord: FPoint::new(0.0, 0.0),
-                    }));
-                });
+            let [red, green, blue] = rgb.map(|value| f32::from(value) / 255.0);
+            let mut emit = |[x0, y0, x1, y1]: [f32; 4], alpha| {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                let scale = 0.5 / dx.hypot(dy);
+                let (nx, ny) = (-dy * scale, dx * scale);
+                let a = [x0 + nx, y0 + ny];
+                let b = [x0 - nx, y0 - ny];
+                let c = [x1 - nx, y1 - ny];
+                let d = [x1 + nx, y1 + ny];
+                vertices.extend([a, b, c, a, c, d].map(|[x, y]| Vertex {
+                    position: FPoint::new(x, y), color: FColor::RGBA(red, green, blue, alpha),
+                    tex_coord: FPoint::new(0.0, 0.0),
+                }));
+            };
+            let angle = direction.unwrap_or_default();
+            if wind {
+                gamewaffle_runtime::weather::wind_strokes(w, h, tick as u32, angle, shader.strength, &mut emit);
+            } else {
+                gamewaffle_runtime::weather::precipitation_strokes([w, h], tick as u32, angle, shader.strength,
+                    shader.kind == ShaderKind::Snow, &mut emit);
+            }
             if vertices.is_empty() { return Ok(()); }
             let blend = canvas.blend_mode();
             canvas.set_blend_mode(BlendMode::Blend);
@@ -822,11 +836,6 @@ fn draw_weather<T: sdl3::render::RenderTarget>(
             Ok(())
         });
     }
-    let (limit, dx, dy, rgb) = match shader.kind {
-        ShaderKind::Snow => (80, 1, 1, [240, 246, 255]),
-        ShaderKind::Rain => (120, 1, 5, [177, 213, 245]),
-        _ => return Ok(()),
-    };
     let count = (limit * u32::from(shader.strength)).div_ceil(100);
     if count == 0 {
         return Ok(());
@@ -958,7 +967,12 @@ fn draw<T: sdl3::render::RenderTarget>(
             overlays?;
         }
         if let Some(shader) = shader {
-            draw_weather(canvas, shader, [w, h], snapshot.tick, snapshot.room_settings.wind_direction.unwrap_or(0.0), rectangles)?;
+            let direction = if shader.kind == ShaderKind::Wind {
+                snapshot.room_settings.wind_direction
+            } else {
+                snapshot.room_settings.weather_direction
+            };
+            draw_weather(canvas, shader, [w, h], snapshot.tick, direction, rectangles)?;
         }
         draw_shapes(canvas, overlay(), scene_origin)?;
     }

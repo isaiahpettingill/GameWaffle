@@ -261,6 +261,7 @@ impl Program {
                 159 => "N",
                 160..=163 => "W",
                 164 => "WW",
+                165 => "NWW",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -800,7 +801,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 165] = [
+const HANDLERS: [Handler; 166] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -966,6 +967,7 @@ const HANDLERS: [Handler; 165] = [
     execute::<162>,
     execute::<163>,
     execute::<164>,
+    execute::<165>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -1100,7 +1102,7 @@ fn execute<const OP: u8>(
             );
             Ok(())
         }
-        74..=83 | 127..=129 | 154 | 162 | 164 => room_command::<OP>(i, m, cx),
+        74..=83 | 127..=129 | 154 | 162 | 164..=165 => room_command::<OP>(i, m, cx),
         84 | 99 => {
             let name = &program.names[i.args[0] as usize];
             if cx.runtime.game.events.contains(name.as_ref())
@@ -1960,7 +1962,7 @@ fn room_command<const OP: u8>(
     if runtime.room_script_id != Some(cx.id) && cx.id != 0 {
         return Err("Room controls require a room script");
     }
-    if matches!(OP, 82 | 83 | 164) && runtime.room_script_id != Some(cx.id) {
+    if matches!(OP, 82 | 83 | 164..=165) && runtime.room_script_id != Some(cx.id) {
         return Err("Room shaders require a room script");
     }
     let operand = i.args[0] as usize;
@@ -2028,26 +2030,39 @@ fn room_command<const OP: u8>(
             runtime.group_camera = room.group_camera_override.or(runtime.game_settings.group_camera).unwrap_or(room.group_camera);
             runtime.room_settings.zoom = room.camera_zoom;
         }
-        82 | 164 => {
-            let kind = if OP == 164 {
-                let direction = m.registers[operand].float();
-                if !direction.is_finite() { return Err("Wind direction must be finite"); }
-                runtime.room_settings.wind_direction = Some(direction.rem_euclid(360.0) as f32 % 360.0);
-                crate::ShaderKind::Wind
-            } else {
-                crate::ShaderKind::from_name(&m.program.names[operand]).ok_or("Choose a room shader preset")?
+        82 | 164 | 165 => {
+            use crate::ShaderKind;
+            let kind = if OP == 164 { ShaderKind::Wind } else {
+                ShaderKind::from_name(&m.program.names[operand]).ok_or("Choose a room shader preset")?
             };
-            let strength = m.registers[i.args[1] as usize]
+            let mut weather_direction = None;
+            if OP != 82 {
+                if !matches!(kind, ShaderKind::Wind | ShaderKind::Rain | ShaderKind::Snow) {
+                    return Err("Choose rain, snow, or wind");
+                }
+                let register = if OP == 164 { operand } else { i.args[1] as usize };
+                let direction = m.registers[register].float();
+                if !direction.is_finite() { return Err("Weather direction must be finite"); }
+                let direction = Some(direction.rem_euclid(360.0) as f32 % 360.0);
+                if kind == ShaderKind::Wind {
+                    runtime.room_settings.wind_direction = direction;
+                } else {
+                    weather_direction = direction;
+                }
+            }
+            let strength = m.registers[i.args[if OP == 165 { 2 } else { 1 }] as usize]
                 .float()
                 .clamp(0.0, 100.0)
                 .round() as u8;
             runtime.room_settings.shader = Some(crate::RoomShader { kind, strength });
+            runtime.room_settings.weather_direction = weather_direction;
             runtime.room_settings.shader_pipeline = None;
         }
         83 => {
             runtime.room_settings.shader = None;
             runtime.room_settings.shader_pipeline = None;
             runtime.room_settings.wind_direction = None;
+            runtime.room_settings.weather_direction = None;
         }
         127 => {
             let image = &m.program.names[operand];

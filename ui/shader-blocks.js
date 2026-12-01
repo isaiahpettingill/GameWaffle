@@ -68,7 +68,7 @@ export function registerShaderBlocks(registry, menu) {
         if(previous?.connection)input.connection.connect(previous.connection);
       }
     }
-    this.setTooltip('Use the starting values, edit a number, or plug in an expression. Wind direction is 0° right and 90° down. Speed 1× is normal. Tint channels run from 0 to 1.');
+    this.setTooltip('Use the starting values, edit a number, or plug in an expression. Direction is 0° right and 90° down. Speed 1× is normal. Tint channels run from 0 to 1.');
   },
   saveExtraState(){return {shader:this.getFieldValue('shader')};},
   loadExtraState(state){this.configureShader(state.shader);}

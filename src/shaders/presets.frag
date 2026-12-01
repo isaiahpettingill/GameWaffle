@@ -8,16 +8,49 @@ layout(std140, set = 3, binding = 0) uniform Parameters {
     float delta_time;
     int preset;
     float strength;
-    float spacing;
+    float spacing; // Also marks a saved explicit heading for profiles that have no spacing control.
     float speed;
     vec3 tint;
-    float radius; // Vignette radius or wind direction in degrees.
+    float radius; // Vignette radius or the directional presets' angle in degrees.
     vec2 room_origin;
     vec2 room_resolution;
 } params;
 
 float noise(vec2 p) {
     return fract(sin(dot(p,vec2(12.9898,78.233))) * 43758.5453);
+}
+
+vec2 heading(float degrees) {
+    float angle = radians(mod(degrees, 360.0));
+    return vec2(cos(angle), sin(angle));
+}
+
+vec2 headingWithDefault(float legacy) {
+    return heading(params.spacing == 0.0 ? legacy : params.radius);
+}
+
+vec2 litCoordinates(vec2 world, vec2 extent, vec2 direction) {
+    vec2 across = vec2(direction.y, -direction.x);
+    vec2 centered = world - 0.5 * extent;
+    return 0.5 + vec2(dot(centered, across), dot(centered, direction))
+        / vec2(dot(extent, abs(across)), dot(extent, abs(direction)));
+}
+
+float precipitationCoverage(vec2 world, bool rain) {
+    vec2 direction = headingWithDefault(rain ? 96.0 : 63.0);
+    vec2 across = vec2(direction.y, -direction.x);
+    vec2 size = rain ? vec2(9.0, 12.0) : vec2(9.0);
+    vec2 p = vec2(dot(world, across), dot(world, direction) - params.time * params.speed * (rain ? 228.0 : 80.0));
+    vec2 cell = floor(p / size);
+    float seed = noise(cell);
+    vec2 jitter = (vec2(noise(cell + vec2(1.0, 5.0)), noise(cell + vec2(6.0, 2.0))) - 0.5) * 3.0;
+    vec2 delta = mod(p, size) - 0.5 * size - jitter;
+    if (rain) {
+        float halfLength = 2.0 + 1.7 * seed;
+        return step(0.83, seed) * (1.0 - smoothstep(0.25, 0.9, abs(delta.x)))
+            * (1.0 - smoothstep(halfLength - 0.8, halfLength, abs(delta.y)));
+    }
+    return step(0.87, seed) * (1.0 - smoothstep(0.3, 1.15, length(delta)));
 }
 
 float windCoverage(vec2 position, float amount) {
@@ -29,8 +62,7 @@ float windCoverage(vec2 position, float amount) {
     vec2 gust = cell + vec2(floor(time) * 13.0, 0.0);
     float variation = noise(gust + vec2(9.0, 41.0));
     vec2 center = vec2(noise(gust + vec2(4.0, 21.0)), noise(gust + vec2(32.0, 6.0)));
-    float angle = radians(mod(params.radius, 360.0));
-    vec2 direction = vec2(cos(angle), sin(angle));
+    vec2 direction = heading(params.radius);
     vec2 local = mod(position, size) - size * 0.5 - (center - 0.5) * 8.0;
     local -= direction * (phase - 0.5) * (15.0 + 15.0 * amount);
     float halfLength = (8.0 + 7.0 * variation) * (0.65 + 0.35 * amount);
@@ -51,35 +83,37 @@ void main() {
     vec2 room_uv = world / extent;
     float amount = clamp(params.strength / 100.0, 0.0, 1.0);
     float spacing = max(2.0, params.spacing);
-    if (params.preset == 4)
-        at.x += sin(6.2831853 * (world.y / spacing + params.time * params.speed))
-            * (12.0 * amount / max(1.0,params.resolution.x));
+    if (params.preset == 4) {
+        vec2 direction = heading(params.radius);
+        float phase = dot(world, vec2(-direction.y, direction.x)) / spacing + params.time * params.speed;
+        at += direction * sin(6.2831853 * phase) * 12.0 * amount / max(vec2(1.0), params.resolution);
+    }
     vec4 color = texture(screen, at);
     vec2 pixel = floor(world);
     float coverage = 1.0;
-    if (params.preset == 1) {
-        coverage = step(spacing - 1.0, mod(pixel.y,spacing));
-    } else if (params.preset == 2) {
-        coverage = max(step(spacing - 1.0, mod(pixel.y,spacing)),step(spacing - 1.0,mod(pixel.x,spacing)));
+    if (params.preset == 1 || params.preset == 2) {
+        vec2 direction = heading(params.radius);
+        float row = dot(pixel, vec2(-direction.y, direction.x));
+        coverage = step(spacing - 1.0, mod(row, spacing));
+        if (params.preset == 2) {
+            coverage = max(coverage, step(spacing - 1.0, mod(dot(pixel, direction), spacing)));
+        }
     } else if (params.preset == 3) {
         coverage = smoothstep(clamp(params.radius / 100.0,0.0,0.95), 1.414, length(room_uv * 2.0 - 1.0));
     } else if (params.preset == 4) {
         coverage = 0.0;
     } else if (params.preset == 5) {
-        coverage = 0.14 + 0.70 * smoothstep(0.34,1.0,room_uv.y + 0.04 * sin(room_uv.x * 12.0 + params.time * params.speed));
+        vec2 fog = litCoordinates(world, extent, headingWithDefault(90.0));
+        coverage = 0.14 + 0.70 * smoothstep(0.34, 1.0, fog.y + 0.04 * sin(fog.x * 12.0 + params.time * params.speed));
     } else if (params.preset == 6) {
-        vec2 light = room_uv - vec2(0.22 + room_uv.y * 0.46,0.0);
-        coverage = exp(-160.0 * light.x * light.x) * (1.0 - 0.72 * room_uv.y);
+        vec2 light = litCoordinates(world, extent, headingWithDefault(65.0));
+        float offset = light.x - 0.45;
+        coverage = exp(-160.0 * offset * offset) * (1.0 - 0.72 * light.y);
     } else if (params.preset == 7) {
         vec2 delta = room_uv - vec2(0.25,0.27);
         coverage = 0.7 * exp(-600.0 * dot(delta,delta)) + 0.3 * exp(-90.0 * dot(delta,delta));
     } else if (params.preset >= 8 && params.preset <= 9) {
-        vec2 direction = params.preset == 9 ? vec2(-2.0,19.0) : vec2(3.0,6.0);
-        vec2 p = pixel - direction * floor(params.time * params.speed * 12.0);
-        vec2 cell = floor(p / 9.0), detail = mod(p,9.0);
-        float seed = noise(cell), start = 2.0 + floor(seed * 4.0);
-        coverage = step(0.87,seed) * step(abs(detail.x - start),0.5)
-            * step(abs(detail.y - start),params.preset == 9 ? 2.0 : 0.5);
+        coverage = precipitationCoverage(world, params.preset == 9);
     } else if (params.preset == 10) {
         coverage = windCoverage(world, amount);
     } else if (params.preset == 11) {

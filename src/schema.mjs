@@ -163,6 +163,7 @@ export const Blocks = {
   set_room_ambience: ['Set room ambience to %1 · if already playing %2', [['sound','text',''],['playback',['keep_playing','restart'],'keep_playing','optional']]],
   set_room_shader: ['Set room shader to %1 at %2% strength', [['shader',shaderPresets,'fog'],['strength','number',55]]],
   set_room_wind: ['Set wind direction to %1° at %2% strength', [['direction','number',0],['strength','number',55]]],
+  set_room_weather: ['Set %1 toward %2° at %3% strength', [['weather',['rain','snow','wind'],'rain'],['direction','number',90],['strength','number',55]]],
   reset_room_shader: ['Reset room shader', []],
   give: ['Give %1 × %2', [['item','text','coin'],['count','number',1,'optional']]],
   take: ['Remove %1 × %2', [['item','text','coin'],['count','number',1,'optional']]],
@@ -223,6 +224,7 @@ export const Opcodes = Object.freeze({
   set_air_drag:162,
   draw_z:163,
   set_room_wind:164,
+  set_room_weather:165,
   go_to_last_checkpoint:32,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
@@ -233,7 +235,7 @@ export const tileCommands=['set_tile_playback','set_tile_frame','advance_tile_fr
 export const gameCommands=['set_display_resolution','set_adaptive_display','set_default_camera','set_minimap','set_first_controller','set_split_screen'];
 export const gradientCommands=['set_background_gradient','set_gradient_axis','set_gradient_stop','set_gradient_focus','set_gradient_palette_color','clear_gradient_slot'];
 export const roomCommands = ['camera_follow_entity','camera_zoom','reset_room_camera','set_room_gravity','set_air_drag',
-  'set_room_background','set_room_background_image','draw_background_sprite','set_camera_bottom_inset','set_room_border','set_room_depth_sort','set_room_music','set_room_ambience','set_room_shader','set_room_wind','reset_room_shader',...gradientCommands];
+  'set_room_background','set_room_background_image','draw_background_sprite','set_camera_bottom_inset','set_room_border','set_room_depth_sort','set_room_music','set_room_ambience','set_room_shader','set_room_wind','set_room_weather','reset_room_shader',...gradientCommands];
 export const roomGenerationDeclarations=['dungeon_grid','dungeon_template','scroll_course','scroll_section'];
 export const roomGenerationCommands=['start_room_run','use_dungeon_door','set_room_scroll_speed','set_dungeon_auto_doors'];
 export const roomTrackCommands = ['set_room_music','set_room_ambience'];
@@ -253,7 +255,7 @@ export function commandScopeError(op,{gameScript,roomScript,tileScript,inertTile
   if(roomCommands.includes(op)&&roomScript===false)return 'Use '+op+' in a room script';
   if(gameScript&&gradientCommands.includes(op))return 'Use '+op+' in a Room script';
   if(gameScript&&op==='draw_background_sprite')return 'Use '+op+' in a Room script';
-  if(['set_room_shader','set_room_wind','reset_room_shader'].includes(op)&&gameScript)
+  if(['set_room_shader','set_room_wind','set_room_weather','reset_room_shader'].includes(op)&&gameScript)
     return 'Room shader commands belong in the Room script. Use Apply display shaders in order for Game postprocessing.';
   if(roomScript&&instanceCommands.has(op))return 'Use '+op+' in an entity or tile script';
   if(op==='delete_clone'&&(roomScript||tileScript))return 'Use Delete this clone in an entity script';

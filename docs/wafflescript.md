@@ -228,9 +228,9 @@ on tick
 end
 ```
 
-In **Room shaders**, use **Set wind direction … at … strength** to steer wind during play. Both inputs accept numeric expressions. `set_room_wind(135, 45)` sends gusts down and left at 45% strength. Angles wrap every 360°. Zero degrees points right and 90° points down. Set strength to `0` to hide the effect.
+In **Room shaders**, use **Set rain/snow/wind toward … at … strength** to steer weather during play. `set_room_weather("rain", 120, 55)` sends rain down and left at 55% strength. Direction and strength accept numeric expressions. Angles wrap every 360°. Zero degrees points right and 90° points down. Set strength to `0` to hide the weather. This block works in players that lack GPU shader pipelines.
 
-In a shader pipeline, use `shader("preset:wind", direction: global_real.wind_angle, strength: global_real.wind_strength)` to pass scripted values to the wind shader. Run the pipeline block again after changing the values.
+Shader passes for Rain, Snow, Wind, Fog, Volumetric lighting, Water ripple, Scanlines, and LCD grid expose **Direction (°)**. It steers weather, rotates the fog gradient and light beams, sets the direction of ripple distortion, or rotates the line pattern. For example, in **Apply background shaders in order**, write `shader("preset:rain", direction: global_real.rain_angle)`. Run the pipeline block again when the angle changes.
 
 Shader passes start with the selected preset's defaults. Strength is a percentage, speed `1` runs at the preset's normal rate, and tint channels run from `0` to `1`. Type a number or connect an expression to override a default.
 

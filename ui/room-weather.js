@@ -1,4 +1,4 @@
-import {wind_segments} from '../web-built/runtime/runtime.js';
+import {precipitation_segments,wind_segments} from '../web-built/runtime/runtime.js';
 
 const weather = {
   snow: [80,1,1,'240,246,255'],
@@ -7,26 +7,29 @@ const weather = {
 
 export function drawWeather(ctx,shader,width,height,tick,direction) {
   if(!shader.strength)return;
-  if(shader.kind==='wind'){
-    const segments=wind_segments(width,height,tick??0,direction??0,shader.strength);
-    const paths=Array.from({length:12},()=>new Path2D());
+  const wind=shader.kind==='wind';
+  const preset=weather[shader.kind];
+  if(wind||preset&&direction!=null){
+    const segments=wind?wind_segments(width,height,tick??0,direction??0,shader.strength):
+      precipitation_segments(width,height,tick??0,direction,shader.strength,shader.kind==='snow');
+    const paths=[];
     for(let i=0;i<segments.length;i+=5){
       const opacity=Math.round(segments[i+4]*20);
       if(opacity===0)continue;
-      paths[opacity].moveTo(segments[i],segments[i+1]);
-      paths[opacity].lineTo(segments[i+2],segments[i+3]);
+      const path=paths[opacity]??=new Path2D();
+      path.moveTo(segments[i],segments[i+1]);
+      path.lineTo(segments[i+2],segments[i+3]);
     }
     ctx.save();
     ctx.lineWidth=1;
-    ctx.strokeStyle='#e3f0ff';
-    for(let i=1;i<paths.length;i++){
+    ctx.strokeStyle=wind?'#e3f0ff':'rgb('+preset[3]+')';
+    paths.forEach((path,i)=>{
       ctx.globalAlpha=i/20;
-      ctx.stroke(paths[i]);
-    }
+      ctx.stroke(path);
+    });
     ctx.restore();
     return;
   }
-  const preset=weather[shader.kind];
   if(!preset)return;
   const [limit,dx,dy,rgb]=preset;
   const count=Math.ceil(limit*shader.strength/100);

@@ -9,6 +9,7 @@ const automatic=[
   {name:'room_origin',offset:48,kind:'float',lanes:2,automatic:'room_origin',hidden:true},
   {name:'room_resolution',offset:56,kind:'float',lanes:2,automatic:'room_resolution',hidden:true},
 ];
+const directions={scanlines:0,grid:0,ripple:0,fog:90,volumetric:65,snow:63,rain:96,wind:0};
 const presets=[
   ['tint',35,[0,0,0]], ['scanlines',35,[0,0,0],3], ['grid',35,[0,0,0],3],
   ['vignette',35,[0,0,0],null,null,55], ['ripple',35,null,32,1],
@@ -23,9 +24,11 @@ export const shaderPresets=Object.fromEntries(presets.map(([id,strength,tint,spa
       ...automatic,{name:'preset',offset:16,kind:'int',lanes:1,defaults:[index],hidden:true},
       scalar('strength',20,strength),
       ...(spacing==null?[]:[scalar('spacing',24,spacing)]),
+      // These presets have a nonzero heading and did not previously use offset 24.
+      ...(directions[id]?[{...scalar('has_direction',24,1),hidden:true}]:[]),
       ...(speed==null?[]:[scalar('speed',28,speed)]),
       ...(tint? [vector('tint',32,tint)]:[]),
-      ...(id==='wind'?[scalar('direction',44,0)]:radius==null?[]:[scalar('radius',44,radius)]),
+      ...(Object.hasOwn(directions,id)?[scalar('direction',44,directions[id])]:radius==null?[]:[scalar('radius',44,radius)]),
     ],
   },
 ]));

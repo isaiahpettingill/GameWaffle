@@ -15,7 +15,7 @@ import {shaderNodes,shaderTemplates,starterShader} from '../src/shader-graph.mjs
 import {shaderPalette} from '../ui/shader-palette.js';
 import {compileScript} from '../src/script.mjs';
 import {parseScript,formatScript} from '../src/wafflescript.mjs';
-import {Runtime,initSync,room_gradient_pixels,room_gradient_region,wind_segments} from '../web-built/runtime/runtime.js';
+import {Runtime,initSync,room_gradient_pixels,room_gradient_region,wind_segments,precipitation_segments} from '../web-built/runtime/runtime.js';
 
 const temporary=await mkdtemp(join(tmpdir(),'waffle-shaders-'));
 try{
@@ -162,6 +162,72 @@ end
     assert.ok(strong[i]-strong[i+2]>0,'a rightward gust trails to the left');
     assert.ok(rotated[i+1]-rotated[i+3]>0,'a downward gust trails upward');
     assert.equal(strong[i+4],rotated[i+4]);
+  }
+
+  const weatherRoom=parseScript(`on init
+  set_room_weather("rain", 0, 70)
+  apply_background_shaders
+    shader("preset:rain")
+  end
+end
+
+on a
+  local_real.angle = 135.5
+  set_room_weather("snow", 0 - local_real.angle, 60)
+  apply_background_shaders
+    shader("preset:rain", direction: local_real.angle)
+    shader("preset:snow", direction: 0)
+  end
+end
+
+on b
+  reset_room_shader()
+end
+`);
+  assert.deepEqual(parseScript(formatScript(weatherRoom)),weatherRoom);
+  const weatherCart=await compileProject(temporary,{project,scripts:new Map([['room:'+project.start,weatherRoom]]),store});
+  assert.equal(weatherCart.runtimeAbi,35);
+  for(const name of ['scanlines','grid','ripple','fog','volumetric','rain','snow','wind']){
+    const direction=weatherCart.shaderDefinitions['preset:'+name].parameters.find(parameter=>parameter.name==='direction');
+    assert.equal(direction.offset,44);
+  }
+  const weather=Runtime.from_cartridge(pack(weatherCart));
+  try{
+    const step=buttons=>{
+      const frame=decodeFrame(weather.step_buttons(buttons));
+      assert.deepEqual(frame.events.filter(event=>event.kind==='script_error'),[]);
+      return frame.roomSettings;
+    };
+    const floats=pass=>new Float32Array(Uint32Array.from(pass.uniforms).buffer);
+    const initial=step(0);
+    assert.equal(initial.weatherDirection,0);
+    assert.deepEqual(initial.shader,{kind:'rain',strength:70});
+    assert.equal(floats(initial.backgroundShaders[0])[11],96);
+    const steered=step(16);
+    assert.equal(steered.weatherDirection,224.5);
+    assert.deepEqual(steered.shader,{kind:'snow',strength:60});
+    assert.deepEqual(steered.backgroundShaders.map(pass=>floats(pass)[11]),[135.5,0]);
+    assert.deepEqual(steered.backgroundShaders.map(pass=>floats(pass)[6]),[1,1],'Explicit 0° is distinct from an older save with no heading');
+    const save=weather.save_game();
+    assert.equal(step(32).weatherDirection,undefined);
+    weather.load_game(save);
+    assert.equal(decodeFrame(weather.snapshot()).roomSettings.weatherDirection,224.5);
+  }finally{weather.free();}
+
+  for(const snow of [false,true]){
+    const horizontal=precipitation_segments(320,180,0,180,100,snow);
+    const vertical=precipitation_segments(320,180,0,90,100,snow);
+    const next=precipitation_segments(320,180,1,90,100,snow);
+    assert.equal(horizontal.length,(snow?80:120)*5);
+    assert.equal(precipitation_segments(320,180,0,0,0,snow).length,0);
+    for(let i=0;i<horizontal.length;i+=5){
+      assert.equal(horizontal[i+1],horizontal[i+3]);
+      assert.ok(horizontal[i]<horizontal[i+2]);
+      assert.equal(vertical[i],vertical[i+2]);
+      assert.ok(vertical[i+1]>vertical[i+3]);
+      assert.equal(next[i],vertical[i]);
+      assert.ok(next[i+1]>vertical[i+1] || vertical[i+1]>180,'Fall down, wrapping beyond the view');
+    }
   }
 
   project.shaders.created_shader={title:'Created in Studio',source:'assets/shaders/created_shader.spv',graph};

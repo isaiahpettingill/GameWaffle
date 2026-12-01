@@ -48,6 +48,37 @@ pub fn wind_strokes(
     }
 }
 
+/// Emit short screen-space trails for rain, or one-pixel flakes for snow.
+pub fn precipitation_strokes(
+    size: [u32; 2],
+    tick: u32,
+    angle: f32,
+    strength: u8,
+    snow: bool,
+    mut emit: impl FnMut([f32; 4], f32),
+) {
+    let strength = strength.min(100);
+    let limit = if snow { 80_u32 } else { 120 };
+    let count = (limit * u32::from(strength)).div_ceil(100);
+    let opacity = f32::from(65 + u16::from(strength) * 110 / 100) / 255.0;
+    let (dy, dx) = f64::from(angle).to_radians().sin_cos();
+    let extent = size.map(|axis| f64::from(axis) + 16.0);
+    for i in 0..count {
+        let seed = i * 7 + 3;
+        let travel = f64::from(tick) * f64::from(sample(seed + 2) + if snow { 0.6 } else { 4.0 });
+        let wrap = |axis: usize, offset: f64, seed| {
+            (f64::from(sample(seed)) * extent[axis] + offset).rem_euclid(extent[axis]) as f32 - 8.0
+        };
+        let x = wrap(0, dx * travel, seed);
+        let y = wrap(1, dy * travel, seed + 1);
+        let length = if snow { 1 + i % 2 } else { 5 + i % 4 } as f32;
+        emit(
+            [x, y, x - dx as f32 * length, y - dy as f32 * length],
+            opacity,
+        );
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn wind_segments(width: u32, height: u32, tick: u32, angle: f32, strength: u8) -> Vec<f32> {
@@ -55,5 +86,29 @@ pub fn wind_segments(width: u32, height: u32, tick: u32, angle: f32, strength: u
     wind_strokes(width, height, tick, angle, strength, |line, alpha| {
         segments.extend([line[0], line[1], line[2], line[3], alpha]);
     });
+    segments
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn precipitation_segments(
+    width: u32,
+    height: u32,
+    tick: u32,
+    angle: f32,
+    strength: u8,
+    snow: bool,
+) -> Vec<f32> {
+    let mut segments = Vec::new();
+    precipitation_strokes(
+        [width, height],
+        tick,
+        angle,
+        strength,
+        snow,
+        |line, alpha| {
+            segments.extend([line[0], line[1], line[2], line[3], alpha]);
+        },
+    );
     segments
 }

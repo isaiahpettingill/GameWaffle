@@ -37,7 +37,7 @@ const groups = {
   background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','draw_background_sprite',...gradientCommands]},
   looks: {name:'Appearance',color:'#6a499c',commands:['animate','animate_once','flip_sprite_x','flip_sprite_y','set_sprite_rotation',
     'rotate_sprite','set_sprite_shadow','set_entity_layer','set_room_depth_sort','burst','burst_at','emit','set_emitter','emit_for','stop_fx']},
-  shaders: {name:'Shaders',color:'#805584',commands:['set_room_shader','set_room_wind','reset_room_shader']},
+  shaders: {name:'Shaders',color:'#805584',commands:['set_room_shader','set_room_weather','reset_room_shader']},
   sound: {name:'Sound',color:'#885268',commands:['sound','stop_sound','set_room_music','set_room_ambience']},
   display: {name:'Display',color:'#345d79',commands:['set_display_resolution','set_adaptive_display']},
   drawing: {name:'Drawing',color:'#594aad',commands:drawingCommands},
@@ -50,7 +50,7 @@ const entityFieldTypes={integer:0,real:{real:0},boolean:false,string:''};
 const entityFieldCommand='waffle_set_entity_field',entityTagCommand='waffle_edit_entity_tag';
 const entityFieldKind=Object.fromEntries(Object.keys(entityFieldTypes).map(kind=>['set_entity_'+kind,kind]));
 const entityTagAction={add_component:'Add',remove_component:'Remove'};
-const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'combat',retry_checkpoint:'world',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
+const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'combat',retry_checkpoint:'world',set_room_wind:'shaders',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
   dungeon_grid:'events',dungeon_template:'events',scroll_course:'events',scroll_section:'events',
   ...Object.fromEntries(legacyInventory.map(id=>[id,'collections'])),
   ...Object.fromEntries([...Object.keys(entityFieldKind),...Object.keys(entityTagAction)].map(id=>[id,'entities'])),
@@ -78,6 +78,7 @@ const statementLabels={
   draw_text:'HUD text %2\nnamed %1 in %3\nat %4 · X %5 Y %6',
   set_room_shader:'Set shader to %1\nat %2% strength',
   set_room_wind:'Set wind direction to %1°\nat %2% strength',
+  set_room_weather:'Set %1 toward %2°\nat %3% strength',
   set_health_bar:'Show health bar %1\nfill %2 · background %3',
   push_entity:'Push %1\nwith impulse X %2 Y %3',
   fire_projectile:'Fire %1 toward %2\nat speed %3 with %4 damage',
