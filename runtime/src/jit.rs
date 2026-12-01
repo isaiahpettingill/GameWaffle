@@ -1,5 +1,8 @@
 use std::{cell::{Cell, OnceCell}, collections::HashMap, rc::Rc};
 
+#[cfg(target_arch = "wasm32")]
+mod integer_wasm;
+
 pub const SUPPORTED: bool = cfg!(any(
     target_arch = "wasm32",
     all(any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -27,6 +30,27 @@ impl Op {
 }
 
 #[derive(Clone, Copy)]
+pub enum IntOp {
+    Add, Subtract, Multiply, And, Or, Xor, Not, Copy,
+    Eq, Lt, Le, Ne, Gt, Ge,
+}
+
+impl IntOp {
+    pub fn from_bytecode(op: u16) -> Option<Self> {
+        Some(match op {
+            0 => Self::Add, 1 => Self::Subtract, 2 => Self::Multiply,
+            5 => Self::Eq, 6 => Self::Lt, 7 => Self::Le,
+            11 => Self::Ne, 12 => Self::Gt, 13 => Self::Ge,
+            34 => Self::And, 35 => Self::Or, 36 => Self::Xor,
+            37 => Self::Not, 41 => Self::Copy,
+            _ => return None,
+        })
+    }
+
+    pub fn unary(self) -> bool { matches!(self, Self::Not | Self::Copy) }
+}
+
+#[derive(Clone, Copy)]
 pub enum Step {
     Real {
         dst: u16,
@@ -38,6 +62,13 @@ pub enum Step {
         rhs: u16,
         op: Op,
     },
+    Integer { dst: u16, value: i64 },
+    IntMath { dst: u16, lhs: u16, rhs: u16, op: IntOp },
+    Guard { test: u16 },
+}
+
+impl Step {
+    fn integer(self) -> bool { matches!(self, Self::Integer { .. } | Self::IntMath { .. } | Self::Guard { .. }) }
 }
 
 #[derive(Clone, Copy)]
@@ -79,11 +110,17 @@ impl Cache {
 }
 
 impl Region {
+    pub fn integer(&self) -> bool { self.steps[0].integer() }
+
     pub fn new(steps: Vec<Step>, inputs: Vec<u16>, outputs: Vec<u16>) -> Self {
         let signature = steps.iter().map(|step| match *step {
             Step::Real { dst, value } => [u64::from(dst), value.to_bits()],
             Step::Math { dst, lhs, rhs, op } => [u64::from(dst) | 1 << 16,
                 u64::from(lhs) | u64::from(rhs) << 16 | (op as u64) << 32],
+            Step::Integer { dst, value } => [u64::from(dst) | 2 << 16, value as u64],
+            Step::IntMath { dst, lhs, rhs, op } => [u64::from(dst) | 3 << 16,
+                u64::from(lhs) | u64::from(rhs) << 16 | (op as u64) << 32],
+            Step::Guard { test } => [u64::from(test) | 4 << 16, 0],
         }).collect();
         Self {
             steps: steps.into_boxed_slice(),
@@ -107,7 +144,7 @@ impl Region {
         }
     }
 
-    pub fn run(&self, registers: &mut [f64; 64], cache: &mut Cache) -> bool {
+    pub fn run(&self, registers: &mut [u64; 64], cache: &mut Cache) -> bool {
         if let Some(compiled) = self.compiled.get() {
             return compiled.as_ref().is_some_and(|code| code.run(registers));
         }
@@ -188,16 +225,16 @@ fn use_precompiled<'a>(module: &[u8], regions: impl Iterator<Item = &'a Region>)
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod backend {
-    use super::{Op, Step, math_pair};
+    use super::{IntOp, Op, Step, math_pair};
     use cranelift_codegen::ir::{
-        AbiParam, Function, InstBuilder, MemFlagsData, UserFuncName, condcodes::FloatCC, types,
+        AbiParam, Function, InstBuilder, MemFlagsData, UserFuncName, condcodes::{FloatCC, IntCC}, types,
     };
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_jit::{JITBuilder, JITModule};
     use cranelift_module::{FuncId, Module, default_libcall_names};
     use std::rc::Rc;
 
-    type Run = unsafe extern "C" fn(*mut f64) -> i32;
+    type Run = unsafe extern "C" fn(*mut u64) -> i32;
 
     struct ModuleMemory(Option<JITModule>);
 
@@ -252,6 +289,12 @@ mod backend {
             builder.switch_to_block(entry);
             builder.seal_block(entry);
             let memory = builder.block_params(entry)[0];
+            if steps.first()?.integer() {
+                build_integer(&mut builder, memory, steps);
+                builder.finalize(module.target_config());
+                module.define_function(id, &mut context).ok()?;
+                return Some(id);
+            }
             let mut values = [None; 64];
             let mut valid = builder.ins().iconst(types::I8, 1);
             let limit = builder.ins().f64const(f64::MAX);
@@ -320,12 +363,13 @@ mod backend {
                         valid = builder.ins().band(valid, finite);
                         (dst, result)
                     }
+                    _ => unreachable!("mixed kernel types"),
                 };
                 values[dst as usize] = Some(result);
             }
             let mut written = [false; 64];
             for &step in steps.iter().rev() {
-                let (Step::Real { dst, .. } | Step::Math { dst, .. }) = step;
+                let (Step::Real { dst, .. } | Step::Math { dst, .. }) = step else { unreachable!() };
                 if !std::mem::replace(&mut written[dst as usize], true) {
                     builder.ins().store(
                         MemFlagsData::trusted(),
@@ -342,17 +386,76 @@ mod backend {
             Some(id)
         }
 
-        pub fn run(&self, registers: &mut [f64; 64]) -> bool {
-            // The kernel accesses only the 64 validated f64 register slots.
+        pub fn run(&self, registers: &mut [u64; 64]) -> bool {
+            // The kernel accesses only the 64 validated 64-bit register slots.
             unsafe { (self.run)(registers.as_mut_ptr()) != 0 }
         }
     }
 
+    fn build_integer(builder: &mut FunctionBuilder<'_>, memory: cranelift_codegen::ir::Value, steps: &[Step]) {
+        let mut values = [None; 64];
+        let mut written = [false; 64];
+        let mut valid = builder.ins().iconst(types::I8, 1);
+        for &step in steps {
+            let mut read = |reg: u16| *values[reg as usize].get_or_insert_with(|| {
+                builder.ins().load(types::I64, MemFlagsData::trusted(), memory, i32::from(reg) * 8)
+            });
+            let (dst, value) = match step {
+                Step::Integer { dst, value } => (dst, builder.ins().iconst(types::I64, value)),
+                Step::Guard { test } => {
+                    let value = read(test);
+                    let passes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
+                    valid = builder.ins().band(valid, passes);
+                    continue;
+                }
+                Step::IntMath { dst, lhs, rhs, op } => {
+                    let lhs = read(lhs);
+                    let rhs = if op.unary() { lhs } else { read(rhs) };
+                    let value = match op {
+                        IntOp::Add | IntOp::Subtract | IntOp::Multiply => {
+                            let (result, overflow) = match op {
+                                IntOp::Add => builder.ins().sadd_overflow(lhs, rhs),
+                                IntOp::Subtract => builder.ins().ssub_overflow(lhs, rhs),
+                                _ => builder.ins().smul_overflow(lhs, rhs),
+                            };
+                            let fits = builder.ins().icmp_imm_u(IntCC::Equal, overflow, 0);
+                            valid = builder.ins().band(valid, fits);
+                            result
+                        }
+                        IntOp::And => builder.ins().band(lhs, rhs),
+                        IntOp::Or => builder.ins().bor(lhs, rhs),
+                        IntOp::Xor => builder.ins().bxor(lhs, rhs),
+                        IntOp::Not => builder.ins().bnot(lhs),
+                        IntOp::Copy => lhs,
+                        _ => {
+                            let cc = match op {
+                                IntOp::Eq => IntCC::Equal, IntOp::Ne => IntCC::NotEqual,
+                                IntOp::Lt => IntCC::SignedLessThan, IntOp::Le => IntCC::SignedLessThanOrEqual,
+                                IntOp::Gt => IntCC::SignedGreaterThan, IntOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                                _ => unreachable!(),
+                            };
+                            let flag = builder.ins().icmp(cc, lhs, rhs);
+                            builder.ins().uextend(types::I64, flag)
+                        }
+                    };
+                    (dst, value)
+                }
+                _ => unreachable!("mixed kernel types"),
+            };
+            values[dst as usize] = Some(value);
+            written[dst as usize] = true;
+        }
+        for (reg, value) in values.into_iter().enumerate().filter(|(reg, _)| written[*reg]) {
+            builder.ins().store(MemFlagsData::trusted(), value.unwrap(), memory, reg as i32 * 8);
+        }
+        let valid = builder.ins().uextend(types::I32, valid);
+        builder.ins().return_(&[valid]);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod backend {
-    use super::{Op, Step, math_pair};
+    use super::{Op, Step, integer_wasm, math_pair};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(inline_js = r#"
@@ -389,9 +492,9 @@ export function waffleRemoveKernel(index, table) {
     }
 
     pub struct Code(u32);
-    type Run = unsafe extern "C" fn(*mut f64) -> i32;
+    type Run = unsafe extern "C" fn(*mut u64) -> i32;
 
-    fn unsigned(mut value: usize, out: &mut Vec<u8>) {
+    pub(super) fn unsigned(mut value: usize, out: &mut Vec<u8>) {
         while value >= 128 {
             out.push((value as u8 & 0x7f) | 0x80);
             value >>= 7;
@@ -425,6 +528,7 @@ export function waffleRemoveKernel(index, table) {
     }
 
     fn encode_body(steps: &[Step], simd: bool) -> Vec<u8> {
+        if steps.first().is_some_and(|step| step.integer()) { return integer_wasm::encode(steps); }
         let vector = simd && steps.windows(2).any(|pair| math_pair(pair).is_some());
         let mut body = if vector { vec![2, 1, 0x7c, 1, 0x7b] } else { vec![1, 1, 0x7c] };
         let mut remaining = steps;
@@ -486,6 +590,7 @@ export function waffleRemoveKernel(index, table) {
                     checked_store(&mut body, dst);
                     continue;
                 }
+                _ => unreachable!("mixed kernel types"),
             };
             body.extend([0x39, 3]); // f64.store align=8
             unsigned(usize::from(dst) * 8, &mut body);
@@ -547,7 +652,7 @@ export function waffleRemoveKernel(index, table) {
             (indices.len() == count).then(|| indices.into_iter().map(Self).collect())
         }
 
-        pub fn run(&self, registers: &mut [f64; 64]) -> bool {
+        pub fn run(&self, registers: &mut [u64; 64]) -> bool {
             // The Wasm function pointer is the checked table index installed by compile.
             // Rust emits call_indirect for this call, with no JavaScript on dispatch.
             let run = unsafe { std::mem::transmute::<usize, Run>(self.0 as usize) };
@@ -582,7 +687,7 @@ mod backend {
         pub fn compile_batch(_: &[&[Step]]) -> Option<Vec<Self>> {
             None
         }
-        pub fn run(&self, _: &mut [f64; 64]) -> bool {
+        pub fn run(&self, _: &mut [u64; 64]) -> bool {
             false
         }
     }
@@ -605,13 +710,32 @@ mod tests {
         assert!(math_pair(&dependent).is_none());
         let mut batch = backend::Code::compile_batch(&[&independent, &dependent]).unwrap();
         let second = batch.pop().unwrap();
-        let mut registers = [0.;64];
-        registers[..4].copy_from_slice(&[1., 2., 3., 4.]);
+        let mut registers = [0; 64];
+        registers[..4].copy_from_slice(&[1.0f64, 2., 3., 4.].map(f64::to_bits));
         assert!(batch[0].run(&mut registers));
-        assert_eq!(registers[4..6], [4., 6.]);
+        assert_eq!(registers[4..6], [4.0f64, 6.].map(f64::to_bits));
         drop(batch);
         assert!(second.run(&mut registers));
-        assert_eq!(registers[4..6], [4., 8.]);
+        assert_eq!(registers[4..6], [4.0f64, 8.].map(f64::to_bits));
+    }
+
+    #[test]
+    fn native_integer_guards_preserve_exact_arithmetic() {
+        let code = backend::Code::compile(&[
+            Step::Integer { dst: 1, value: -2 },
+            Step::IntMath { dst: 2, lhs: 0, rhs: 1, op: IntOp::Multiply },
+            Step::IntMath { dst: 3, lhs: 2, rhs: 1, op: IntOp::Lt },
+            Step::Guard { test: 3 },
+        ]).unwrap();
+        let mut registers = [0; 64];
+        registers[0] = 3;
+        assert!(code.run(&mut registers));
+        assert_eq!(registers[2] as i64, -6);
+        assert_eq!(registers[3], 1);
+        registers[0] = 1;
+        assert!(!code.run(&mut registers), "branch leaves the trace");
+        registers[0] = i64::MIN as u64;
+        assert!(!code.run(&mut registers), "signed multiply overflows");
     }
 
     #[test]
@@ -632,17 +756,17 @@ mod tests {
             },
         ])
         .expect("Cranelift kernel");
-        let mut registers = [0.0; 64];
-        registers[0] = 4.0;
+        let mut registers = [0; 64];
+        registers[0] = 4.0f64.to_bits();
         assert!(code.run(&mut registers));
-        assert_eq!(registers[2], 8.0);
-        assert_eq!(registers[3], 0.25);
+        assert_eq!(registers[2], 8.0f64.to_bits());
+        assert_eq!(registers[3], 0.25f64.to_bits());
         for zero in [0.0, -0.0] {
-            registers[0] = zero;
+            registers[0] = f64::to_bits(zero);
             assert!(code.run(&mut registers));
-            assert_eq!(registers[3].to_bits(), 0.0f64.to_bits());
+            assert_eq!(registers[3], 0.0f64.to_bits());
         }
-        registers[0] = f64::MAX;
+        registers[0] = f64::MAX.to_bits();
         assert!(!code.run(&mut registers));
     }
 }
