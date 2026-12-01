@@ -320,6 +320,28 @@ In new projects, `apply_gravity` is an error if the entity explicitly selects **
 
 Existing projects keep their original behavior. To adopt these rules in an existing or hand-authored project, set `"physicsModel": "collider"` in the project file and resolve any conflicting properties. This does not change the project's units.
 
+### Match
+
+Use `match` to choose one stack of commands based on a value. The value is evaluated once. Arms run in order, and only the first matching arm runs. Patterns can be integer, real, boolean, or string literals, or `const.name`. A pattern must have the same type as the value. Separate alternatives with `|`. An optional `_` arm must come last and runs if nothing else matches.
+
+```wafflescript
+on tick
+  match global.mode {
+    0 => {
+      show_menu("title")
+    },
+    1 | 2 => {
+      change global.elapsed by 1
+    },
+    _ => {
+      return
+    },
+  }
+end
+```
+
+In Blockly, open **Control → Match**. Connect the value, use **+** to add an arm, edit its pattern, and attach its command stack. Match is a statement, not an expression. It does not add a runtime ABI requirement.
+
 ### Early exits and loops
 
 Use **Return** in **Control** to exit the current event or procedure. When a procedure returns, its caller continues at the next statement. In a `repeat` or `while` loop, **Break** exits the nearest loop and **Continue** skips to its next iteration. In a counted loop, a skipped iteration still counts toward the total.

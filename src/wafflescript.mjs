@@ -22,8 +22,11 @@ function readDetachedBlocks(source){
 }
 function error(message,from,to){throw Object.assign(Error(message),{from,to});}
 
-export function parseScript(source){
-  const pattern = /[ \t\r]*(?:#[^\n]*|(\n|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n\r])*`|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|<=|>=|==|!=|.))?/y;
+export const parseMatchPatterns=source=>parse(source,true);
+export const parseScript=source=>parse(source,false);
+
+function parse(source,patternsOnly){
+  const pattern = /[ \t\r]*(?:#[^\n]*|(\n|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n\r])*`|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|<=|>=|==|!=|=>|.))?/y;
   const tokens=[];
   while(pattern.lastIndex<source.length){
     const match=pattern.exec(source);
@@ -128,13 +131,52 @@ export function parseScript(source){
     }
     return value!==null && typeof value==='object'?mark(value,start):value;
   }
+  function matchPatterns(){
+    if(eat('_'))return null;
+    const patterns=[];
+    do {
+      const at=tokens[i]?.at??source.length;
+      const pattern=expr();
+      if(!constantType(pattern)&&pattern?.constant==null)
+        error('Use a literal or a const for a match pattern',at,tokens[i-1]?.at+tokens[i-1]?.s.length);
+      patterns.push(pattern);
+    }while(eat('|'));
+    return patterns;
+  }
+  if(patternsOnly){
+    const patterns=matchPatterns();
+    if(peek()!==undefined)fail('Separate match patterns with |');
+    return patterns;
+  }
+  function matchBlock(){
+    const subject=expr();need('{');eol();
+    const arms=[];
+    while(!eat('}')){
+      if(arms.some(arm=>arm.patterns===null))fail('The wildcard arm must come last');
+      const at=tokens[i]?.at??source.length;
+      const patterns=matchPatterns();need('=>');need('{');
+      while(eat('\n')){}
+      const statements=body();need('}');eat(',');
+      arms.push(mark({patterns,body:statements},at));
+      if(peek()!=='}')eol();
+    }
+    if(!arms.length)fail('Add at least one match arm');
+    return {op:'match',subject,arms};
+  }
+  function matchHeader(){
+    if(peek()!=='match')return false;
+    for(let next=i+1;next<tokens.length&&tokens[next].s!=='\n';next++){
+      if(tokens[next].s==='{')return true;
+    }
+    return !['(','.'].includes(tokens[i+1]?.s);
+  }
   function body(){
     const rows=[];
     function branch(start){
       const condition=expr();eat('then');eol();
       return mark({op:'if',condition,body:body()},start);
     }
-    while(peek()!==undefined && !['end','else','elif'].includes(peek())){
+    while(peek()!==undefined && !['end','else','elif','}'].includes(peek())){
       const start=tokens[i].at;let row;
       if(peek()==='init_properties'&&tokens[i+1]?.s==='\n'){
         i++;eol();row={op:'init_properties',body:body()};need('end');
@@ -163,6 +205,8 @@ export function parseScript(source){
           if(passes.length>8)fail('Use up to eight passes in a pipeline');
         }
         row={op,passes};
+      }else if(matchHeader()){
+        i++;row=matchBlock();
       }else if(eat('if')){
         row=branch(start);
         let tail=row;
@@ -197,7 +241,7 @@ export function parseScript(source){
       }else if(controlTransfers.includes(peek())){
         const op=id();
         if(eat('('))need(')');
-        if(peek()!==undefined&&peek()!=='\n')fail('Use '+op+' without a value');
+        if(peek()!==undefined&&!['\n','}'].includes(peek()))fail('Use '+op+' without a value');
         row={op};
       }else if(peek()==='change' && scopes.includes(tokens[i+1]?.s) && tokens[i+2]?.s==='.'){
         i++;
@@ -224,7 +268,7 @@ export function parseScript(source){
           }else row={op:'call',name,args:values};
         }
       }
-      rows.push(mark(row,start));eol();
+      rows.push(mark(row,start));if(peek()!=='}')eol();
     }
     return rows;
   }
@@ -364,6 +408,7 @@ function value(v){
   if(binaryMath.includes(v.calc))return 'math.'+v.calc+'('+value(v.left)+', '+value(v.right)+')';
   return '('+value(v.left)+' '+operators[v.calc]+' '+value(v.right)+')';
 }
+export const formatMatchPatterns=patterns=>patterns===null?'_':patterns.map(value).join(' | ');
 const constantLines=constants=>Object.entries(constants??{}).map(([name,literal])=>'const '+formatName(name)+' = '+value(literal));
 export function replaceScriptConstants(source,script,constants){
   const ranges=constantLocations.get(script)??[];
@@ -407,6 +452,15 @@ export function formatScript(script){
         }
         if(otherwise){lines.push(pad+'else');body(otherwise,n+1);}
         lines.push(pad+'end');continue;
+      }
+      if(b.op==='match'){
+        lines.push(pad+'match '+value(b.subject)+' {');
+        for(const arm of b.arms){
+          lines.push(pad+'  '+formatMatchPatterns(arm.patterns)+' => {');
+          body(arm.body,n+2);
+          lines.push(pad+'  },');
+        }
+        lines.push(pad+'}');continue;
       }
       if(b.op==='while'||b.op==='repeat'){
         lines.push(pad+b.op+' '+value(b.op==='repeat'?b.times:b.condition));body(b.body,n+1);

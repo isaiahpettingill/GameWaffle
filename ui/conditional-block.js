@@ -5,7 +5,7 @@ const icon=path=>'data:image/svg+xml,'+encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="'+path+
   '" fill="none" stroke="white" stroke-linecap="round" stroke-width="1.5"/></svg>'
 );
-const plus=icon('M4 8h8M8 4v8'),minus=icon('M4 8h8');
+export const plus=icon('M4 8h8M8 4v8'),minus=icon('M4 8h8');
 export const branchCondition=id=>'elif_condition_'+id;
 export const branchBody=id=>'elif_body_'+id;
 

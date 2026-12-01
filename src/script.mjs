@@ -67,7 +67,7 @@ export function routineNameError(name){
   return scriptNameError(name)??(name==='item_key'?'item_key is reserved for item references':undefined);
 }
 const quotedUnqualifiedNames=new Set(['true','false','none','not','and','or','R','controller_connected','if','while','repeat',
-  'end','else','elif','wait','wait_seconds','init_properties','apply_shaders','apply_background_shaders',...controlTransfers]);
+  'end','else','elif','match','wait','wait_seconds','init_properties','apply_shaders','apply_background_shaders',...controlTransfers]);
 export function formatName(name,unqualified=false){
   if(variableName(name)&&(!unqualified||!quotedUnqualifiedNames.has(name)))return name;
   return '`'+name.replace(/[`\\]/g,char=>'\\'+char)+'`';
@@ -455,6 +455,47 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
       if (toInteger.includes(name)||name==='to_integer') return 'integer';
       return type;
     }
+    function compileMatch(block,depth,flow){
+      if(!Array.isArray(block.arms)||!block.arms.length)throw Error('Add at least one match arm');
+      const subject=63-repeatDepth;
+      const type=expression(block.subject,0,depth+1);
+      const identity=type==='string'?'':type==='real'?{real:0}:0;
+      expression(identity,1,depth+1);
+      emit(commands.calc,subject,operations.indexOf('add'),0,1);
+      repeatDepth++;
+      const endTargets=[];
+      for(const [index,arm] of block.arms.entries()){
+        enter(depth);
+        current=arm;
+        const {patterns}=arm;
+        if(patterns===null){
+          if(index!==block.arms.length-1)throw Error('The wildcard arm must come last');
+          sequence(arm.body,depth+1,flow);
+          break;
+        }
+        if(!Array.isArray(patterns)||!patterns.length)throw Error('Supply a match pattern or _');
+        const bodyTargets=[];
+        let nextArm;
+        for(const [number,pattern] of patterns.entries()){
+          if(!constantType(pattern)&&!(pattern&&Object.keys(pattern).length===1&&typeof pattern.constant==='string'))
+            throw Error('Use a literal or a const for a match pattern');
+          if(expression(pattern,0,depth+1)!==type)throw Error('Match patterns must have the same type as the matched value ('+type+')');
+          emit(commands.calc,0,operations.indexOf('equal'),subject,0);
+          emit(commands.branch,0,0,0);
+          nextArm=bytes.length-2;
+          if(number+1<patterns.length){
+            bodyTargets.push(jumpLater());
+            patch(nextArm,bytes.length);
+          }
+        }
+        patchAll(bodyTargets);
+        sequence(arm.body,depth+1,flow);
+        if(index+1<block.arms.length)endTargets.push(jumpLater());
+        patch(nextArm,bytes.length);
+      }
+      patchAll(endTargets);
+      repeatDepth--;
+    }
     function compileLoopBody(list,depth,flow){
       const loop={breaks:[],continues:[]};
       sequence(list,depth,{...flow,loop});
@@ -493,6 +534,8 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           }
           requireType(actual,type,'Variable '+block.name,0);
           emit(commands.store,variableScope,...word(named(block.name,block.scope)),0);
+        } else if (block.op === 'match') {
+          compileMatch(block,depth,flow);
         } else if (block.op === 'if') {
           const {branches,otherwise}=conditionalBranches(block);
           const endTargets=[];

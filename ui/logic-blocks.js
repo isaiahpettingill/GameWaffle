@@ -331,4 +331,4 @@ export function numericSlot(value,fallback,imports){
   return state;
 }
 
-export const logicStatements = new Set(['if','while','repeat','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);
+export const logicStatements = new Set(['if','match','while','repeat','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);

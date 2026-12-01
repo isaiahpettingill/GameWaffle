@@ -5,6 +5,8 @@ import './block-picker.js';
 import {installBlockSelection} from './block-selection.js';
 import {wheelPixels} from './pixel-display.js';
 import {branchBody,branchCondition} from './conditional-block.js';
+import {matchArmBody,matchArmPattern} from './match-block.js';
+import {formatMatchPatterns,parseMatchPatterns} from '../src/wafflescript.mjs';
 import { Events, Blocks, buttons, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, messageInputs, entityQueries, entityGroups, reporters, gradientCommands, tileCommands, drawingCommands, collectionCommands, commandScopeError, valueInput } from '../src/schema.mjs';
 import {roomShaders} from '../src/room-shaders.mjs';
 import {physicsArgumentDefault} from '../src/physics-units.mjs';
@@ -522,7 +524,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       block('tick'),block('timer'),block('received_event'),
       block(isTile?'tile_event':isRoom?'room_event':'world_event',{event:isTile?'begin_contact':'start'}),
       ...(!isRoom&&!isTile?[block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
-    control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},
+    control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},block('match'),
       block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait_seconds',null,{seconds:1}),block('wait',null,{ticks:1}),
       ...controlTransfers.map(id=>block(id))],
     input:[...(isGame?[block('bind_input'),block('input_binding'),block('controller_event')]:[]),
@@ -1042,6 +1044,15 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           else value('match',data.by==='clones_of'?0:'');
           stack('body');
         }
+        if(op==='match'){
+          value('subject',0);
+          extraState={arms:data.arms.map((_,index)=>index+1)};
+          for(const [index,arm] of data.arms.entries()){
+            fields[matchArmPattern(index+1)]=formatMatchPatterns(arm.patterns);
+            const body=encodeStack(arm.body??[]);
+            if(body)inputs[matchArmBody(index+1)]={block:body};
+          }
+        }
         if(op==='if'){
           const {branches,otherwise}=conditionalBranches(data);
           extraState={branches:branches.slice(1).map((_,i)=>i+1),otherwise:Boolean(otherwise)};
@@ -1094,6 +1105,9 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       else if (op==='wait_seconds') result.push({op,seconds:value('seconds',1)});
       else if (controlTransfers.includes(op)) result.push({op});
       else if (op==='repeat') result.push({op,times:value('times',1),body:stack('body')});
+      else if(op==='match')result.push({op,subject:value('subject',0),arms:block.armIds.map(id=>({
+        patterns:parseMatchPatterns(field(matchArmPattern(id))),body:stack(matchArmBody(id)),
+      }))});
       else if(op==='if'||op==='if_then'){
         const head={op:'if',condition:value('condition',false),body:stack('body')};
         let tail=head;
