@@ -302,19 +302,20 @@ impl Server {
             .ok_or("Relay returned no frame cursor")?
             .to_str()?
             .parse()?;
-        let mut buffer = Vec::new();
-        response
-            .body_mut()
-            .with_config()
-            .limit(BATCH_LEN as u64)
-            .reader()
-            .read_to_end(&mut buffer)?;
-        if buffer.len() % FRAME_LEN != 0
-            || tick < cursor.saturating_add((buffer.len() / FRAME_LEN) as u32)
+        let mut buffer = [0; BATCH_LEN + 1];
+        let mut reader = response.body_mut().with_config().limit(buffer.len() as u64).reader();
+        let mut len = 0;
+        while len < buffer.len() {
+            let read = reader.read(&mut buffer[len..])?;
+            if read == 0 { break; }
+            len += read;
+        }
+        if len > BATCH_LEN || len % FRAME_LEN != 0
+            || tick < cursor.saturating_add((len / FRAME_LEN) as u32)
         {
             return Err("Relay returned invalid frames".into());
         }
-        let frames = buffer
+        let frames = buffer[..len]
             .chunks_exact(FRAME_LEN)
             .map(|value| Frame {
                 connected: value[0],

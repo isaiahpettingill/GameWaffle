@@ -6,6 +6,8 @@ Use the compiler to make cartridges and the player or Rust runtime to load them.
 
 New players keep accepting older released cartridges. Add instructions without renumbering existing opcodes or reporter selectors. Set the cartridge card's `runtimeAbi` to the minimum needed by the features actually used; do not raise it for every export. A player checks the declared ABI before it loads or executes the game. If the cartridge needs a newer player, show an update message and keep the library or player open.
 
+At startup, supported desktop and WebAssembly players compile the cartridge's eligible real arithmetic kernels into one platform module. A bounded startup budget leaves excess kernels for hot compilation during play. Independent operations can use two SIMD lanes; unsupported targets and failed compilations use scalar code or the interpreter. Control flow, physics, drawing, and other engine commands still run through the VM. This optimization does not change the cartridge ABI or simulation rules.
+
 Run `node packaging/check-cartridge-compatibility.mjs` after a Studio build. It opens an older Ducky cartridge and a legacy format-v2 container, rejects a signed future-ABI cartridge, and verifies the player can still load a valid cartridge afterward.
 
 ## Build interfaces

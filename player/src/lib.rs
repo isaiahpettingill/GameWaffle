@@ -65,7 +65,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -336,6 +336,11 @@ fn draw_world<T: sdl3::render::RenderTarget>(
         draw_background(canvas, game, snapshot, atlas, [x, y], [w, h], gradient)?;
     }
     use gamewaffle_runtime::ShadowPlacement;
+    let visible = |r: FRect| r.x < w as f32 && r.y < h as f32 && r.x + r.w > 0. && r.y + r.h > 0.;
+    let on_screen = |[left, top, width, height]: [f32; 4]| {
+        visible(FRect::new(left - x as f32, top - y as f32, width, height))
+    };
+    let y_sort = snapshot.room_settings.y_sort.unwrap_or(room.y_sort);
     let mut entries: Vec<_> = room
         .baked
         .iter()
@@ -345,15 +350,20 @@ fn draw_world<T: sdl3::render::RenderTarget>(
             actor
                 .shadow
                 .as_ref()
-                .filter(|shadow| shadow.style.placement == ShadowPlacement::Ground)
+                .filter(|shadow| shadow.style.placement == ShadowPlacement::Ground && on_screen(shadow.rect))
                 .map(|_| (actor.layer, 1, 0., None, Some(actor), None))
         }))
-        .chain(snapshot.actors.iter().map(|actor| {
-            (
+        .chain(snapshot.actors.iter().filter_map(|actor| {
+            // Leave a pixel for the same final rounding used by draw below.
+            let sprite = [actor.x - actor.width / 2. - 1., actor.y - actor.height / 2. - 1.,
+                actor.width + 2., actor.height + 2.];
+            let shadow = actor.shadow.as_ref().is_some_and(|shadow|
+                shadow.style.placement == ShadowPlacement::Behind && on_screen(shadow.rect));
+            if !shadow && !on_screen(sprite) { return None; }
+            Some((
                 actor.layer,
                 2,
-                if snapshot.room_settings.y_sort.unwrap_or(room.y_sort)
-                    && actor.image.starts_with("sprite/")
+                if y_sort && actor.image.starts_with("sprite/")
                 {
                     actor.y + actor.height / 2.
                 } else {
@@ -362,7 +372,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                 None,
                 Some(actor),
                 None,
-            )
+            ))
         }))
         .chain(snapshot.shapes.iter().filter_map(|shape| {
             let style = shape.style;
@@ -371,7 +381,6 @@ fn draw_world<T: sdl3::render::RenderTarget>(
         }))
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
-    let visible = |r: FRect| r.x < w as f32 && r.y < h as f32 && r.x + r.w > 0. && r.y + r.h > 0.;
     let mut entries = entries.into_iter().peekable();
     while let Some((_, order, _, layer, actor, shape)) = entries.next() {
         if let Some(shape) = shape {
@@ -441,6 +450,9 @@ fn draw_world<T: sdl3::render::RenderTarget>(
             );
             if let Some(r) = source.rect(actor.image) {
                 let copy_sprite = |canvas: &mut Canvas<T>, atlas: &Texture<'_>, dest| {
+                    if actor.angle == 0. && actor.facing >= 0. && !actor.flip_y {
+                        return canvas.copy(atlas, r, dest);
+                    }
                     canvas.copy_ex(
                         atlas,
                         r,

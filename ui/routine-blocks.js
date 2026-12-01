@@ -112,8 +112,8 @@ export function registerRoutineBlocks(registry){
 
   Blockly.Blocks.waffle_param={init(){
     this.setStyle('routines');
-    this.appendDummyInput().appendField(new Blockly.FieldLabelSerializable('parameter'),'name');
+    this.appendDummyInput().appendField(new Blockly.FieldTextInput('value'),'name');
     this.setOutput(true,'WaffleValue');
-    this.setTooltip('Read a parameter of the current procedure or function.');
+    this.setTooltip('Read a parameter or a stack local in the current scope.');
   }};
 }

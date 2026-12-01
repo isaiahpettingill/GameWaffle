@@ -210,15 +210,20 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   }
   ctx.translate(-x,-y);
   const render=room.baked.filter(layer=>layer.image!=='room/background');
+  const ySort=settings.ySort??room.ySort;
+  const visible=(left,top,w,h)=>left<x+width&&left+w>x&&top<y+height&&top+h>y;
   for(const actor of snapshot.actors){
-    if(actor.shadow?.placement==='ground')render.push({layer:actor.layer,order:1,groundShadow:actor.shadow});
-    render.push({...actor,order:2,depth:actor.image.startsWith('sprite/')?actor.y+actor.height/2:-Infinity});
+    const {shadow}=actor;
+    if(shadow?.placement==='ground'&&visible(...shadow.rect))render.push({layer:actor.layer,order:1,groundShadow:shadow});
+    if(!visible(actor.x-actor.width,actor.y-actor.height,actor.width*2,actor.height*2)
+      && !(shadow?.placement==='behind'&&visible(...shadow.rect)))continue;
+    render.push({actor,layer:actor.layer,order:2,depth:ySort&&actor.image.startsWith('sprite/')?actor.y+actor.height/2:-Infinity});
   }
   for(const [layer,shapes] of layeredShapes)render.push({layer,order:3,shapes});
   render.sort((a,b)=>a.layer-b.layer || (a.order??0)-(b.order??0)
-    || ((settings.ySort??room.ySort)&&a.order===2?a.depth-b.depth||0:0));
-  const visible=(left,top,w,h)=>left<x+width&&left+w>x&&top<y+height&&top+h>y;
-  for (const entry of render) {
+    || (ySort&&a.order===2?a.depth-b.depth||0:0));
+  for (const item of render) {
+    const entry=item.actor??item;
     if(entry.shapes){
       drawShapes(ctx,entry.shapes,[0,0]);
       continue;
@@ -234,7 +239,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       continue;
     }
     const rect = atlas.entries[entry.image];
-    if (!entry.order) {
+    if (!item.order) {
       const scroll=entry.parallax??1, fixed=1-scroll;
       const left=(entry.x??0)+x*fixed, top=(entry.y??0)+y*fixed;
       const w=(entry.width??rect?.[2])*scroll+width*fixed;
@@ -245,8 +250,6 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       continue;
     }
     const shadow=entry.shadow?.placement==='behind'?entry.shadow:null;
-    if(!visible(entry.x-entry.width,entry.y-entry.height,entry.width*2,entry.height*2)
-      && !(shadow&&visible(...shadow.rect)))continue;
     if (!rect) {
       ctx.fillStyle = '#ffc875';
       ctx.fillRect(entry.x-2,entry.y-2,4,4);
@@ -263,8 +266,12 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       ctx.drawImage(image,...rect,-w/2,-h/2,w,h);
       ctx.restore();
     }
-    ctx.save();
     const angle=entry.angle||0;
+    if(!angle&&!(entry.facing<0)&&!entry.flip_y){
+      ctx.drawImage(image,...rect,Math.round(entry.x-entry.width/2),Math.round(entry.y-entry.height/2),entry.width,entry.height);
+      continue;
+    }
+    ctx.save();
     ctx.translate(
       angle?Math.round(entry.x):Math.round(entry.x-entry.width/2)+entry.width/2,
       angle?Math.round(entry.y):Math.round(entry.y-entry.height/2)+entry.height/2,

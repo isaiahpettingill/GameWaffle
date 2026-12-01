@@ -101,8 +101,7 @@ fn decode_programs(game: &mut Game) -> Result<SpritePrograms, String> {
 #[cfg(target_arch = "wasm32")]
 const AOT_VERSION: &[u8] = b"GW-AOT\x01";
 
-#[cfg(target_arch = "wasm32")]
-fn numeric_regions(programs: &SpritePrograms) -> impl Iterator<Item = &jit::Region> {
+fn numeric_regions(programs: &SpritePrograms) -> impl Iterator<Item = &jit::Region> + Clone {
     programs.values().flat_map(|events| events.values()).flat_map(|program| program.numeric_regions())
 }
 
@@ -879,10 +878,7 @@ impl Runtime {
         }
         room_style::validate(&game)?;
         let programs = decode_programs(&mut game)?;
-        #[cfg(target_arch = "wasm32")]
-        if !_aot.is_empty() {
-            jit::use_precompiled(_aot, numeric_regions(&programs));
-        }
+        let jit_cache = jit::warm_start(numeric_regions(&programs), _aot);
         let control_events = game
             .controls
             .iter()
@@ -985,7 +981,7 @@ impl Runtime {
             resume_cursor: None,
             tick_cursor: None,
             jit_enabled: jit::SUPPORTED,
-            jit_cache: jit::Cache::default(),
+            jit_cache,
             jit_runs: 0,
             debug: false,
         };

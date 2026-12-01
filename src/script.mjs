@@ -3,6 +3,7 @@ import {inventoryTypes,propertyAliases,propertyType,scalarTypes,validateCollecti
 import {validResourceText} from './resource-tables.mjs';
 import {compileInitProperties} from './init-properties.mjs';
 import {physicsArgumentDefault} from './physics-units.mjs';
+import {scriptType,scriptTypes} from './script-types.mjs';
 
 const variableScopes = {local:0,global:1,flag:2,local_real:9,global_real:10,local_bool:11,global_bool:12,local_string:13,global_string:14};
 export const scopes = Object.keys(variableScopes);
@@ -21,11 +22,13 @@ export const operations = [
   'add','subtract','multiply','divide','remainder','equal','less','less_equal','and','or','not',
   'not_equal','greater','greater_equal','min','max','abs','to_real','floor','ceil','round','trunc',
   'sqrt','sin','cos','tan','asin','acos','atan','atan2','pow','log','exp','to_integer',
+  'bit_and','bit_or','bit_xor','bit_not','shift_left','shift_right','integer_divide','copy',
 ];
 const comparisons = ['equal','less','less_equal','not_equal','greater','greater_equal'];
 const logic = ['and','or','not'];
 const isNumeric = type => type==='integer'||type==='real';
 export const unaryMath = ['abs','to_real','to_integer','floor','ceil','round','trunc','sqrt','sin','cos','tan','asin','acos','atan','log','exp'];
+export const integerBinary = ['bit_and','bit_or','bit_xor','shift_left','shift_right','integer_divide'];
 export const binaryMath = ['min','max','atan2','pow'];
 const toInteger = ['floor','ceil','round','trunc'];
 const realMath = [...unaryMath.slice(unaryMath.indexOf('sqrt')), 'atan2', 'pow'];
@@ -110,6 +113,7 @@ export function compileScript(script,modules={},trace,registry){
   return {...result,...(physics?{initPhysics:physics}:{}),...(definition?{definition}:{}),...(instances?{instances}:{}),...(layers?{layers}:{}),...(exits?{exits}:{}),...(generation?{generation}:{})};
 }
 function validateScriptDefinition(script,modules,routines,registry) {
+  scriptTypes(script.types);
   const constants=script.constants??{};
   if(typeof constants!=='object'||Array.isArray(constants)||Object.keys(constants).length>128)
     throw Error('Use up to 128 constants per script');
@@ -135,7 +139,8 @@ function validateScriptDefinition(script,modules,routines,registry) {
   }
 }
 function compileEvents(script, sourceEvents, modules, trace, registry, {collections,aliases}) {
-  let unit=script, parameters=new Map(), active=new Set(), current, contactRegister, entityRegister;
+  let unit=script, parameters=new Map(), bindings=new Map(), active=new Set(), current, contactRegister, entityRegister;
+  const types=new WeakMap();
   function call(name,args,isFunction,run,checkArgument){
     const parts=name.split('.');
     const qualified=parts.length===2;
@@ -146,17 +151,17 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if(!routine || isFunction===Array.isArray(routine.body))throw Error('Unknown '+(isFunction?'function ':'procedure ')+name);
     if(active.has(routine))throw Error('Recursive call to '+name);
     if(args.length!==routine.params.length)throw Error(name+' takes '+routine.params.length+' arguments');
-    const previousUnit=unit, previousParams=parameters, previousContact=contactRegister, previousEntity=entityRegister;
-    const bindings=new Map(routine.params.map((param,index)=>[param,{value:args[index],unit,parameters,active:new Set(active),type:paramType(routine,index),contactRegister,entityRegister}]));
-    active.add(routine);unit=owner;parameters=bindings;contactRegister=entityRegister=undefined;
+    const previousUnit=unit, previousParams=parameters, previousBindings=bindings, previousContact=contactRegister, previousEntity=entityRegister;
+    const argsByName=new Map(routine.params.map((param,index)=>[param,{value:args[index],unit,parameters,bindings,active:new Set(active),type:paramType(routine,index),contactRegister,entityRegister}]));
+    active.add(routine);unit=owner;parameters=argsByName;bindings=new Map();contactRegister=entityRegister=undefined;
     let result;
-    try { result=run(routine); } finally {unit=previousUnit;parameters=previousParams;contactRegister=previousContact;entityRegister=previousEntity;active.delete(routine);}
-    for(const [param,binding] of bindings)if(!binding.used)checkArgument(binding.value,binding.type,param);
+    try { result=run(routine); } finally {unit=previousUnit;parameters=previousParams;bindings=previousBindings;contactRegister=previousContact;entityRegister=previousEntity;active.delete(routine);}
+    for(const [param,binding] of argsByName)if(!binding.used)checkArgument(binding.value,binding.type,param);
     return result;
   }
   try {
   let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
-  let requiresAbi30=false,requiresAbi31=false;
+  let requiresAbi30=false,requiresAbi31=false,requiresAbi32=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -247,7 +252,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     let repeatDepth = 0;
     function expression(value, target, depth) {
       enter(depth);
-      if (target >= 64-repeatDepth) throw Error('Expression needs too many registers');
+      if (target < 0 || target >= 64-repeatDepth) throw Error('Expression needs too many registers');
       if (typeof value==='string') {
         if (new TextEncoder().encode(value).length>4096)throw Error('Use up to 4096 bytes per string');
         emit(47,target,...word(intern(names,value)));
@@ -369,16 +374,26 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         if(literal===undefined)throw Error('Unknown constant '+value.constant);
         if(!constantType(literal))throw Error('Invalid constant '+value.constant);
         return expression(literal,target,depth+1);
+      } else if(value?.variant){
+        const {type,entry}=scriptType(unit,types,value);
+        if(type.kind!=='bitflags'||value.args.length)throw Error('Construct an enum with let or match');
+        return expression(2**entry.tag,target,depth+1);
       } else if(value?.param){
+        const local=bindings.get(value.param);
+        if(local){
+          if(local.enum)throw Error('Use an enum local as a match subject');
+          copyRegister(target,local.register);
+          return local.type;
+        }
         const binding=parameters.get(value.param);
         if(!binding)throw Error('Unknown parameter '+value.param);
         binding.used=true;
-        const oldUnit=unit,oldParams=parameters,oldActive=active,oldContact=contactRegister,oldEntity=entityRegister;
-        unit=binding.unit;parameters=binding.parameters;active=binding.active;contactRegister=binding.contactRegister;entityRegister=binding.entityRegister;
+        const oldUnit=unit,oldParams=parameters,oldBindings=bindings,oldActive=active,oldContact=contactRegister,oldEntity=entityRegister;
+        unit=binding.unit;parameters=binding.parameters;bindings=binding.bindings;active=binding.active;contactRegister=binding.contactRegister;entityRegister=binding.entityRegister;
         try {
           requireType(expression(binding.value,target,depth+1),binding.type,'Parameter '+value.param,target);
           return binding.type;
-        } finally {unit=oldUnit;parameters=oldParams;active=oldActive;contactRegister=oldContact;entityRegister=oldEntity;}
+        } finally {unit=oldUnit;parameters=oldParams;bindings=oldBindings;active=oldActive;contactRegister=oldContact;entityRegister=oldEntity;}
       } else if(value?.contact===true||value?.selectedEntity===true){
         const register=value.contact?contactRegister:entityRegister;
         if(register===undefined)throw Error('Use '+(value.contact?'contact.entity inside for each contact':'each.entity inside for each entity')+', or pass it to a routine as an argument');
@@ -419,6 +434,13 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     function calculate(name,left,right,target,depth) {
       const op = operations.indexOf(name);
       if (op < 0) throw Error(`Unknown operation: ${name}`);
+      if(integerBinary.includes(name)||name==='bit_not'){
+        if(expression(left,target,depth+1)!=='integer'||(name!=='bit_not'&&expression(right,target+1,depth+1)!=='integer'))
+          throw Error(name+' requires integer operands');
+        emit(commands.calc,target,op,target,name==='bit_not'?target:target+1);
+        if(!checking)requiresAbi32=true;
+        return 'integer';
+      }
       const unary = name==='not' || unaryMath.includes(name);
       let type = expression(left===undefined?0:left,target,depth+1);
       const equality = name==='equal' || name==='not_equal';
@@ -455,14 +477,48 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
       if (toInteger.includes(name)||name==='to_integer') return 'integer';
       return type;
     }
+    function copyRegister(to,from){
+      emit(commands.calc,to,41,from,from);
+      if(!checking)requiresAbi32=true;
+    }
+    function reserve(width){
+      if(repeatDepth+width>62)throw Error('Too many stack locals or nested loops');
+      repeatDepth+=width;
+      return 64-repeatDepth;
+    }
+    function stackValue(value,depth){
+      const local=value?.param&&bindings.get(value.param);
+      if(local?.enum)return local;
+      const variant=value?.variant?scriptType(unit,types,value):null;
+      if(variant?.type.kind==='enum'){
+        const {type,entry,name,member}=variant;
+        if(value.args.length!==entry.fields.length)throw Error(`${name}::${member} takes ${entry.fields.length} payload values`);
+        const register=reserve(type.width);
+        expression(entry.tag,0,depth+1);
+        copyRegister(register,0);
+        for(const [i,field] of entry.fields.entries()){
+          requireType(expression(value.args[i],0,depth+1),field,`${name}::${member} payload`,0);
+          copyRegister(register+1+i,0);
+        }
+        return {enum:type,register};
+      }
+      const type=expression(value,0,depth+1),register=reserve(1);
+      copyRegister(register,0);
+      return {type,register};
+    }
     function compileMatch(block,depth,flow){
       if(!Array.isArray(block.arms)||!block.arms.length)throw Error('Add at least one match arm');
-      const subject=63-repeatDepth;
-      const type=expression(block.subject,0,depth+1);
-      const identity=type==='string'?'':type==='real'?{real:0}:0;
-      expression(identity,1,depth+1);
-      emit(commands.calc,subject,operations.indexOf('add'),0,1);
-      repeatDepth++;
+      const previousDepth=repeatDepth;
+      let {type,enum:tagged,register:subject}=block.subject?.param&&bindings.get(block.subject.param)||{};
+      if(subject===undefined&&block.subject?.variant&&scriptType(unit,types,block.subject).type.kind==='enum')
+        ({enum:tagged,register:subject}=stackValue(block.subject,depth));
+      if(subject===undefined){
+        type=expression(block.subject,0,depth+1);
+        const identity=type==='string'?'':type==='real'?{real:0}:0;
+        expression(identity,1,depth+1);
+        subject=reserve(1);
+        emit(commands.calc,subject,operations.indexOf('add'),0,1);
+      }
       const endTargets=[];
       for(const [index,arm] of block.arms.entries()){
         enter(depth);
@@ -475,11 +531,28 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         }
         if(!Array.isArray(patterns)||!patterns.length)throw Error('Supply a match pattern or _');
         const bodyTargets=[];
+        const previousBindings=bindings;
+        if(tagged)bindings=new Map(bindings);
         let nextArm;
         for(const [number,pattern] of patterns.entries()){
-          if(!constantType(pattern)&&!(pattern&&Object.keys(pattern).length===1&&typeof pattern.constant==='string'))
-            throw Error('Use a literal or a const for a match pattern');
-          if(expression(pattern,0,depth+1)!==type)throw Error('Match patterns must have the same type as the matched value ('+type+')');
+          if(tagged){
+            const variant=scriptType(unit,types,pattern);
+            if(variant.type!==tagged)throw Error('Match the same enum type as the subject');
+            const fields=variant.entry.fields;
+            if(pattern.args.length!==fields.length)throw Error(`Pattern ${variant.member} needs ${fields.length} payload bindings`);
+            const names=new Set();
+            pattern.args.forEach((arg,i)=>{
+              if(typeof arg?.param!=='string'||!variableName(arg.param))throw Error('Use a name or _ to bind an enum field');
+              if(arg.param==='_')return;
+              if(patterns.length!==1||names.has(arg.param))throw Error('Use unique bindings in a single enum pattern');
+              names.add(arg.param);
+              bindings.set(arg.param,{type:fields[i],register:subject+1+i});
+            });
+            expression(variant.entry.tag,0,depth+1);
+          }else{
+            if(!constantType(pattern)&&!pattern?.constant&&!pattern?.variant)throw Error('Use a literal or a const for a match pattern');
+            if(expression(pattern,0,depth+1)!==type)throw Error('Match patterns must have the same type as the matched value ('+type+')');
+          }
           emit(commands.calc,0,operations.indexOf('equal'),subject,0);
           emit(commands.branch,0,0,0);
           nextArm=bytes.length-2;
@@ -490,11 +563,12 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         }
         patchAll(bodyTargets);
         sequence(arm.body,depth+1,flow);
+        bindings=previousBindings;
         if(index+1<block.arms.length)endTargets.push(jumpLater());
         patch(nextArm,bytes.length);
       }
       patchAll(endTargets);
-      repeatDepth--;
+      repeatDepth=previousDepth;
     }
     function compileLoopBody(list,depth,flow){
       const loop={breaks:[],continues:[]};
@@ -504,6 +578,8 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     function sequence(list,depth,flow) {
       enter(depth);
       if (!Array.isArray(list)) throw Error('Expected a list of blocks');
+      const parent=bindings, parentDepth=repeatDepth;
+      let locals;
       for (const block of list) {
         enter(depth);
         current=block;
@@ -515,6 +591,16 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           sequence(r.body,depth+1,{returns});
           patchAll(returns);
         },(arg,type,name)=>checkArgument(arg,type,name,depth));
+        else if(block.op==='let'){
+          if(!variableName(block.name)||block.name==='_'||locals?.has(block.name))throw Error('Choose a unique stack local name');
+          const binding=stackValue(block.value,depth);
+          if(!locals){
+            locals=new Set();
+            bindings=new Map(bindings);
+          }
+          locals.add(block.name);
+          bindings.set(block.name,binding);
+        }
         else if (block.op==='return') flow.returns.push(jumpLater());
         else if (block.op==='break'||block.op==='continue') {
           if(!flow.loop)throw Error('Use '+block.op+' inside a loop');
@@ -780,6 +866,8 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           else emit(Opcodes[block.op],...operands.flatMap(word));
         }
       }
+      bindings=parent;
+      repeatDepth=parentDepth;
     }
     const returns=[];
     sequence(body,0,{returns});
@@ -787,6 +875,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }
