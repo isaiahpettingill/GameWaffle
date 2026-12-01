@@ -15,8 +15,8 @@ const project={name:'Ahead of time',tileSize:24,start:'test',
 };
 const kernel=(value,factor)=>Array.from({length:9},()=>factor)
   .reduce((expr,op)=>'('+expr+op+')',value);
-const startup=kernel('global_real.total',' * 1.02 - 0.01');
-const tick=kernel('global_real.distance',' * 0.98 + 0.02');
+const startup=kernel('(global_real.total / (0.0 * -1.0) + 1.0)',' * 1.02 - 0.01');
+const tick=kernel('global_real.distance',' * 0.98 + 0.02')+' + (0.0 / 0.0)';
 const scripts=new Map([
   ['game',parseScript(`global total = 1.0
 global distance = 0.5

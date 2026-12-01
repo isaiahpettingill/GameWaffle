@@ -52,12 +52,16 @@ const actor=parseScript(`on tick
   global.clamped = math.clamp(9, 0, 4)
   global.real_floor = math.floor(2.5)
   global.whole_division = 5 / 2
+  global.zero_division = 5 / global.zero_divisor + 1
+  global.big_zero_division = 1208925819614629174706176 / global.zero_divisor + 1
   global.exact = (9007199254740991 + 100) - 9007199254740991
   global_real.sum = 1 + 0.25
   change global_real.sum by 2
   global_real.difference = 1.25 - 1
   global_real.product = 2 * 2.5
   global_real.quotient = 5 / 2.0
+  global_real.zero_quotient = 5 / global_real.zero_divisor + 0.5
+  global_real.signed_zero_quotient = 5.0 / (0.0 * -1.0) + 0.5
   global_real.remainder = -5.5 % 3
   global_real.modulus = math.mod(-5, 3.5)
   global_real.clamped = math.clamp(9, 0, 4.5)
@@ -140,8 +144,9 @@ assert.equal(flags.includes('decor'),true);
 assert.equal(flags.includes('ladder'),false);
 for(const [key,value] of Object.entries({modulus:1,remainder:-2,clamped:4,'real.mixed':20,'real.hypotenuse':5,'real.root':3,integer_part:7,length:3,found:3,missing:0}))
   assert.equal(Number(globals[key]??0),value,key);
-for(const [key,value] of Object.entries({real_floor:2,whole_division:2,exact:100,'real.sum':3.25,'real.difference':0.25,'real.product':5,
-  'real.quotient':2.5,'real.remainder':-2.5,'real.modulus':2,'real.clamped':4.5,'real.low_bound':1.5,'real.minimum':1.5,'real.maximum':3,'real.converted':1.5}))
+for(const [key,value] of Object.entries({real_floor:2,whole_division:2,zero_division:1,big_zero_division:1,exact:100,
+  'real.sum':3.25,'real.difference':0.25,'real.product':5,'real.quotient':2.5,'real.zero_quotient':0.5,'real.signed_zero_quotient':0.5,
+  'real.remainder':-2.5,'real.modulus':2,'real.clamped':4.5,'real.low_bound':1.5,'real.minimum':1.5,'real.maximum':3,'real.converted':1.5}))
   assert.equal(Number(globals[key]),value,key);
 assert.ok(flags.includes('mixed_equal')&&flags.includes('mixed_order'));
 for(const [key,value] of Object.entries({text:'A🪿é',letter:'🪿',outside:'',range:'🪿é',renamed:'GO GO',lower:'é',numbers:'40.5'}))

@@ -200,7 +200,12 @@ mod backend {
                             Op::Add => builder.ins().fadd(lhs, rhs),
                             Op::Subtract => builder.ins().fsub(lhs, rhs),
                             Op::Multiply => builder.ins().fmul(lhs, rhs),
-                            Op::Divide => builder.ins().fdiv(lhs, rhs),
+                            Op::Divide => {
+                                let zero = builder.ins().f64const(0.0);
+                                let zero_divisor = builder.ins().fcmp(FloatCC::Equal, rhs, zero);
+                                let quotient = builder.ins().fdiv(lhs, rhs);
+                                builder.ins().select(zero_divisor, zero, quotient)
+                            }
                         };
                         let magnitude = builder.ins().fabs(result);
                         let finite = builder
@@ -314,17 +319,25 @@ export function waffleRemoveKernel(index, table) {
         unsigned(usize::from(register) * 8, body);
     }
 
+    fn float_constant(body: &mut Vec<u8>, value: f64) {
+        body.push(0x44); // f64.const
+        body.extend(value.to_le_bytes());
+    }
+
     fn encode_body(steps: &[Step]) -> Vec<u8> {
         // One f64 temporary for checking each result before continuing.
         let mut body = vec![1, 1, 0x7c];
         for &step in steps {
             let dst = match step {
                 Step::Real { dst, value } => {
-                    body.extend([0x20, 0, 0x44]); // local.get ptr; f64.const
-                    body.extend(value.to_le_bytes());
+                    body.extend([0x20, 0]); // local.get ptr
+                    float_constant(&mut body, value);
                     dst
                 }
                 Step::Math { dst, lhs, rhs, op } => {
+                    if matches!(op, Op::Divide) {
+                        float_constant(&mut body, 0.0);
+                    }
                     load(&mut body, lhs);
                     load(&mut body, rhs);
                     body.push(match op {
@@ -333,9 +346,14 @@ export function waffleRemoveKernel(index, table) {
                         Op::Multiply => 0xa2,
                         Op::Divide => 0xa3,
                     });
+                    if matches!(op, Op::Divide) {
+                        load(&mut body, rhs);
+                        float_constant(&mut body, 0.0);
+                        body.extend([0x61, 0x1b]); // f64.eq; select zero when the divisor is zero
+                    }
                     // If abs(result) <= MAX is false, return zero and replay in the VM.
-                    body.extend([0x22, 1, 0x99, 0x44]);
-                    body.extend(f64::MAX.to_le_bytes());
+                    body.extend([0x22, 1, 0x99]);
+                    float_constant(&mut body, f64::MAX);
                     body.extend([0x65, 0x45, 0x04, 0x40, 0x41, 0, 0x0f, 0x0b]);
                     body.extend([0x20, 0, 0x20, 1]);
                     dst
@@ -458,6 +476,11 @@ mod tests {
         assert!(code.run(&mut registers));
         assert_eq!(registers[2], 8.0);
         assert_eq!(registers[3], 0.25);
+        for zero in [0.0, -0.0] {
+            registers[0] = zero;
+            assert!(code.run(&mut registers));
+            assert_eq!(registers[3].to_bits(), 0.0f64.to_bits());
+        }
         registers[0] = f64::MAX;
         assert!(!code.run(&mut registers));
     }

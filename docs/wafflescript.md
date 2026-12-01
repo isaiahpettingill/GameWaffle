@@ -381,6 +381,7 @@ numbers. Zero is false and every other number is true. Read a button with
 with `==`, `!=`, `<`, `<=`, `>`, or `>=`. Use `+` to join two strings.
 
 Integer division truncates toward zero. Real division keeps the fraction.
+Dividing by zero returns `0` for integers and `0.0` for reals.
 Arithmetic, comparisons, and functions such as `math.clamp` accept mixed
 numeric operands. An operation with a real operand uses real precision, so
 `5 / 2.0` gives `2.5`. Real variables and inputs accept integers automatically.

@@ -1171,8 +1171,8 @@ fn calculate(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<()
     let [dest, op, a, b, ..] = i.args;
     let a = &m.registers[a as usize];
     let b = &m.registers[b as usize];
-    if matches!(op, 3 | 4) && b.zero() {
-        return Err("Division by zero");
+    if op == 4 && b.zero() {
+        return Err("Remainder by zero");
     }
     let value = match (op, a, b) {
         (_, Value::Text(a), Value::Text(b)) => match op {
@@ -1407,6 +1407,7 @@ fn calculate_real(op: u16, a: f64, b: f64) -> Result<Value, &'static str> {
         0 => a + b,
         1 => a - b,
         2 => a * b,
+        3 if b == 0.0 => 0.0,
         3 => a / b,
         4 => a % b,
         5 => return boolean(a == b),
@@ -1446,6 +1447,9 @@ fn calculate_real(op: u16, a: f64, b: f64) -> Result<Value, &'static str> {
 }
 
 fn calculate_integer(op: u16, a: &Value, b: &Value) -> Result<Value, &'static str> {
+    if op == 3 && b.zero() {
+        return Ok(Value::Small(0));
+    }
     if let (Value::Small(a), Value::Small(b)) = (a, b) {
         let small = match op {
             0 => a.checked_add(*b),

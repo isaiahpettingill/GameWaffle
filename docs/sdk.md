@@ -71,7 +71,8 @@ Use `calc`, `left`, and `right` for an infix operator. Use
 `{ "call": "math.sin", "args": [{ "real": 90 }] }` for a math function.
 Integers use exact arithmetic with a limit of 8,192 bits. Reals use finite
 64-bit floating point. Type checking runs before the compiler emits bytecode.
-Script errors report division by zero and nonfinite math results at runtime.
+Division by zero returns zero. Remainder or modulo by zero and nonfinite math
+results report script errors at runtime.
 
 The project’s `localization` object has a default `locale` and a `tables`
 map from language codes to text dictionaries. `pack(cart, { locale: "es" })`
