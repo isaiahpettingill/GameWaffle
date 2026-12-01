@@ -27,7 +27,7 @@ const v2=Runtime.from_cartridge(Buffer.concat([payload,publicBytes,sign(null,pay
 v2.advance_buttons(0,1);
 v2.free();
 
-const future=pack({...demo,runtimeAbi:65535});
+const future=process.argv[2]?await readFile(process.argv[2]):pack({...demo,runtimeAbi:65535});
 assert.throws(()=>Runtime.from_cartridge(future),error=>/Update GameWaffle Player: this cartridge requires runtime ABI 65535/.test(String(error)));
 const after=Runtime.from_cartridge(modern);
 after.advance_buttons(0,1);

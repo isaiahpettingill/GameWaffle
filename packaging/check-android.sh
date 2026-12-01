@@ -3,6 +3,11 @@ set -euo pipefail
 app=org.gamewaffle.player
 apk=${1:-GameWaffle-Player.apk}
 fixture=web-built/demo.waffle
+future=${2:-web-built/future-abi.waffle}
+if [[ ! -s "$future" ]]; then
+  echo 'Missing the future-ABI fixture. Generate it with node packaging/future-abi-fixture.mjs web-built/demo.waffle web-built/future-abi.waffle.' >&2
+  exit 1
+fi
 if [[ $(adb shell getprop ro.kernel.qemu | tr -d '\r') != 1 ]]; then
   echo 'Run this check on the Android emulator.' >&2
   exit 1
@@ -16,9 +21,6 @@ adb shell pm clear "$app"
 adb logcat -c
 adb shell mkdir -p /sdcard/Download/GameWaffleTest/Fixtures
 adb push "$fixture" /sdcard/Download/GameWaffleTest/Fixtures/Smoke.waffle
-future=$(mktemp)
-trap 'rm -f "$future"' EXIT
-node packaging/future-abi-fixture.mjs "$fixture" "$future"
 adb push "$future" /sdcard/Download/GameWaffleTest/Fixtures/Future.waffle
 adb push examples/climb-ducky-climb/download/Climb-Ducky-Climb.waffle /sdcard/Download/GameWaffleTest/Fixtures/Ducky.waffle
 adb shell am start -W -n "$app/.LibraryActivity"
