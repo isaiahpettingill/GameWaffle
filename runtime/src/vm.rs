@@ -476,10 +476,21 @@ fn find_numeric_regions(code: &mut [Instruction], opcodes: &[u8], reals: &[f64],
         }
         start += length.max(1);
     }
+    // Do not let a region absorb a backedge destination; otherwise only
+    // the first iteration can reach the compiled entry point.
+    let mut headers = vec![false; code.len()];
+    for (pc, (&opcode, instruction)) in opcodes.iter().zip(code.iter()).enumerate() {
+        let target = match opcode {
+            14 => instruction.args[1] as usize,
+            15 => instruction.args[0] as usize,
+            _ => continue,
+        };
+        if target <= pc { headers[target] = true; }
+    }
     let mut from = 0;
     let limit = regions.len() + 8;
     for range in real_ranges.into_iter().chain(std::iter::once(code.len()..code.len())) {
-        find_integer_regions(code, opcodes, integers, from..range.start, &mut regions, limit);
+        find_integer_regions(code, opcodes, integers, &headers[from..range.start], from, &mut regions, limit);
         from = range.end;
     }
     regions
@@ -493,11 +504,12 @@ fn install_region(instruction: &mut Instruction, regions: &mut Vec<NumericRegion
 }
 
 fn find_integer_regions(
-    code: &mut [Instruction], opcodes: &[u8], integers: &[i64], range: std::ops::Range<usize>,
+    code: &mut [Instruction], opcodes: &[u8], integers: &[i64], headers: &[bool], from: usize,
     regions: &mut Vec<NumericRegion>, limit: usize,
 ) {
-    let mut start = range.start;
-    while start < range.end && regions.len() < limit {
+    let mut start = from;
+    let end = from + headers.len();
+    while start < end && regions.len() < limit {
         if !matches!(opcodes[start], 10 | 11 | 13) { start += 1; continue; }
         let mut steps = Vec::new();
         let mut variables = Vec::new();
@@ -507,7 +519,8 @@ fn find_integer_regions(
         let mut written = [false; REGISTERS];
         let mut math = 0;
         let mut has_integer = false;
-        for pc in start..range.end.min(start + 128) {
+        for pc in start..end.min(start + 128) {
+            if pc != start && headers[pc - from] { break; }
             let [dst, arg, lhs, rhs, ..] = code[pc].args;
             let mut read = |reg: u16| {
                 if !std::mem::replace(&mut seen[reg as usize], true) { inputs.push(reg); }

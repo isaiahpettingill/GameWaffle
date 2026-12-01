@@ -75,6 +75,17 @@ assert.equal(guarded.jit_executions(),2,'The taken terminal branch also commits'
 assert.equal(decodeSave(guarded.save_game()).globals.branch,'2');
 guarded.free();
 
+const loop=await build(`global base = 8
+on tick
+  repeat 20
+    global.total = ${math}
+  end
+end`);
+const repeated=open(loop,compile_aot_scripts(loop));
+repeated.advance_buttons(0,1);
+assert.ok(repeated.jit_executions()>=20,'The loop backedge must reach a compiled entry on every iteration');
+repeated.free();
+
 for(const [base,expression,expected] of [
   ['(1 << 63) - 1','((global.base + 1) - 1) ^ 0 ^ 0','9223372036854775807'],
   ['0 - (1 << 63)','((global.base - 1) + 1) ^ 0 ^ 0','-9223372036854775808'],
