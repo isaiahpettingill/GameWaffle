@@ -1,0 +1,13 @@
+[package]
+name = "gamewaffle-riscv-aot"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cranelift-codegen = { version = "=0.135.1", default-features = false, features = ["std", "riscv64"] }
+cranelift-frontend = "=0.135.1"
+serde_json = "1"
+
+[profile.release]
+opt-level = 2

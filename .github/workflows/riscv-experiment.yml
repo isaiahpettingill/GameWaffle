@@ -1,0 +1,38 @@
+name: Benchmark the RV64 script experiment
+on:
+  pull_request:
+    paths:
+      - 'experiments/riscv-vm/**'
+      - '.github/workflows/riscv-experiment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - name: Build WaffleScript fixtures
+        run: |
+          rustup target add wasm32-unknown-unknown
+          curl -fsSL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.105/wasm-bindgen-0.2.105-x86_64-unknown-linux-musl.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/wasm-bindgen-0.2.105-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.cargo/bin/"
+          npm ci --no-audit --no-fund
+          node experiments/riscv-vm/fixtures.mjs "$RUNNER_TEMP/fixtures"
+      - name: AOT compile and run both libriscv modes
+        env:
+          LIBRISCV_REV: 1c2860f6108fb7678fee139a71b2067d60a9e1ed
+        run: |
+          p=experiments/riscv-vm
+          git init "$RUNNER_TEMP/libriscv"
+          git -C "$RUNNER_TEMP/libriscv" fetch --depth=1 https://github.com/libriscv/libriscv.git "$LIBRISCV_REV"
+          git -C "$RUNNER_TEMP/libriscv" checkout --detach FETCH_HEAD
+          cargo build --locked --release --manifest-path "$p/Cargo.toml"
+          for name in integer real host; do
+            "$p/target/release/gamewaffle-riscv-aot" "$RUNNER_TEMP/fixtures/$name.json" "$RUNNER_TEMP/fixtures/$name.elf"
+          done
+          cmake -S "$p" -B "$RUNNER_TEMP/riscv-build" -DLIBRISCV_SOURCE="$RUNNER_TEMP/libriscv" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-march=native
+          cmake --build "$RUNNER_TEMP/riscv-build" --parallel 4
+          CFLAGS='-O3 -march=native' "$RUNNER_TEMP/riscv-build/bench-riscv" "$RUNNER_TEMP/fixtures"
