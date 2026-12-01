@@ -54,7 +54,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -121,19 +121,19 @@ fn buttons(keys: [bool; 8]) -> Input {
 
 fn overlay(width: u32, height: u32) -> [FRect; 12] {
     let (w, h) = (width as f32, height as f32);
-    let size = (h * 0.145).clamp(18., 48.);
+    let size = (h * 0.17).min(w * 0.125).clamp(12., 54.);
     let y = h - size * 3. - 4.;
-    let right = w - size * 2. - 5.;
+    let right = w - size * 3. - 5.;
     let rect = |x, y| FRect::new(x, y, size - 1., size - 1.);
     [
         rect(5. + size, y),
         rect(5. + size, y + size * 2.),
         rect(5., y + size),
         rect(5. + size * 2., y + size),
-        rect(right + size, y + size),
-        rect(right, y + size * 2.),
-        rect(right, y),
-        rect(w / 2. - size / 2., h - size - 4.),
+        rect(right, y + size * 1.4),
+        rect(right + size, y + size * 1.7),
+        rect(right + size * 2., y + size * 2.),
+        FRect::new(w / 2. - 23., h - size - 4., 46., size - 1.),
         rect(w - size - 4., 4.),
         rect(4., 4.),
         rect(6. + size, 4.),
@@ -1016,10 +1016,21 @@ fn draw<T: sdl3::render::RenderTarget>(
                     .chain(std::iter::once(snapshot.dialog_controls.unwrap_or("A: Continue").into()))
                     .collect()
             };
-            y = (h as f32 - lines.len() as f32 * glyph_h as f32 - 10.).max(0.);
-            canvas.fill_rect(FRect::new(1., y, w as f32 - 2., h as f32 - y - 1.))?;
+            let height = lines.len() as f32 * glyph_h as f32;
+            let screen = snapshot.menu.is_some_and(|menu| menu.full_screen);
+            let inset = if screen {
+                y = ((h as f32 - height) / 2.).max(0.).floor();
+                canvas.set_draw_color(Color::RGB(16, 26, 35));
+                canvas.fill_rect(FRect::new(0., 0., w as f32, h as f32))?;
+                let longest = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
+                ((w as f32 - longest as f32 * glyph_w as f32) / 2.).max(4.).floor()
+            } else {
+                y = (h as f32 - height - 10.).max(0.);
+                canvas.fill_rect(FRect::new(1., y, w as f32 - 2., h as f32 - y - 1.))?;
+                4.
+            };
             for line in lines {
-                text(canvas, &line, 4., y + 1.)?;
+                text(canvas, &line, inset, y + 1.)?;
                 y += glyph_h as f32;
             }
         }
@@ -1838,7 +1849,7 @@ fn run_player(
                 canvas.fill_rect(rect)?;
                 canvas.set_draw_color(Color::RGB(255, 226, 177));
                 let name = [
-                    "^", "v", "<", ">", "A", "B", "X", "Start", "Open", "Pad", "Save", "Load",
+                    "^", "v", "<", ">", "A", "B", "X", "START", "Open", "Pad", "Save", "Load",
                 ][index];
                 canvas.draw_debug_text(
                     name,

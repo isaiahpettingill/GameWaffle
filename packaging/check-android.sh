@@ -16,6 +16,10 @@ adb shell pm clear "$app"
 adb logcat -c
 adb shell mkdir -p /sdcard/Download/GameWaffleTest/Fixtures
 adb push "$fixture" /sdcard/Download/GameWaffleTest/Fixtures/Smoke.waffle
+future=$(mktemp)
+trap 'rm -f "$future"' EXIT
+node packaging/future-abi-fixture.mjs "$fixture" "$future"
+adb push "$future" /sdcard/Download/GameWaffleTest/Fixtures/Future.waffle
 adb push examples/climb-ducky-climb/download/Climb-Ducky-Climb.waffle /sdcard/Download/GameWaffleTest/Fixtures/Ducky.waffle
 adb shell am start -W -n "$app/.LibraryActivity"
 python3 - <<'PYLIBRARY'
@@ -56,11 +60,15 @@ for _ in range(6):
 wait('GameWaffleTest', click=True)
 wait('Use this folder', click=True)
 wait('Allow', click=True)
+wait('Future ABI Test', click=True)
+wait('Update GameWaffle Player to open this cartridge.')
+wait('OK', click=True)
+pid = adb('shell', 'pidof', 'org.gamewaffle.player').strip()
 wait('Basalt Works', click=True)
 display = wait('Game display')
 gamepad = wait('Touch gamepad')
 assert display[3] <= gamepad[1], 'The portrait gamepad overlaps gameplay'
-pid = adb('shell', 'pidof', 'org.gamewaffle.player').strip()
+assert adb('shell', 'pidof', 'org.gamewaffle.player').strip() == pid, 'The player quit after rejecting a future ABI'
 for _ in range(2):
     wait('Game menu', click=True)
     wait('Game library', click=True)

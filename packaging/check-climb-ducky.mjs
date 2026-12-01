@@ -7,7 +7,12 @@ import {decodeFrame,decodeWireFrame} from '../src/frame.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
-const cart=pack(await compileProject('examples/climb-ducky-climb'));
+const compiled=await compileProject('examples/climb-ducky-climb');
+const hiddenDuck=compiled.sprites.duck.clips.Hidden.frames[0].image;
+const hiddenPlatform=compiled.sprites.terrain.clips.hidden.frames[0].image;
+const noTitleFlash=({actors})=>actors.every(actor=>actor.name==='Ducky'?actor.image===hiddenDuck:
+  !actor.name?.startsWith('Platform ')||actor.image===hiddenPlatform);
+const cart=pack(compiled);
 assert.ok(readCartridgeCard(cart).runtimeAbi<=23,'Keep the example playable in the released v0.3.0 player');
 let engine=Runtime.from_cartridge(cart);
 const globals=()=>decodeCbor(engine.inspect_actor(0)).globals;
@@ -18,7 +23,13 @@ function step(mask=0){
   return frame;
 }
 function wait(ticks,mask=0){let frame;for(let i=0;i<ticks;i++)frame=step(mask);return frame;}
-assert.match(wait(130).hudText.one.value,/TIMED CLIMB/);
+const title=decodeFrame(engine.snapshot());
+assert.ok(noTitleFlash(title),'Initial snapshot must hide gameplay sprites before scripts execute');
+for(let tick=0;tick<130;tick++){
+  step();
+  assert.ok(noTitleFlash(decodeFrame(engine.snapshot())),'Gameplay sprites must not flash while the title is showing');
+}
+assert.match(decodeWireFrame(engine.snapshot()).hudText.one.value,/START TIMED CLIMB/);
 const steady=Runtime.from_cartridge(cart);
 steady.advance_buttons(0,130);
 steady.advance_buttons(128,1);

@@ -21,11 +21,11 @@ In Studio, choose **Play game**. In **Code**, switch between **Text** and **Bloc
 | Left / Right | Left / Right | Walk or steer |
 | A | Z | Jump, or flap on a second press while airborne |
 | B | X | One wingbeat in the air; tap early to queue it |
-| Menu | Enter | Start or continue Timed mode, pause, or resume |
+| START | Enter | Start or continue Timed mode, pause, or resume |
 | X | C | Start Hard mode; hold to recall the Timed camp |
 | Up | Up | Toggle sound while paused |
 
-The title screen has a field guide on A. If you landed at a higher camp, Menu continues from it, and B offers to start a new climb. Use **Save game** and **Load game** in the player to keep camps and scores across sessions. The remake uses GameWaffle save slots rather than Game Boy battery RAM.
+The title screen has a field guide on A. If you landed at a higher camp, START continues from it, and B offers to start a new climb. Use **Save game** and **Load game** in the player to keep camps and scores across sessions. The remake uses GameWaffle save slots rather than Game Boy battery RAM.
 
 Ice has less traction. Green ledges move, brown shale crumbles and reforms, and flashes warn of falling icicles. Long falls cause a tumble without fall damage. The sky changes with time in Timed mode and with altitude in Hard mode. Hard mode keeps 40 reusable ledge slots and generates new ledges ahead of the camera. It does not need an ever-growing room or tilemap.
 

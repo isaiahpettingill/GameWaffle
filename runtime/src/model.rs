@@ -349,12 +349,16 @@ pub struct Item {
 }
 #[derive(Clone, Deserialize)]
 pub struct MenuDefinition {
+    #[serde(default, rename = "fullScreen")]
+    pub full_screen: bool,
     pub title: String,
     pub options: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Menu {
+    #[serde(default, rename = "fullScreen", skip_serializing_if = "std::ops::Not::not")]
+    pub full_screen: bool,
     pub id: String,
     pub controls: String,
     pub owner: u32,
@@ -385,6 +389,8 @@ pub struct Game {
     pub text: BTreeMap<String, String>,
     #[serde(default)]
     pub menus: BTreeMap<String, MenuDefinition>,
+    #[serde(default, rename = "startupMenu")]
+    pub startup_menu: String,
     #[serde(default)]
     pub controls: BTreeMap<String, u8>,
     #[serde(default)]

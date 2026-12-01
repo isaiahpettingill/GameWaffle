@@ -14,7 +14,7 @@ const entityFields={...spawnFields,...respawnFields,
   collider:['Collider shape',['silhouette','box']],always_active:['Run off camera','boolean'],remember_state:['Remember state','boolean']};
 const tileFields={...spawnFields,remember_removal:['Remember destroyed tiles','boolean']};
 const roomFields={room_view:['Room view',['platformer','top_down']]};
-const gameFields={default_font:['Default bitfont','string']};
+const gameFields={default_font:['Default bitfont','string'],startup_menu:['Startup menu screen','string']};
 export const instanceFields={...spawnFields,...respawnFields,remember_state:entityFields.remember_state,
   layer:['Draw layer','integer'],health:['Starting health','number'],animation:['Starting animation','string'],
   flip_x:['Face left at start','boolean'],standard_movement:['Built-in movement','boolean'],player:['Player slot (0 for none)','integer'],

@@ -25,7 +25,7 @@ final class TouchPad extends View {
     private final float density;
     private boolean portrait = true;
     private int held;
-    private float padX, padY, arm, faceLeftX, faceRightX, faceOffsetY, radius, startX, startY;
+    private float padX, padY, arm, faceX, faceY, faceStep, faceDrop, radius, startX, startY;
 
     TouchPad(Context context) {
         super(context);
@@ -51,13 +51,13 @@ final class TouchPad extends View {
         arm = Math.min(Math.min(width * .152f, height * (portrait ? .32f : .275f)), density * 70);
         padX = arm + density * 15;
         padY = portrait ? height * .55f : height - arm - density * 15;
-        float faceX = width - arm - density * 17;
-        faceLeftX = faceX - arm * .44f;
-        faceRightX = faceX + arm * .44f;
-        faceOffsetY = arm * .49f;
-        radius = arm * .33f;
+        radius = Math.min(Math.min(width * .078f, height * .20f), density * 31);
+        faceStep = radius * 2.05f;
+        faceDrop = radius * .53f;
+        faceX = width - radius - density * 12 - faceStep;
+        faceY = Math.min(padY - radius * .28f, height - radius - faceDrop - density * 12);
         startX = width * .5f;
-        startY = Math.min(height - density * 23, padY + arm * .78f);
+        startY = Math.min(height - density * 23, padY + Math.max(arm * .85f, radius + density * 20));
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -89,13 +89,13 @@ final class TouchPad extends View {
         direction(canvas, "▼", DOWN, padX, padY+arm*.66f);
         direction(canvas, "◀", LEFT, padX-arm*.66f, padY);
         direction(canvas, "▶", RIGHT, padX+arm*.66f, padY);
-        face(canvas, "A", A, faceRightX, padY, 0xffc9acff);
-        face(canvas, "B", B, faceLeftX, padY+faceOffsetY, 0xff8bdcc9);
-        face(canvas, "X", X, faceLeftX, padY-faceOffsetY, 0xfff3c38c);
+        face(canvas, "A", A, faceX-faceStep, faceY-faceDrop, 0xffc9acff);
+        face(canvas, "B", B, faceX, faceY, 0xff8bdcc9);
+        face(canvas, "X", X, faceX+faceStep, faceY+faceDrop, 0xfff3c38c);
         ink.setColor((held&START)!=0 ? 0xffc9acff : portrait ? 0xff36364b : 0xbc2d2d40);
-        canvas.drawRoundRect(startX-density*28,startY-density*13,startX+density*28,startY+density*13,
-            density*13,density*13,ink);
-        label(canvas, "Start", startX, startY, density*11, (held&START)!=0 ? 0xff191925 : 0xffedf0ff);
+        canvas.drawRoundRect(startX-density*34,startY-density*17,startX+density*34,startY+density*17,
+            density*17,density*17,ink);
+        label(canvas, "START", startX, startY, density*12, (held&START)!=0 ? 0xff191925 : 0xffedf0ff);
     }
 
     private void direction(Canvas canvas, String title, int bit, float x, float y) {
@@ -119,16 +119,20 @@ final class TouchPad extends View {
     }
 
     private int zone(float x, float y) {
-        if (Math.abs(x-padX) <= arm*1.15f && Math.abs(y-padY) <= arm*1.15f) return 1;
-        if (Math.abs(x-startX) <= density*33 && Math.abs(y-startY) <= density*19) return 3;
-        return button(x,y)!=0 ? 2 : 0;
+        if (Math.abs(x-padX) <= arm*1.12f && Math.abs(y-padY) <= arm*1.12f) return 1;
+        if (button(x,y)!=0) return 2;
+        return startHit(x,y) ? 3 : 0;
+    }
+
+    private boolean startHit(float x, float y) {
+        return Math.abs(x-startX) <= density*38 && Math.abs(y-startY) <= density*23;
     }
 
     private int button(float x, float y) {
         float near = radius + density*7;
-        float a = distance(x,y,faceRightX,padY);
-        float b = distance(x,y,faceLeftX,padY+faceOffsetY);
-        float xButton = distance(x,y,faceLeftX,padY-faceOffsetY);
+        float a = distance(x,y,faceX-faceStep,faceY-faceDrop);
+        float b = distance(x,y,faceX,faceY);
+        float xButton = distance(x,y,faceX+faceStep,faceY+faceDrop);
         float best = Math.min(a,Math.min(b,xButton));
         return best > near*near ? 0 : a == best ? A : b == best ? B : X;
     }
@@ -149,7 +153,7 @@ final class TouchPad extends View {
     private int value(int lane, float x, float y) {
         if (lane == 1) return directions(x-padX,y-padY,arm*.14f);
         if (lane == 2) return button(x,y);
-        return zone(x,y) == 3 ? START : 0;
+        return startHit(x,y) ? START : 0;
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {

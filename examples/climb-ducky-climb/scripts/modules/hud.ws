@@ -18,9 +18,9 @@ proc draw()
     local_string.one = "LOADING THE ROUTE"
   elif global.mode == 0
     if global.camp > 0
-      local_string.one = "MENU  CONTINUE   B  NEW"
+      local_string.one = "START CONTINUE  B  NEW"
     else
-      local_string.one = "MENU  TIMED CLIMB"
+      local_string.one = "START TIMED CLIMB"
     end
     local_string.two = "X     HARD MODE"
     local_string.three = "A     FIELD GUIDE"
@@ -34,7 +34,7 @@ proc draw()
     else
       local_string.four = "HOLD X TO RECALL CAMP"
     end
-    local_string.five = "A / B / MENU   BACK"
+    local_string.five = "A / B / START  BACK"
   elif global.mode == 2
     local.panel_top = 132
     if flag.hard
@@ -44,7 +44,7 @@ proc draw()
     end
   elif global.mode == 3
     local.panel_top = 99
-    local_string.one = "PAUSED   A / MENU RESUME"
+    local_string.one = "PAUSED  A / START RESUME"
     local_string.two = "B   FIELD GUIDE"
     if flag.hard
       local_string.three = "X   END RUN"
@@ -61,7 +61,7 @@ proc draw()
     if flag.hard
       local_string.one = "HEIGHT " + string.from_integer(global.hard_height) + "M"
       local_string.two = "BEST   " + string.from_integer(global.best_height) + "M"
-      local_string.three = "MENU  TITLE    X  RETRY"
+      local_string.three = "START TITLE   X  RETRY"
     else
       local_string.one = "SUMMIT!  TIME " + timer(global.run_ticks)
       if global.best_ticks > 0
@@ -69,7 +69,7 @@ proc draw()
       else
         local_string.two = "BEST     --:--"
       end
-      local_string.three = "MENU  TITLE"
+      local_string.three = "START TITLE"
     end
   else
     local.panel_top = 120

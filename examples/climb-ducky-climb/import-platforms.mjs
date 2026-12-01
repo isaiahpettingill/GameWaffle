@@ -16,6 +16,8 @@ export async function importPlatforms(upstream){
       .map(value=>Math.round(+value*255/31).toString(16).padStart(2,'0')).join('');
   }
   const width=56,height=28;
+  frames.push({pixels:Array(height).fill('.'.repeat(width))});
+  tags.push({name:'hidden',from:1,to:1});
   function char(number,pal,x,y){
     const offset=number*16+y*2,bit=7-x;
     const shade=(tiles[offset]>>bit&1)+2*(tiles[offset+1]>>bit&1);

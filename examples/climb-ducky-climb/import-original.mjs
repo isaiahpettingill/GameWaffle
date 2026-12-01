@@ -1,9 +1,10 @@
 // Regenerate the art, audio, and Timed course from the upstream game (0BSD).
-import {readFile,writeFile,copyFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {PNG} from 'pngjs';
 import {importPlatforms} from './import-platforms.mjs';
+import {addHiddenDuckFrame} from './import-duck.mjs';
 import {encode} from 'qoa-format';
 
 const upstream=process.argv[2];
@@ -14,7 +15,7 @@ const read=path=>readFile(join(upstream,path),'utf8');
 const values=(source,name)=>source.match(new RegExp(`\\b${name}\\[\\]\\s*=\\s*\\{([^}]+)\\}`))[1]
   .match(/0x[0-9a-f]+|[0-9]+/gi).map(Number);
 await Promise.all(['assets/sprites','assets/audio'].map(path=>mkdir(join(project,path),{recursive:true})));
-await copyFile(join(upstream,'art/duck.aseprite'),join(project,'assets/sprites/duck.aseprite'));
+await output('assets/sprites/duck.aseprite',addHiddenDuckFrame(await readFile(join(upstream,'art/duck.aseprite'))));
 await importPlatforms(upstream);
 
 function scene(source,name,palette){

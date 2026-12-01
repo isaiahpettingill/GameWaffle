@@ -412,9 +412,12 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
         const clip=value=>[...value].slice(0,columns).join('');
         lines=[clip(title),...options.slice(start,start+rows).map((label,i)=>clip((i+start===selected?'> ':'  ')+label)), clip(controls)];
       }else lines=[...dialogue_lines(snapshot.dialog,columns).split('\n').slice(0,Math.max(1,visibleRows-1)),snapshot.dialogControls??'A: Continue'];
-      y=Math.max(0,height-lines.length*glyphHeight-10);
-      ctx.fillRect(1,y,width-2,height-y-1);
-      for(const line of lines){text(line,4,y+1);y+=glyphHeight;}
+      const screen=snapshot.menu?.fullScreen;
+      const inset=screen?Math.max(4,Math.floor((width-Math.max(...lines.map(line=>[...line].length))*glyphWidth)/2)):4;
+      y=Math.max(0,screen?Math.floor((height-lines.length*glyphHeight)/2):height-lines.length*glyphHeight-10);
+      if(screen){ctx.fillStyle='#101a23';ctx.fillRect(0,0,width,height);}
+      else ctx.fillRect(1,y,width-2,height-y-1);
+      for(const line of lines){text(line,inset,y+1);y+=glyphHeight;}
     }
   }
   if(frame!==canvas){

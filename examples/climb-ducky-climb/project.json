@@ -6,8 +6,8 @@
   "gameScript": "scripts/game.ws",
   "coverImage": "assets/sprites/title.png",
   "sprites": {
-    "duck": {"title": "Ducky", "source": "assets/sprites/duck.aseprite", "script": "scripts/sprites/duck.ws", "animation": "Idle", "alwaysActive": true, "gravityMode": "room"},
-    "terrain": {"title": "Original Game Boy platforms", "source": "assets/sprites/platforms.aseprite", "script": "scripts/sprites/terrain.ws", "alwaysActive": true, "gravityMode": "room"},
+    "duck": {"title": "Ducky", "source": "assets/sprites/duck.aseprite", "script": "scripts/sprites/duck.ws", "animation": "Hidden", "alwaysActive": true, "gravityMode": "room"},
+    "terrain": {"title": "Original Game Boy platforms", "source": "assets/sprites/platforms.aseprite", "animation": "hidden", "script": "scripts/sprites/terrain.ws", "alwaysActive": true, "gravityMode": "room"},
     "title": {"source": "assets/sprites/title.png"},
     "summit": {"source": "assets/sprites/summit.png"},
     "sky_0": {"source": "assets/sprites/sky-0.png"},
@@ -35,6 +35,7 @@
       "title": "Mount Everest",
       "cols": 20, "rows": 18,
       "view": "platformer",
+      "backgroundImage": "assets/sprites/title.png",
       "script": "scripts/rooms/everest.json5",
       "layers": [],
       "entities": [

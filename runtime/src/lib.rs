@@ -492,7 +492,11 @@ impl Runtime {
         self.reported_players = 1;
         self.reset_variables()?;
         self.load(room)?;
-        self.game_startup()
+        self.game_startup()?;
+        if room == self.game.start {
+            self.open_startup_menu();
+        }
+        Ok(())
     }
 
 }
@@ -883,6 +887,7 @@ impl Runtime {
             }).collect();
             (!timers.is_empty()).then(|| (name.clone(),timers))
         }).collect();
+        let show_startup_menu = room.is_none();
         let start = room.unwrap_or_else(|| game.start.clone());
         let world = World::new(0.0, game.pixel_units);
         let mut rt = Runtime {
@@ -971,6 +976,9 @@ impl Runtime {
         rt.load(&start)?;
         rt.update_startup_controllers();
         rt.game_startup()?;
+        if show_startup_menu {
+            rt.open_startup_menu();
+        }
         rt.startup_gamepads = None;
         Ok(rt)
     }
@@ -1001,6 +1009,26 @@ impl Runtime {
             result?;
         }
         Ok(())
+    }
+
+    fn open_startup_menu(&mut self) {
+        if self.menu.is_some() {
+            return;
+        }
+        let Some(menu) = self.game.menus.get(&self.game.startup_menu)
+            .filter(|menu| menu.full_screen && !menu.options.is_empty()) else {
+            return;
+        };
+        self.menu = Some(model::Menu {
+            full_screen: true,
+            id: self.game.startup_menu.clone(),
+            controls: self.game.text.get("menu_screen_controls").cloned().unwrap_or_else(|| "[A / START] Select".into()),
+            owner: 0,
+            title: menu.title.clone(),
+            options: menu.options.clone(),
+            selected: 0,
+            items: Vec::new(),
+        });
     }
 
     fn clear_hud(&mut self) {
@@ -1576,11 +1604,11 @@ impl Runtime {
                 if now.down && !before.down {
                     menu.selected = (menu.selected + 1) % count;
                 }
-                if now.a && !before.a {
+                if (now.a && !before.a) || (menu.full_screen && now.menu && !before.menu) {
                     choice = Some(menu.selected + 1);
                     break;
                 }
-                if now.b && !before.b {
+                if !menu.full_screen && now.b && !before.b {
                     choice = Some(0);
                     break;
                 }
@@ -2277,8 +2305,13 @@ impl Runtime {
                     .filter(|menu| !menu.options.is_empty())
                 {
                     self.menu = Some(model::Menu {
+                        full_screen: menu.full_screen,
                         id: name.into(),
-                        controls: menu_controls(),
+                        controls: if menu.full_screen {
+                            self.game.text.get("menu_screen_controls").cloned().unwrap_or_else(|| "[A / START] Select".into())
+                        } else {
+                            menu_controls()
+                        },
                         owner: id,
                         title: menu.title.clone(),
                         options: menu.options.clone(),
@@ -2317,6 +2350,7 @@ impl Runtime {
                     self.dialog.push_back((text, None));
                 } else {
                     self.menu = Some(model::Menu {
+                        full_screen: false,
                         id: "inventory".into(),
                         controls: menu_controls(),
                         owner: id,

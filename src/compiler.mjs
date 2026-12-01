@@ -331,7 +331,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(label.startsWith('text.')&&!Object.hasOwn(localization.tables[localization.locale]??{},label.slice(5)))
         throw Error('Add text key '+label.slice(5)+' for menu '+id);
     }
-    return [id,{title:menu.title,options:menu.options}];
+    return [id,{title:menu.title,options:menu.options,...(menu.fullScreen===true?{fullScreen:true}:{})}];
   }));
   const events={...project.events,...declarations?.events};
   if(typeof events!=='object'||Array.isArray(events)||Object.keys(events).length>256
@@ -368,7 +368,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   }
 
   const scriptAbi=script=>script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
-  let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0);
+  const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
+  if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
+  let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
   let usesColliderMass=false;
   const explicitDensity=new WeakSet();
   function compilePhysics(source, defaultMode, label, inherited){
@@ -390,7 +392,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const sprites = Object.create(null), dependencies = new Map(), entityTypes=new Map();
   const hudSprites=new Set(gameScript?.hudSprites);
   const hudFonts=new Set(gameScript?.fontUses);
-  if(Object.keys(gameScript?.events??{}).length)sprites['@game']={clips:{},program:gameScript.events,
+  if(startupMenu || Object.keys(gameScript?.events??{}).length)sprites['@game']={clips:{},program:gameScript?.events??{},
     physics:props(undefined,'none'),width:1,height:1,layer:0,animation:'default',team:0};
   for (const [id, asset] of Object.entries(project.sprites ?? {})) {
     key(id, 'sprite');
@@ -923,7 +925,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const coverArt=await compileCover(project.coverImage,project.coverCrop,read);
   const presetProgram=[...usedShaders].some(id=>id.startsWith('preset:'))
     ?await compileShader(await readFile(new URL('./shaders/presets.spv',import.meta.url))):null;
-  return { runtimeAbi, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
+  return { runtimeAbi, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
     gameProgram:gameScript?.events,initialGlobals,collections,roomPreviewBackgrounds,roomAuthoring,
     shaders:Object.fromEntries([...usedShaders].map(id=>[id,id.startsWith('preset:')?{...presetProgram,...allShaders[id]}:allShaders[id]])),
     shaderDefinitions:Object.fromEntries(Object.entries(allShaders).map(([id,{title,uniformSize,parameters}])=>[id,{title,uniformSize,parameters}])) ,
