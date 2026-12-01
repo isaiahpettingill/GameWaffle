@@ -370,7 +370,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);

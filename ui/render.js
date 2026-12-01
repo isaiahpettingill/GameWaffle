@@ -78,14 +78,13 @@ export function loadAtlas(atlas) {
   return images.get(atlas);
 }
 
-function drawShapes(ctx,shapes,hud,origin){
+function drawShapes(ctx,shapes,origin){
   if(!shapes?.length)return;
   ctx.save();
   ctx.translate(-origin[0],-origin[1]);
   const css=color=>'#'+color.toString(16).padStart(8,'0');
   let fillColor=-1,strokeColor=-1,lineWidth=-1;
   for(const shape of shapes){
-    if(shape.hud!==hud)continue;
     const {kind,coords,fill,stroke,width}=shape;
     const [x,y,a,b,c,d]=coords;
     if(fillColor!==fill){ctx.fillStyle=css(fill);fillColor=fill;}
@@ -173,6 +172,18 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     ? canvas : bufferFor(frameBuffers,canvas,width*scale,height*scale);
   const scene=scale===2?bufferFor(sceneBuffers,canvas,width,height):frame;
   let ctx=scene.getContext('2d');
+  const shapes=snapshot.shapes??[];
+  const backgroundShapes=[],hudShapes=[],foregroundShapes=[],layeredShapes=new Map();
+  for(const shape of shapes){
+    if(shape.hud)hudShapes.push(shape);
+    else if(shape.background)backgroundShapes.push(shape);
+    else if(shape.z==null)foregroundShapes.push(shape);
+    else{
+      if(!layeredShapes.has(shape.z))layeredShapes.set(shape.z,[]);
+      layeredShapes.get(shape.z).push(shape);
+    }
+  }
+  const byZ=(a,b)=>(a.z??0)-(b.z??0);
   ctx.setTransform(1,0,0,1,0,0);
   ctx.imageSmoothingEnabled = false;
   drawBackground(ctx,canvas,[x,y,width,height],settings,room);
@@ -191,6 +202,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     ctx.drawImage(image,...rect,Math.round(left-x*sprite.parallax),Math.round(top-y*sprite.parallax),
       rect[2]*sprite.scale,rect[3]*sprite.scale);
   }
+  drawShapes(ctx,backgroundShapes.sort(byZ),[x,y]);
   const backgroundResult=runPasses(canvas,'background',scene,cart.shaders,settings.backgroundShaders,snapshot.tick,undefined,[x,y,room.width,room.height]);
   if(backgroundResult.image){
     ctx.drawImage(backgroundResult.image,0,0);
@@ -202,10 +214,15 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     if(actor.shadow?.placement==='ground')render.push({layer:actor.layer,order:1,groundShadow:actor.shadow});
     render.push({...actor,order:2,depth:actor.image.startsWith('sprite/')?actor.y+actor.height/2:-Infinity});
   }
+  for(const [layer,shapes] of layeredShapes)render.push({layer,order:3,shapes});
   render.sort((a,b)=>a.layer-b.layer || (a.order??0)-(b.order??0)
     || ((settings.ySort??room.ySort)&&a.order===2?a.depth-b.depth||0:0));
   const visible=(left,top,w,h)=>left<x+width&&left+w>x&&top<y+height&&top+h>y;
   for (const entry of render) {
+    if(entry.shapes){
+      drawShapes(ctx,entry.shapes,[0,0]);
+      continue;
+    }
     if(entry.groundShadow){
       const {rect:[left,top,w,h],opacity}=entry.groundShadow;
       if(visible(left,top,w,h)){
@@ -309,7 +326,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       drawWeather(ctx,shader,width,height,snapshot.tick);
     }
   }
-  drawShapes(ctx,snapshot.shapes,false,[x,y]);
+  drawShapes(ctx,foregroundShapes,[x,y]);
   const roomResult=runPasses(canvas,'room',scene,cart.shaders,roomPipeline,snapshot.tick);
   if(roomResult.image){
     ctx.drawImage(roomResult.image,0,0);
@@ -329,7 +346,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   }
   if(!showGrid){
     ctx.setTransform(scale,0,0,scale,0,0);
-    drawShapes(ctx,snapshot.shapes,true,[0,0]);
+    drawShapes(ctx,hudShapes.sort(byZ),[0,0]);
     drawMinimap(ctx,cart.minimap,snapshot,width,height);
     for(const sprite of Object.values(snapshot.hudSprites??{})){
       const rect=atlas.entries[sprite.image];

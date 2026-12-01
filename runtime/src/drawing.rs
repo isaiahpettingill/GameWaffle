@@ -8,6 +8,10 @@ pub struct Style {
     pub stroke: u32,
     pub width: f32,
     pub hud: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<i32>,
 }
 
 impl Default for Style {
@@ -17,6 +21,8 @@ impl Default for Style {
             stroke: 0x12121bff,
             width: 1.0,
             hud: false,
+            background: false,
+            z: None,
         }
     }
 }
@@ -26,7 +32,7 @@ impl Style {
         *self == Self::default()
     }
     pub(crate) fn valid(self) -> bool {
-        (0.0..=64.0).contains(&self.width)
+        (0.0..=64.0).contains(&self.width) && !(self.hud && self.background)
     }
 }
 

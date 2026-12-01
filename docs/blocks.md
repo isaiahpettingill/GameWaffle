@@ -21,6 +21,7 @@
 | `damage(amount, range, height)` | Deal amount damage in a range × height attack box | 2 |
 | `damage_entity(entity, amount)` | Damage entity entity by amount | 53 |
 | `draw_text(label, value, font, anchor, x, y)` | Draw HUD text value named label in font at anchor with X x Y y | 85 |
+| `draw_z(z)` | Set drawing z-index to z | 163 |
 | `emit(effect, rate)` | Emit effect at rate per second | 28 |
 | `emit_event(event)` | Emit event event | 84 |
 | `emit_for(effect, rate, ticks)` | Emit effect at rate per second for ticks ticks | 67 |

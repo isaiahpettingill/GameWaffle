@@ -48,7 +48,8 @@ export const Blocks = {
   set_tile_friction:['Set this tile friction to %1',[['friction','number',{real:0.35}]]],
   set_tile_body:['Set this tile body to %1',[['mode',['none','static','dynamic','kinematic','sensor','one_way','breakable','fluid','ladder'],'static']]],
   force_entity:['Apply force to %1\nX %2 Y %3',[['entity','integer',0],['x','number',0],['y','number',-20]]],
-  draw_space:['Draw in %1 coordinates',[['space',['world','hud'],'world']]],
+  draw_space:['Draw in %1 coordinates',[['space',['world','background','hud'],'world']]],
+  draw_z:['Set drawing z-index to %1',[['z','integer',0]]],
   fill:['Fill shapes with %1',[['color','string','#cba6f7']]],
   no_fill:['No fill',[]],
   stroke:['Stroke shapes with %1',[['color','string','#cdd6f4']]],
@@ -218,11 +219,12 @@ export const Opcodes = Object.freeze({
   next_entity:157,
   start_room_run:158,use_dungeon_door:159,set_room_scroll_speed:160,set_dungeon_auto_doors:161,
   set_air_drag:162,
+  draw_z:163,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
 export const collectionCommands=['inventory_append','inventory_remove','inventory_set','inventory_create_child','inventory_remove_child','array_append','array_set','array_remove'];
 export const collectionQueries=['inventory.length','inventory.type','inventory.has','inventory.get','array.length','array.at'];
-export const drawingCommands=['draw_space','fill','no_fill','stroke','no_stroke','stroke_width','rect','ellipse','circle','line','triangle','point'];
+export const drawingCommands=['draw_space','draw_z','fill','no_fill','stroke','no_stroke','stroke_width','rect','ellipse','circle','line','triangle','point'];
 export const tileCommands=['set_tile_playback','set_tile_frame','advance_tile_frame','set_tile_friction','set_tile_body'];
 export const gameCommands=['set_display_resolution','set_adaptive_display','set_default_camera','set_minimap','set_first_controller','set_split_screen'];
 export const gradientCommands=['set_background_gradient','set_gradient_axis','set_gradient_stop','set_gradient_focus','set_gradient_palette_color','clear_gradient_slot'];

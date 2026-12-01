@@ -65,7 +65,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -311,7 +311,7 @@ fn draw_background<T: sdl3::render::RenderTarget>(
             ))?;
         }
     }
-    Ok(())
+    draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.background), [x as f32, y as f32])
 }
 
 fn draw_world<T: sdl3::render::RenderTarget>(
@@ -340,13 +340,13 @@ fn draw_world<T: sdl3::render::RenderTarget>(
         .baked
         .iter()
         .filter(|layer| layer.image != "room/background")
-        .map(|layer| (layer.layer, 0, 0., Some(layer), None))
+        .map(|layer| (layer.layer, 0, 0., Some(layer), None, None))
         .chain(snapshot.actors.iter().filter_map(|actor| {
             actor
                 .shadow
                 .as_ref()
                 .filter(|shadow| shadow.style.placement == ShadowPlacement::Ground)
-                .map(|_| (actor.layer, 1, 0., None, Some(actor)))
+                .map(|_| (actor.layer, 1, 0., None, Some(actor), None))
         }))
         .chain(snapshot.actors.iter().map(|actor| {
             (
@@ -361,12 +361,27 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                 },
                 None,
                 Some(actor),
+                None,
             )
+        }))
+        .chain(snapshot.shapes.iter().filter_map(|shape| {
+            let style = shape.style;
+            style.z.filter(|_| !style.hud && !style.background)
+                .map(|z| (z, 3, 0., None, None, Some(shape)))
         }))
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
     let visible = |r: FRect| r.x < w as f32 && r.y < h as f32 && r.x + r.w > 0. && r.y + r.h > 0.;
-    for (_, order, _, layer, actor) in entries {
+    let mut entries = entries.into_iter().peekable();
+    while let Some((_, order, _, layer, actor, shape)) = entries.next() {
+        if let Some(shape) = shape {
+            let batch = std::iter::once(shape).chain(std::iter::from_fn(|| {
+                entries.peek()?.5?;
+                entries.next()?.5
+            }));
+            draw_shapes(canvas, batch, [x as f32, y as f32])?;
+            continue;
+        }
         if let Some(layer) = layer {
             if let Some(r) = source.rect(&layer.image) {
                 let scroll = layer.parallax.unwrap_or(1.0);
@@ -589,14 +604,23 @@ fn draw_minimap<T: sdl3::render::RenderTarget>(
     Ok(())
 }
 
-fn draw_shapes<T: sdl3::render::RenderTarget>(
-    canvas: &mut Canvas<T>, shapes: &[gamewaffle_runtime::drawing::Shape], hud: bool, offset: [f32; 2],
+fn draw_shape_pass<'a, T: sdl3::render::RenderTarget>(
+    canvas: &mut Canvas<T>, shapes: impl Iterator<Item = &'a gamewaffle_runtime::drawing::Shape>, offset: [f32; 2],
 ) -> Result<(), Error> {
-    if shapes.is_empty() { return Ok(()); }
+    let mut ordered: Vec<_> = shapes.collect();
+    if ordered.iter().any(|shape| shape.style.z.is_some()) {
+        ordered.sort_by_key(|shape| shape.style.z.unwrap_or(0));
+    }
+    draw_shapes(canvas, ordered.into_iter(), offset)
+}
+
+fn draw_shapes<'a, T: sdl3::render::RenderTarget>(
+    canvas: &mut Canvas<T>, shapes: impl Iterator<Item = &'a gamewaffle_runtime::drawing::Shape>, offset: [f32; 2],
+) -> Result<(), Error> {
     thread_local! { static VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
     VERTICES.with_borrow_mut(|vertices| {
         vertices.clear();
-        for &shape in shapes.iter().filter(|shape| shape.style.hud == hud) {
+        for &shape in shapes {
             shape.triangles(offset, |triangle, rgba| {
                 let [r,g,b,a] = rgba.to_be_bytes().map(|value| f32::from(value)/255.0);
                 vertices.extend(triangle.map(|[x,y]| Vertex { position: FPoint::new(x,y),
@@ -811,6 +835,9 @@ fn draw<T: sdl3::render::RenderTarget>(
     let shader = stack.is_none().then(|| override_shader.or(room.shader)).flatten();
     let hd = if stack.is_some() { 0 } else { room.hd_strength(override_shader) };
     let scene_origin = origin.map(|axis| axis as f32);
+    let overlay = || snapshot.shapes.iter().filter(|shape| {
+        !shape.style.hud && !shape.style.background && shape.style.z.is_none()
+    });
     let rasterized = if let (Some(passes), Some((pipeline, targets))) = (stack, room_effects) {
         canvas.set_draw_color(Color::BLACK);
         canvas.clear();
@@ -819,7 +846,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             FRect::new(0., 0., w as f32, h as f32), None,
             |target| {
                 draw_world(target, game, snapshot, atlas, origin, [w, h], rectangles, gradient, background_effects.take())?;
-                draw_shapes(target, &snapshot.shapes, false, scene_origin)
+                draw_shapes(target, overlay(), scene_origin)
             },
         )?;
         true
@@ -898,7 +925,7 @@ fn draw<T: sdl3::render::RenderTarget>(
         if let Some(shader) = shader {
             draw_weather(canvas, shader, [w, h], snapshot.tick, rectangles)?;
         }
-        draw_shapes(canvas, &snapshot.shapes, false, scene_origin)?;
+        draw_shapes(canvas, overlay(), scene_origin)?;
     }
     if let Some(texture) = hd_target {
         let raw = canvas.read_pixels(sdl3::rect::Rect::new(0, 0, w, h))?;
@@ -927,7 +954,7 @@ fn draw<T: sdl3::render::RenderTarget>(
         )?;
         canvas.set_scale(2., 2.)?;
     }
-    draw_shapes(canvas, &snapshot.shapes, true, [0.0; 2])?;
+    draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.hud), [0.0; 2])?;
     if snapshot.menu.is_none()
         && snapshot.dialog.is_none()
         && let Some(map) = &game.media.minimap

@@ -75,7 +75,7 @@ impl Runtime {
                     fill: 0x9bd8b9ff,
                     stroke: 0,
                     width: 0.,
-                    hud: false,
+                    ..drawing::Style::default()
                 },
             });
         }

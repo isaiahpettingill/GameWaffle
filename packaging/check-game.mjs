@@ -930,3 +930,49 @@ drawRoom(hudCanvas,{camera:{resolution:[160,160]},rooms:{yard:{width:160,height:
   fonts:signalMedia.fonts,fontFallbackGlyphs:signalMedia.fontFallbackGlyphs}, {...emitted,actors:[],counters:{},bars:{},particles:[]},{yard:{}});
 assert.deepEqual(coordinates,[[151,147,5,7]]);
 console.log('Passed named broadcasts, saved event queues, sender queries, HUD font selection, and viewport anchors');
+
+const layers=parseScript(`on tick
+  no_stroke()
+  draw_space("background")
+  draw_z(2)
+  fill("#ff1100")
+  rect(0, 0, 8, 8)
+  draw_z(-2)
+  fill("#ff2200")
+  rect(0, 0, 8, 8)
+  draw_space("world")
+  draw_z(0)
+  fill("#ff3300")
+  rect(0, 0, 8, 8)
+  draw_z(-1)
+  fill("#ff4400")
+  rect(0, 0, 8, 8)
+  draw_space("hud")
+  fill("#ff5500")
+  rect(0, 0, 8, 8)
+end`);
+const layeredCart=await compileProject('demo',{project:signalProject,store:signalAssets,scripts:new Map([['room:yard',layers]])});
+assert.equal(layeredCart.runtimeAbi,31);
+const layeredRuntime=Runtime.from_cartridge(pack(layeredCart));
+const layeredFrame=decodeFrame(layeredRuntime.step_buttons(0));
+assert.deepEqual(layeredFrame.shapes.map(({background,hud,z})=>[background??false,hud,z]),[
+  [true,false,2],[true,false,-2],[false,false,0],[false,false,-1],[false,true,-1],
+]);
+layeredRuntime.load_game(layeredRuntime.save_game());
+assert.deepEqual(decodeFrame(layeredRuntime.snapshot()).shapes,layeredFrame.shapes);
+layeredRuntime.free();
+const paints=[];
+const layerContext={...recorder,save(){},restore(){},scale(){},drawImage(){paints.push('sprite');},
+  fillRect(){if(this.fillStyle?.startsWith('#ff'))paints.push(this.fillStyle);}};
+const layerCanvas={...hudCanvas,getContext:()=>layerContext};
+drawRoom(layerCanvas,{camera:{resolution:[160,160]},rooms:{yard:{width:160,height:160,baked:[]}},atlases:{
+  yard:{...emptyAtlas,entries:{'sprite/test':[0,0,16,16]}},
+}},{
+  room:'yard',actors:[{image:'sprite/test',layer:0,x:80,y:80,width:16,height:16,facing:1}],shapes:layeredFrame.shapes,
+  counters:{},bars:{},particles:[],
+},{yard:{}},false,undefined,(_,pass)=>{
+  if(pass==='background')paints.push('background shader');
+  return {};
+});
+assert.deepEqual(paints,['#ff2200ff','#ff1100ff','background shader','#ff4400ff','sprite','#ff3300ff','#ff5500ff']);
+console.log('Passed drawing z-index, background shader ordering, HUD pass, and save restoration');

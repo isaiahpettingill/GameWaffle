@@ -278,6 +278,10 @@ end
 
 In a Room script, **Draw background sprite** puts art behind the tilemap and actors. Its X and Y start from the background's top left. Scroll defaults to `1` so the art moves with the room. Use `0` to fix it to the viewport or a value between them for parallax. Background names last until `hide` or the next room load.
 
+In **Drawing**, use **Set drawing z-index** or `draw_z(-1)` to place shapes on a world layer. Negative z-indexes draw behind entities on layer 0. At the same index, shapes draw after the tiles and entities on that layer. World shapes with no explicit z-index draw in front as usual.
+
+Use **Draw in background coordinates** or `draw_space("background")` to draw room-relative shapes behind the tilemap and include them in the background shader. Within the background and HUD, z-index controls the order of the shapes. Shapes with equal z-indexes draw in script order.
+
 Background gradients are anchored to the room. Coordinates from `0` to `1` span its full width and height, and a radial radius of `1` equals the room's shorter side. The camera crops the gradient as it moves.
 
 ```ruby

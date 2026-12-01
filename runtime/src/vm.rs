@@ -258,7 +258,7 @@ impl Program {
                 157 => "orrrrr",
                 158 => "WW",
                 159 => "N",
-                160..=162 => "W",
+                160..=163 => "W",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -626,7 +626,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 163] = [
+const HANDLERS: [Handler; 164] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -790,6 +790,7 @@ const HANDLERS: [Handler; 163] = [
     execute::<160>,
     execute::<161>,
     execute::<162>,
+    execute::<163>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -866,7 +867,7 @@ fn execute<const OP: u8>(
         }
         135..=138 => shader_command(OP, i, m, cx),
         118..=126 => collection_command(OP,i,m,cx),
-        106..=117 => draw_command(OP, i, m, cx),
+        106..=117 | 163 => draw_command(OP, i, m, cx),
         92..=98 | 150 => system_command(OP, i, m, cx),
         100..=104 => tile_command(OP, i, m, cx),
         105 => {
@@ -1281,7 +1282,15 @@ fn draw_command(op: u8, i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) 
     use crate::drawing::{Kind, Shape};
     let get=|index:usize| &m.registers[i.args[index] as usize];
     match op {
-        106 => m.draw_style.hud=m.program.names[i.args[0] as usize].as_ref()=="hud",
+        106 => {
+            let space = m.program.names[i.args[0] as usize].as_ref();
+            m.draw_style.hud = space == "hud";
+            m.draw_style.background = space == "background";
+        }
+        163 => {
+            let Value::Small(z) = get(0) else { return Err("Drawing z-index must be a 32-bit integer"); };
+            m.draw_style.z = Some(i32::try_from(*z).map_err(|_| "Drawing z-index must be a 32-bit integer")?);
+        }
         107 | 109 => {
             let Value::Text(text)=get(0) else {return Err("A drawing color must be a string");};
             let color=text.strip_prefix('#').filter(|hex|matches!(hex.len(),6|8))
