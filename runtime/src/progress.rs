@@ -17,7 +17,7 @@ pub(super) struct Record {
     pub facing: f32,
 }
 pub(super) fn variables(source: &BTreeMap<String, String>) -> Result<vm::Variables, String> {
-    let mut globals = vm::Variables::new();
+    let mut globals = vm::Variables::default();
     for (name, value) in source {
         let value = if name.starts_with("text.") {
             if value.len() > 4096 {
@@ -325,7 +325,7 @@ impl SavedActor {
         actor.always_active = self.always_active;
         actor.emitter = self.emitter;
         actor.bullet = self.bullet;
-        actor.variables = variables(&self.locals)?;
+        actor.variables.replace_from(variables(&self.locals)?);
         if let Some(programs) = actor
             .sprite
             .as_ref()
@@ -629,6 +629,8 @@ impl Runtime {
     pub fn save_game(&self) -> Result<Vec<u8>, String> {
         let mut memory = self.memory.clone();
         memory.insert(self.room_key(), self.room_memory());
+        let mut flags: Vec<_> = self.game_properties.flags.keys().map(ToString::to_string).collect();
+        flags.sort_unstable();
         let state = Save {
             respawns: self.respawns.clone(),
             visited: self.visited.clone(),
@@ -651,7 +653,7 @@ impl Runtime {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             collections: self.game_properties.collections.clone(),
-            flags: self.game_properties.flags.keys().map(ToString::to_string).collect(),
+            flags,
             personal: self.game_properties.player_items.clone(),
             inventory: self.inventory.clone(),
             removed: self.removed.clone(),
@@ -747,12 +749,8 @@ impl Runtime {
             .collect();
         self.memory = state.memory;
         self.game_properties.collections = collections;
-        self.game_properties.globals = globals;
-        self.game_properties.flags = state
-            .flags
-            .into_iter()
-            .map(|n| (n.into(), 1.into()))
-            .collect();
+        self.game_properties.globals.replace_from(globals);
+        self.game_properties.flags.replace_from(state.flags.into_iter().map(|n| (n.into(), 1.into())).collect());
         self.game_properties.player_items = state.personal;
         self.inventory = state.inventory;
         self.removed = state.removed;
