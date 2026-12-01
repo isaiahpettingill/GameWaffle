@@ -187,7 +187,9 @@ public final class LibraryActivity extends Activity {
         if (request == GAME_REQUEST) {
             if (result == RESULT_FIRST_USER) {
                 String error = data == null ? null : data.getStringExtra("error");
-                message(error == null ? "Could not run this cartridge." : error);
+                if (error == null) message("Could not run this cartridge.");
+                else new android.app.AlertDialog.Builder(this).setTitle("Could not open cartridge")
+                    .setMessage(error).setPositiveButton("OK", null).show();
             }
             return;
         }

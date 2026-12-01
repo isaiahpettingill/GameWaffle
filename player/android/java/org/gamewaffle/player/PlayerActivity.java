@@ -139,7 +139,7 @@ public final class PlayerActivity extends SDLActivity {
         RelativeLayout.LayoutParams game = new RelativeLayout.LayoutParams(-1, -1);
         if (portrait) game.addRule(RelativeLayout.ABOVE, showPad ? pad.getId() : menu.getId());
         gameSurface.setLayoutParams(game);
-        RelativeLayout.LayoutParams menuLayout = new RelativeLayout.LayoutParams(dp(48), dp(44));
+        RelativeLayout.LayoutParams menuLayout = new RelativeLayout.LayoutParams(dp(56), dp(52));
         if (portrait) {
             menuLayout.addRule(RelativeLayout.CENTER_HORIZONTAL);
             if (showPad) {

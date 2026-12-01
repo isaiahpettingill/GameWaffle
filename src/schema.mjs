@@ -132,6 +132,14 @@ export const Blocks = {
   camera_zoom: ['Set camera zoom to %1×', [['zoom','number',1]]],
   reset_room_camera: ['Reset room camera', []],
   set_room_gravity: ['Set room gravity to %1', [['gravity','number',{real:9.8}]]],
+  dungeon_grid:['Dungeon grid %1 × %2 · vary connections %3',[['columns','integer',3],['rows','integer',3],['branches','boolean',true]]],
+  dungeon_template:['Dungeon template %1 · weight %2 · rotation mask %3',[['room','text',''],['weight','integer',1],['rotations','integer',1]]],
+  scroll_course:['Scroll course %1 at %2 px/s',[['direction',roomEdges,'right'],['speed','integer',36]]],
+  scroll_section:['Add scroll section %1',[['room','text','']]],
+  start_room_run:['Start room run %1 with seed %2',[['room','string',''],['seed','integer',1]]],
+  use_dungeon_door:['Use dungeon door %1',[['side',roomEdges,'right']]],
+  set_room_scroll_speed:['Set scroll speed to %1 px/s (0 pauses)',[['speed','number',36]]],
+  set_dungeon_auto_doors:['Enable automatic dungeon doors %1',[['enabled','boolean',true]]],
   set_room_background_image: ['Set background image to %1\nat %2 scroll (0–1)', [['image','text',''],['scroll','number',1]]],
   set_entity_layer: ['Set draw layer of %1 to %2', [['entity','integer',0],['layer','integer',0]]],
   set_entity_team: ['Set team of %1 to %2', [['entity','integer',0],['team','integer',0]]],
@@ -207,6 +215,7 @@ export const Opcodes = Object.freeze({
   set_text_color:155,
   set_health:156,
   next_entity:157,
+  start_room_run:158,use_dungeon_door:159,set_room_scroll_speed:160,set_dungeon_auto_doors:161,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
 export const collectionCommands=['inventory_append','inventory_remove','inventory_set','inventory_create_child','inventory_remove_child','array_append','array_set','array_remove'];
@@ -217,6 +226,8 @@ export const gameCommands=['set_display_resolution','set_adaptive_display','set_
 export const gradientCommands=['set_background_gradient','set_gradient_axis','set_gradient_stop','set_gradient_focus','set_gradient_palette_color','clear_gradient_slot'];
 export const roomCommands = ['camera_follow_entity','camera_zoom','reset_room_camera','set_room_gravity',
   'set_room_background','set_room_background_image','draw_background_sprite','set_camera_bottom_inset','set_room_border','set_room_depth_sort','set_room_music','set_room_ambience','set_room_shader','reset_room_shader',...gradientCommands];
+export const roomGenerationDeclarations=['dungeon_grid','dungeon_template','scroll_course','scroll_section'];
+export const roomGenerationCommands=['start_room_run','use_dungeon_door','set_room_scroll_speed','set_dungeon_auto_doors'];
 export const roomTrackCommands = ['set_room_music','set_room_ambience'];
 const instanceCommands=new Set([
   'walk','jump','jump_force','chase','move_by','set_position','velocity','force','impulse','apply_gravity',
@@ -229,6 +240,8 @@ export function commandScopeError(op,{gameScript,roomScript,tileScript,inertTile
   if(gameCommands.includes(op)&&!gameScript)return 'Use '+op+' in the Game script';
   if(tileCommands.includes(op)&&!tileScript)return 'Use '+op+' in a tile script';
   if(op==='set_tile_body'&&inertTile)return 'The :inert: tag disables tile physics';
+  if(roomGenerationDeclarations.includes(op)&&!roomScript)return 'Use '+op+' in Room initialization';
+  if(roomGenerationCommands.includes(op)&&tileScript)return 'Use '+op+' in a Game, Room, or entity script';
   if(roomCommands.includes(op)&&roomScript===false)return 'Use '+op+' in a room script';
   if(gameScript&&gradientCommands.includes(op))return 'Use '+op+' in a Room script';
   if(gameScript&&op==='draw_background_sprite')return 'Use '+op+' in a Room script';
@@ -331,4 +344,6 @@ export const reporters={
   'room.instance_index':['world','Generated room number (1-based)','integer',[]],
   'room.scroll_distance':['world','Distance scrolled in pixels','integer',[]],
   'room.generated':['world','In a generated room?','boolean',[]],
+  'room.has_door':['world','Dungeon has a door on %1?','boolean',[[roomEdges,'right']]],
+  'room.run_seed':['world','Generated room run seed','integer',[]],
 };

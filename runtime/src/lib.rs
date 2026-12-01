@@ -301,6 +301,7 @@ pub struct Runtime {
     sounds: Vec<SoundCommand>,
     events: Vec<RuntimeEvent>,
     transition: Option<String>,
+    run_transition: Option<room_style::RunTransition>,
     pending_start: Vec<u32>,
     broadcasts: std::collections::VecDeque<Broadcast>,
     event_deliveries: std::collections::VecDeque<EventDelivery>,
@@ -471,6 +472,7 @@ impl Runtime {
         self.clear_hud();
         self.shapes.clear();
         self.transition = None;
+        self.run_transition = None;
         self.game_properties.player_items = Default::default();
         self.checkpoint = None;
         self.checkpoint_requested = false;
@@ -490,7 +492,11 @@ impl Runtime {
         self.reported_players = 1;
         self.reset_variables()?;
         self.load(room)?;
-        self.game_startup()
+        self.game_startup()?;
+        if room == self.game.start {
+            self.open_startup_menu();
+        }
+        Ok(())
     }
 
 }
@@ -881,6 +887,7 @@ impl Runtime {
             }).collect();
             (!timers.is_empty()).then(|| (name.clone(),timers))
         }).collect();
+        let show_startup_menu = room.is_none();
         let start = room.unwrap_or_else(|| game.start.clone());
         let world = World::new(0.0, game.pixel_units);
         let mut rt = Runtime {
@@ -913,6 +920,7 @@ impl Runtime {
             sounds: Vec::new(),
             events: Vec::new(),
             transition: None,
+            run_transition: None,
             pending_start: Vec::new(),
             broadcasts: Default::default(),
             event_deliveries: Default::default(),
@@ -968,6 +976,9 @@ impl Runtime {
         rt.load(&start)?;
         rt.update_startup_controllers();
         rt.game_startup()?;
+        if show_startup_menu {
+            rt.open_startup_menu();
+        }
         rt.startup_gamepads = None;
         Ok(rt)
     }
@@ -994,10 +1005,30 @@ impl Runtime {
             }
         }
         self.apply(&mut actions, &inputs);
-        if let Some(room) = self.transition.take() {
-            self.load(&room)?;
+        if let Some(result) = self.apply_transition(None) {
+            result?;
         }
         Ok(())
+    }
+
+    fn open_startup_menu(&mut self) {
+        if self.menu.is_some() {
+            return;
+        }
+        let Some(menu) = self.game.menus.get(&self.game.startup_menu)
+            .filter(|menu| menu.full_screen && !menu.options.is_empty()) else {
+            return;
+        };
+        self.menu = Some(model::Menu {
+            full_screen: true,
+            id: self.game.startup_menu.clone(),
+            controls: self.game.text.get("menu_screen_controls").cloned().unwrap_or_else(|| "[A / START] Select".into()),
+            owner: 0,
+            title: menu.title.clone(),
+            options: menu.options.clone(),
+            selected: 0,
+            items: Vec::new(),
+        });
     }
 
     fn clear_hud(&mut self) {
@@ -1011,6 +1042,15 @@ impl Runtime {
     }
 
     fn load_instance(&mut self, id: &str, run: Option<room_style::RunRoom>) -> Result<(), String> {
+        self.load_room_layout(id, run, false)
+    }
+
+    fn load_fresh_instance(&mut self, id: &str, run: room_style::RunRoom) -> Result<(), String> {
+        let same_run = self.run_room.as_ref().is_some_and(|old| old.root == run.root);
+        self.load_room_layout(id, Some(run), same_run)
+    }
+
+    fn load_room_layout(&mut self, id: &str, run: Option<room_style::RunRoom>, discard_current: bool) -> Result<(), String> {
         let room = self.game.rooms.get(id).ok_or("Unknown room")?.clone();
         let room_key = self.room_key();
         let was_scroll = self.scroll_geometry().is_some();
@@ -1023,7 +1063,7 @@ impl Runtime {
             self.memory.remove(&room_key);
             self.removed.remove(&room_key);
             self.respawns.remove(&room_key);
-        } else if !self.actors.is_empty() {
+        } else if !discard_current && !self.actors.is_empty() {
             let state = self.room_memory();
             self.memory.insert(room_key, state);
         }
@@ -1564,11 +1604,11 @@ impl Runtime {
                 if now.down && !before.down {
                     menu.selected = (menu.selected + 1) % count;
                 }
-                if now.a && !before.a {
+                if (now.a && !before.a) || (menu.full_screen && now.menu && !before.menu) {
                     choice = Some(menu.selected + 1);
                     break;
                 }
-                if now.b && !before.b {
+                if !menu.full_screen && now.b && !before.b {
                     choice = Some(0);
                     break;
                 }
@@ -1589,8 +1629,8 @@ impl Runtime {
                     self.control_fuel = 0;
                     self.run(menu.owner, "menu_selected", &inputs, &mut actions);
                     self.apply(&mut actions, &inputs);
-                    if let Some(room) = self.transition.take() {
-                        self.change_room(&room, &inputs)?;
+                    if let Some(result) = self.apply_transition(Some(&inputs)) {
+                        result?;
                     }
                 }
             }
@@ -1803,8 +1843,8 @@ impl Runtime {
         self.inputs = inputs;
         self.script_fuel += LATE_FUEL + std::mem::take(&mut self.control_fuel);
         self.apply(&mut actions, &inputs);
-        if let Some(room) = self.transition.take() {
-            return self.change_room(&room, &inputs);
+        if let Some(result) = self.apply_transition(Some(&inputs)) {
+            return result;
         }
 
         self.sync_gates()?;
@@ -1899,8 +1939,8 @@ impl Runtime {
                 return self.load_game(&saved);
             }
         }
-        if let Some(room) = self.transition.take() {
-            return self.change_room(&room, &inputs);
+        if let Some(result) = self.apply_transition(Some(&inputs)) {
+            return result;
         }
         if let Some(result) = self.step_scroll(&inputs).or_else(|| self.dungeon_exit(&inputs)) { return result; }
         self.cross_exit(&inputs)
@@ -2265,8 +2305,13 @@ impl Runtime {
                     .filter(|menu| !menu.options.is_empty())
                 {
                     self.menu = Some(model::Menu {
+                        full_screen: menu.full_screen,
                         id: name.into(),
-                        controls: menu_controls(),
+                        controls: if menu.full_screen {
+                            self.game.text.get("menu_screen_controls").cloned().unwrap_or_else(|| "[A / START] Select".into())
+                        } else {
+                            menu_controls()
+                        },
                         owner: id,
                         title: menu.title.clone(),
                         options: menu.options.clone(),
@@ -2305,6 +2350,7 @@ impl Runtime {
                     self.dialog.push_back((text, None));
                 } else {
                     self.menu = Some(model::Menu {
+                        full_screen: false,
                         id: "inventory".into(),
                         controls: menu_controls(),
                         owner: id,
@@ -2686,6 +2732,7 @@ impl Runtime {
                 }
             }
             8 if self.game.rooms.contains_key(name) && name != self.room => {
+                self.run_transition = None;
                 self.transition = Some(name.into())
             }
             9 if self.game.sprites.contains_key(name) => {

@@ -237,9 +237,36 @@ on start
 end
 ```
 
+### Native menu screens
+
+Declare a `menu_screen` in the Game script to display a full-screen menu without creating a room. Set `startup_menu` in **Game startup → Init Game properties** to open the screen before gameplay. Use `show_menu("title")` to reopen it. The room does not advance while the screen is open. Up and Down move the selection; A or START selects. Unlike an overlay menu, B does not dismiss a full-screen menu; add a Back option when needed.
+
+```wafflescript
+menu_screen title = "MOUNTAIN", "Play", "How to play"
+menu_screen guide = "Use A to jump", "Back"
+
+on game startup
+  init_properties
+    property startup_menu = "title"
+  end
+end
+
+on menu_selected
+  if entity.menu_id == "title" and entity.menu_choice == 2
+    show_menu("guide")
+  elif entity.menu_id == "guide"
+    show_menu("title")
+  end
+end
+```
+
+Use the **Full screen** layout on a Blockly Menu declaration. Room playtests bypass the startup screen. Native menu screens require runtime ABI 29. The existing `menu` input identifier still maps to the button labeled **START**.
+
 ### HUD sprites and backgrounds
 
 Use **Text & HUD → Set text color** or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
+
+The line, rectangle, and other shape commands draw only on the current simulation tick. A long drawing loop can yield to the next tick in the VM and produce incomplete frames. Use room tiles, positioned sprites, or persistent HUD sprites for art that must remain visible every frame.
 
 Use **Text & HUD → Draw HUD sprite** to put an animated sprite on the HUD by name. Draw it once to keep it across rooms and save loads. Reuse its name to update its position or image, or call `hide("portrait")` to remove it. The anchor sets the origin for the offsets, and scale is a whole-number pixel multiplier from 1 to 8.
 

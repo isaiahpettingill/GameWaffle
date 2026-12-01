@@ -1,4 +1,4 @@
-import {gameCommands,roomCommands,roomEdges} from './schema.mjs';
+import {gameCommands,roomCommands,roomEdges,roomGenerationDeclarations} from './schema.mjs';
 
 export const physicsModes=['none','static','dynamic','kinematic','sensor','ladder','one_way','breakable','fluid'];
 export const initialPhysicsFields={
@@ -14,7 +14,7 @@ const entityFields={...spawnFields,...respawnFields,
   collider:['Collider shape',['silhouette','box']],always_active:['Run off camera','boolean'],remember_state:['Remember state','boolean']};
 const tileFields={...spawnFields,remember_removal:['Remember destroyed tiles','boolean']};
 const roomFields={room_view:['Room view',['platformer','top_down']]};
-const gameFields={default_font:['Default bitfont','string']};
+const gameFields={default_font:['Default bitfont','string'],startup_menu:['Startup menu screen','string']};
 export const instanceFields={...spawnFields,...respawnFields,remember_state:entityFields.remember_state,
   layer:['Draw layer','integer'],health:['Starting health','number'],animation:['Starting animation','string'],
   flip_x:['Face left at start','boolean'],standard_movement:['Built-in movement','boolean'],player:['Player slot (0 for none)','integer'],
@@ -109,10 +109,41 @@ function physicsValue(row){
   return real;
 }
 
+function generationSetting(generation,row){
+  const {op}=row;
+  const range=(value,min,max,label)=>{
+    if(!Number.isInteger(value)||value<min||value>max)fail(row,`Use a literal ${label} from ${min} to ${max}`);
+    return value;
+  };
+  if(op==='dungeon_grid'||op==='scroll_course'){
+    if(generation)fail(row,'Declare one room generation style');
+    if(op==='dungeon_grid'){
+      const {columns=3,rows=3,branches=true}=row;
+      if(typeof branches!=='boolean')fail(row,'Use true or false for varied connections');
+      return {kind:'roguelike',columns:range(columns,1,12,'column count'),rows:range(rows,1,12,'row count'),branches,templates:[]};
+    }
+    const {direction='right',speed=36}=row;
+    if(!roomEdges.includes(direction))fail(row,'Choose a scroll direction');
+    return {kind:'scroll',direction,speed:range(speed,1,600,'scroll speed'),templates:[]};
+  }
+  if(generation?.kind!==(op==='dungeon_template'?'roguelike':'scroll'))
+    fail(row,'Declare the corresponding room generation style before adding templates or sections');
+  if(typeof row.room!=='string'||!/^[-\w]{1,64}$/.test(row.room))fail(row,'Choose a room template');
+  const entry={room:row.room};
+  if(op==='dungeon_template'){
+    entry.weight=range(row.weight??1,1,100,'room weight');
+    const mask=range(row.rotations??1,1,15,'rotation mask');
+    entry.rotations=[0,90,180,270].filter((_,index)=>mask&(1<<index));
+  }
+  generation.templates.push(entry);
+  return generation;
+}
+
 export function compileInitProperties(events,registry){
   if(events?.init?.[0]?.op!=='init_properties'&&events?.game_startup?.[0]?.op!=='init_properties')
     return {events};
   const scope=initScope(registry), physics=Object.create(null), definition=Object.create(null), instances=new Map(), layers=new Map(), exits=new Map(), source={...events};
+  let generation;
   for(const event of ['init','game_startup']){
     if(!Array.isArray(events[event]))continue;
     const group=events[event][0];
@@ -121,6 +152,11 @@ export function compileInitProperties(events,registry){
     if(!Array.isArray(group.body))fail(group,'Expected a list of initial properties');
     const rows=[];
     for(const row of group.body){
+      if(roomGenerationDeclarations.includes(row.op)){
+        if(registry&&scope!=='room')fail(row,'Declare generation in the Room script');
+        generation=generationSetting(generation,row);
+        continue;
+      }
       if(row.op==='init_property'){
         if(Object.hasOwn(initialDefinitionFields,row.name)){
           if(Object.hasOwn(definition,row.name))fail(row,'Set '+row.name+' only once');
@@ -171,6 +207,6 @@ export function compileInitProperties(events,registry){
     }
     source[event]=[...rows,...events[event].slice(1)];
   }
-  return {events:source,...(Object.keys(physics).length?{physics}:{}),
+  return {events:source,generation,...(Object.keys(physics).length?{physics}:{}),
     ...(Object.keys(definition).length?{definition}:{}),...(instances.size?{instances}:{}),...(layers.size?{layers}:{}),...(exits.size?{exits}:{})};
 }

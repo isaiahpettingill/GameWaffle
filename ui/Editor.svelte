@@ -1411,7 +1411,7 @@
             <input hidden type="file" aria-label="Background image file" bind:this={backgroundPicker} accept=".png,.ase,.aseprite"
               onchange={e=>importBackground(e.currentTarget)}>
           </div>
-          {#key roomId}<RoomGeneration {room} {roomId} rooms={project.rooms} {roomAuthoring} view={roomView} size={project.tileSize??24}
+          {#key roomId}<RoomGeneration {room} {roomId} rooms={project.rooms} {roomAuthoring} view={roomView} size={project.tileSize??24} onScript={openRoomScript}
             onChange={value=>setRoom('generation',value)}/>{/key}
         {:else if roomPanel==='layers'}
           <div class="heading row mini"><h3>Draw order</h3><button class="small-button" disabled={busy} onclick={addLayer}>Add layer</button></div>

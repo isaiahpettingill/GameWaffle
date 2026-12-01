@@ -3,11 +3,16 @@ import {readFile} from 'node:fs/promises';
 import {compileProject} from '../src/compiler.mjs';
 import {pack} from '../src/pack.mjs';
 import {decodeCbor,readCartridgeCard} from '../src/cartridge.mjs';
-import {decodeWireFrame} from '../src/frame.mjs';
+import {decodeFrame,decodeWireFrame} from '../src/frame.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
-const cart=pack(await compileProject('examples/climb-ducky-climb'));
+const compiled=await compileProject('examples/climb-ducky-climb');
+const hiddenDuck=compiled.sprites.duck.clips.Hidden.frames[0].image;
+const hiddenPlatform=compiled.sprites.terrain.clips.hidden.frames[0].image;
+const noTitleFlash=({actors})=>actors.every(actor=>actor.name==='Ducky'?actor.image===hiddenDuck:
+  !actor.name?.startsWith('Platform ')||actor.image===hiddenPlatform);
+const cart=pack(compiled);
 assert.ok(readCartridgeCard(cart).runtimeAbi<=23,'Keep the example playable in the released v0.3.0 player');
 let engine=Runtime.from_cartridge(cart);
 const globals=()=>decodeCbor(engine.inspect_actor(0)).globals;
@@ -18,7 +23,26 @@ function step(mask=0){
   return frame;
 }
 function wait(ticks,mask=0){let frame;for(let i=0;i<ticks;i++)frame=step(mask);return frame;}
-assert.match(wait(130).hudText.one.value,/TIMED CLIMB/);
+const title=decodeFrame(engine.snapshot());
+assert.ok(noTitleFlash(title),'Initial snapshot must hide gameplay sprites before scripts execute');
+for(let tick=0;tick<130;tick++){
+  step();
+  assert.ok(noTitleFlash(decodeFrame(engine.snapshot())),'Gameplay sprites must not flash while the title is showing');
+}
+assert.match(decodeWireFrame(engine.snapshot()).hudText.one.value,/START TIMED CLIMB/);
+const steady=Runtime.from_cartridge(cart);
+steady.advance_buttons(0,130);
+steady.advance_buttons(128,1);
+let visible;
+for(let tick=0;tick<120;tick++){
+  const next=decodeFrame(steady.step_buttons(0));
+  const ledges=next.actors.filter(actor=>actor.name?.startsWith('Platform ')).map(actor=>actor.image);
+  assert.ok(ledges.length>=4,'Stable ground view must show its platforms on every frame');
+  assert.ok(ledges.every(image=>image.startsWith('sprite/terrain/')));
+  if(visible)assert.deepEqual(ledges,visible,'Resting ledges cannot blink or change art');
+  visible=ledges;
+}
+steady.free();
 const trace=await readFile(new URL('fixtures/climb-ducky-summit.txt',import.meta.url),'utf8');
 const visited=new Set();
 const remap=[3,2,0,1,4,5,6,7]; // Game Boy to GameWaffle button order
@@ -61,7 +85,7 @@ engine.set_seed(1);
 wait(130);step(64);
 let hard=wait(14);
 assert.equal(at('hard_last'),12);
-assert.ok(hard.shapes.some(shape=>!shape.hud&&shape.kind==='rect'),'Hard mode draws its generated terrain');
+assert.ok(decodeFrame(engine.snapshot()).actors.some(actor=>actor.name?.startsWith('Platform ')),'Hard mode draws its generated terrain');
 const hardRoute=()=>decodeCbor(engine.save_game().subarray(6)).collections.arrays;
 const hardIndex=index=>113+index%40;
 for(let target=1;target<=50;target++){

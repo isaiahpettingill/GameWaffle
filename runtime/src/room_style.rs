@@ -2,6 +2,7 @@ mod dungeon;
 mod dungeon_map;
 
 use super::*;
+pub(super) use dungeon::side_index;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -73,7 +74,13 @@ impl Direction {
 pub(super) struct RunRoom {
     pub root: String,
     pub index: u64,
-    seed: u32,
+    pub(super) seed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scripted_seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_doors: Option<bool>,
     #[serde(skip)]
     dungeon: Option<std::sync::Arc<dungeon_map::DungeonMap>>,
     #[serde(default)]
@@ -88,6 +95,9 @@ impl RunRoom {
             root: root.into(),
             index: 0,
             seed,
+            scripted_seed: None,
+            speed: None,
+            auto_doors: None,
             dungeon: None,
             cursor: 0.,
             finished: false,
@@ -134,11 +144,13 @@ impl RunRoom {
                 let extent = direction.extent(&game.rooms[&self.root]);
                 (self.cursor.is_finite()
                     && (0. ..=extent).contains(&self.cursor)
-                    && self.index < (1u64 << 48))
-                    .then(|| sections[(self.index % sections.len() as u64) as usize].as_str())
+                    && self.index < (1u64 << 48)
+                    && self.speed.is_none_or(|speed| (0. ..=600.).contains(&speed))
+                    && self.auto_doors.is_none())
+                .then(|| sections[(self.index % sections.len() as u64) as usize].as_str())
             }
             Generation::Roguelike { .. } => {
-                if self.finished || self.cursor != 0. {
+                if self.finished || self.cursor != 0. || self.speed.is_some() {
                     return None;
                 }
                 self.dungeon
@@ -282,7 +294,76 @@ pub(super) fn resolve_encounter(
     Some(spawn)
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RunTransition {
+    Start { root: String, seed: u32 },
+    Door(usize),
+}
+
 impl Runtime {
+    fn start_new_run(
+        &mut self,
+        root: &str,
+        seed: u32,
+        inputs: Option<&[Input; 4]>,
+    ) -> Result<(), String> {
+        let mut run = RunRoom::new(root, seed, &self.game);
+        run.scripted_seed = Some(seed);
+        let id = run
+            .target(&self.game)
+            .ok_or("Unknown generated room")?
+            .to_owned();
+        let prefix = format!("@run/{root}/");
+        self.memory.retain(|key, _| !key.starts_with(&prefix));
+        self.removed.retain(|key, _| !key.starts_with(&prefix));
+        self.respawns.retain(|key, _| !key.starts_with(&prefix));
+        self.load_fresh_instance(&id, run)?;
+        if let Some(inputs) = inputs {
+            self.start_room(inputs);
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_transition(
+        &mut self,
+        inputs: Option<&[Input; 4]>,
+    ) -> Option<Result<(), String>> {
+        if let Some(action) = self.run_transition.take() {
+            return Some(match action {
+                RunTransition::Start { root, seed } => self.start_new_run(&root, seed, inputs),
+                RunTransition::Door(side) => {
+                    inputs.map_or(Ok(()), |inputs| self.scripted_door(side, inputs))
+                }
+            });
+        }
+        self.transition.take().map(|room| match inputs {
+            Some(inputs) => self.change_room(&room, inputs),
+            None => self.load(&room),
+        })
+    }
+
+    pub(super) fn set_dungeon_auto_doors(&mut self, enabled: bool) -> Result<(), &'static str> {
+        let run = self
+            .run_room
+            .as_mut()
+            .filter(|run| run.dungeon.is_some())
+            .ok_or("Automatic doors require an active dungeon")?;
+        run.auto_doors = Some(enabled);
+        Ok(())
+    }
+
+    pub(super) fn set_room_scroll_speed(&mut self, speed: f32) -> Result<(), &'static str> {
+        if !(0. ..=600.).contains(&speed) {
+            return Err("Scroll speed must be 0 to 600 pixels per second");
+        }
+        if self.scroll_geometry().is_none() {
+            return Err("Scroll speed requires an active scroll course");
+        }
+        self.run_room.as_mut().unwrap().speed = Some(speed);
+        Ok(())
+    }
+
     pub(super) fn room_key(&self) -> String {
         match &self.run_room {
             Some(state) if !state.is_scroll(&self.game) => {
@@ -330,12 +411,19 @@ impl Runtime {
     pub(super) fn scroll_controls(&mut self, inputs: &[Input; 4]) -> Option<Result<(), String>> {
         let run = self.run_room.as_ref().filter(|run| run.finished)?;
         let root = run.root.clone();
+        let scripted_seed = run.scripted_seed;
         let retry = inputs
             .iter()
             .zip(self.inputs)
             .any(|(now, before)| (now.a && !before.a) || (now.menu && !before.menu));
         self.inputs = *inputs;
-        Some(if retry { self.reset_to(&root) } else { Ok(()) })
+        Some(if !retry {
+            Ok(())
+        } else if let Some(seed) = scripted_seed {
+            self.start_new_run(&root, seed, Some(inputs))
+        } else {
+            self.reset_to(&root)
+        })
     }
 
     pub(super) fn step_scroll(&mut self, inputs: &[Input; 4]) -> Option<Result<(), String>> {
@@ -344,6 +432,10 @@ impl Runtime {
         let Generation::Scroll { speed, .. } = state.generation(&self.game)? else {
             return None;
         };
+        let speed = state.speed.unwrap_or(f32::from(*speed));
+        if speed == 0. {
+            return Some(Ok(()));
+        }
         let axis = direction.axis();
         let leader = self
             .scene_actors()
@@ -352,7 +444,7 @@ impl Runtime {
             .max_by(f32::total_cmp);
         let viewport = self.camera_viewport();
         let mut next = state.clone();
-        next.cursor = (next.cursor + f32::from(*speed) / 60.)
+        next.cursor = (next.cursor + speed / 60.)
             .max(leader.unwrap_or(0.))
             .min(extent + 64.);
         self.room_settings.scroll_distance =

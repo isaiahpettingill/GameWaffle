@@ -4,7 +4,7 @@ import {compileProject} from '../src/compiler.mjs';
 import {pack} from '../src/pack.mjs';
 import {decodeCbor} from '../src/cartridge.mjs';
 import {decodeFrame} from '../src/frame.mjs';
-import {parseScript} from '../src/wafflescript.mjs';
+import {formatScript,parseScript} from '../src/wafflescript.mjs';
 import {encodePng} from '../src/png.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
@@ -156,4 +156,84 @@ assert.match(snapshot(engine).dialog,/Run ended/);
 engine.advance_buttons(16,1);
 assert.equal(snapshot(engine).roomSettings.scrollDistance,0);
 engine.free();
-console.log('Passed cloning, rotation and passable-air matching, seeded encounters, backtracking, and 60+ bounded scroll handoffs');
+const scripted=structuredClone(project);
+scripted.sprites.hero.physics.gravity=0;
+scripted.rooms.hub={...room(16,12),entities:[player]};
+scripted.start='hub';
+delete scripted.rooms.air.generation;
+delete scripted.rooms.course.generation;
+const scriptUnits=new Map([
+  ['room:air',parseScript(`on init
+  init_properties
+    dungeon_grid(3, 1, true)
+    dungeon_template("sealed", 100, 1)
+    dungeon_template("corridor", 1, 3)
+  end
+end`) ],
+  ['room:course',parseScript(`on init
+  init_properties
+    scroll_course("right", 360)
+    scroll_section("section")
+  end
+end`) ],
+  ['hero',parseScript(`on tick
+  if room.run_seed() != 678
+    walk(480)
+  end
+  global.run_seed = room.run_seed()
+end
+on a
+  if room.generated()
+    if room.has_door("right")
+      set_dungeon_auto_doors(false)
+      use_dungeon_door("right")
+    end
+  else
+    local_string.destination = "air"
+    start_room_run(local_string.destination, 2026)
+  end
+end
+on x
+  start_room_run("course", 678)
+end
+on b
+  set_room_scroll_speed(0)
+end
+on menu
+  set_room_scroll_speed(120)
+end`) ],
+]);
+for(const unit of scriptUnits.values())assert.deepEqual(parseScript(formatScript(unit)),unit);
+const scriptedCart=await compileProject('demo',{project:scripted,scripts:scriptUnits,store});
+assert.deepEqual(scriptedCart.rooms.air.generation,compiled.rooms.air.generation);
+assert.deepEqual(scriptedCart.rooms.course.generation,compiled.rooms.course.generation);
+await assert.rejects(compileProject('demo',{project,scripts:scriptUnits,store}),/Settings or the Room script, not both/);
+const scriptedBytes=pack(scriptedCart);
+engine=Runtime.from_cartridge(scriptedBytes);
+engine.advance_buttons(16,1);
+assert.equal(snapshot(engine).room,'air');
+engine.advance_buttons(0,1);
+assert.equal(inspect(engine).globals.run_seed,'2026');
+engine.advance_buttons(16,1);
+assert.equal(snapshot(engine).room,'@rotate/corridor/90');
+engine.advance_buttons(8,80);
+assert.equal(saved(engine).run_room.index,1,'A script can disable automatic transitions');
+engine.advance_buttons(16,1);
+assert.equal(saved(engine).run_room.index,2,'Scripted traversal still uses the geometric link');
+engine.advance_buttons(64,1);
+assert.equal(snapshot(engine).room,'@scroll/course/0');
+engine.advance_buttons(32,1);
+const pausedAt=snapshot(engine).roomSettings.scrollDistance;
+save=engine.save_game();
+engine.free();
+engine=Runtime.from_cartridge(scriptedBytes);
+engine.load_game(save);
+engine.advance_buttons(0,10);
+assert.equal(snapshot(engine).roomSettings.scrollDistance,pausedAt);
+assert.equal(inspect(engine).globals.run_seed,'678');
+engine.advance_buttons(128,1);
+const resumedAt=snapshot(engine).roomSettings.scrollDistance;
+engine.advance_buttons(0,9);
+assert.equal(snapshot(engine).roomSettings.scrollDistance,resumedAt+18);
+engine.free();
+console.log('Passed script and manifest generation parity, seeded run starts, scripted dungeon doors, and persistent scroll controls');

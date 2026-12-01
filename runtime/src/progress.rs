@@ -762,6 +762,7 @@ impl Runtime {
         self.rng = state.rng.max(1);
         self.inputs = Default::default();
         self.transition = None;
+        self.run_transition = None;
         self.tick = 0;
         self.sounds.clear();
         self.clear_hud();
@@ -1006,6 +1007,8 @@ struct Rollback<W, C> {
     checkpoint: Option<C>,
     checkpoint_requested: bool,
     transition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_transition: Option<room_style::RunTransition>,
     retry: bool,
 }
 
@@ -1037,6 +1040,7 @@ impl Runtime {
             checkpoint: self.checkpoint.as_deref().map(serde_bytes::Bytes::new),
             checkpoint_requested: self.checkpoint_requested,
             transition: self.transition.clone(),
+            run_transition: self.run_transition.clone(),
             retry: self.retry,
         };
         let mut bytes = Vec::new();
@@ -1102,6 +1106,7 @@ impl Runtime {
         self.checkpoint = state.checkpoint.map(serde_bytes::ByteBuf::into_vec);
         self.checkpoint_requested = state.checkpoint_requested;
         self.transition = state.transition;
+        self.run_transition = state.run_transition;
         self.retry = state.retry;
         Ok(())
     }
