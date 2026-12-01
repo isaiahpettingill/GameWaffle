@@ -108,9 +108,9 @@ fn random_integer(
             .ok_or("Random integer bounds must fit in 64 bits"),
         _ => Err("Random integer bounds must be integers"),
     };
-    let [a, b] = [i64_value(a)?, i64_value(b)?];
+    let [mut a, mut b] = [i64_value(a)?, i64_value(b)?];
     if a > b {
-        return Err("Invalid random range");
+        std::mem::swap(&mut a, &mut b);
     }
     if a == b {
         return Ok(Value::Small(a));
@@ -184,9 +184,12 @@ pub(super) fn evaluate(
         26 => real_result(a.float().hypot(b.float()))?,
         27 => random_integer(cx.runtime, a, b)?,
         28 => {
-            let [lo, hi] = [a.float(), b.float()];
+            let [mut lo, mut hi] = [a.float(), b.float()];
+            if !lo.is_finite() || !hi.is_finite() {
+                return Err("Random real bounds must be finite");
+            }
             if lo > hi {
-                return Err("Invalid random range");
+                std::mem::swap(&mut lo, &mut hi);
             }
             if lo == hi {
                 Value::Real(lo)

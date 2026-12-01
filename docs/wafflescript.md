@@ -499,6 +499,7 @@ For integer variables and inputs, convert reals explicitly with `math.to_integer
 `math.floor`, `math.ceil`, `math.round`, or `math.trunc`. `math.to_real` explicitly
 promotes a value for arithmetic. `math.to_integer` also accepts booleans.
 Use an integer count for `repeat` and `wait`.
+`math.random_integer(a, b)` and `math.random_real(a, b)` accept bounds in either order. Integer rolls include both bounds. Equal bounds return that value without advancing the random generator.
 Use `math.random_chance(25)` for a 25% chance, or `math.random_sign()` to choose `-1` or `1`. Both use the game's seeded random generator.
 
 The **Math & logic** palette includes absolute value, min/max, square root, power,

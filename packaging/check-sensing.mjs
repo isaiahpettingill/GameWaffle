@@ -75,8 +75,15 @@ const actor=parseScript(`on tick
   global_real.hypotenuse = math.hypot(3, 4)
   global_real.root = math.sqrt(9)
   global.integer_part = math.to_integer(7.8)
-  global.random = math.random_integer(-5, 5)
-  global_real.fraction = math.random_real(2, 3)
+  if pressed.up then
+    global.equal_bounds = math.random_integer(-5, -5)
+    global_real.equal_bounds = math.random_real(2.5, 2.5)
+    global.random = math.random_integer(5, -5)
+    global_real.fraction = math.random_real(3, 2)
+  else
+    global.random = math.random_integer(-5, 5)
+    global_real.fraction = math.random_real(2, 3)
+  end
   global_string.text = string.join("A", "🪿é")
   global.length = string.length(global_string.text)
   global_string.letter = string.letter(global_string.text, 2)
@@ -159,6 +166,12 @@ runtime.load_game(checkpoint);
 const repeated=step();
 assert.equal(repeated.globals.random,next.globals.random);
 assert.equal(repeated.globals['real.fraction'],next.globals['real.fraction']);
+runtime.load_game(checkpoint);
+const reversed=step(1);
+assert.equal(reversed.globals.equal_bounds,'-5');
+assert.equal(reversed.globals['real.equal_bounds'],'2.5');
+assert.equal(reversed.globals.random,next.globals.random);
+assert.equal(reversed.globals['real.fraction'],next.globals['real.fraction']);
 assert.deepEqual(step(32).frame.viewport,[136,88,64,64]);
 assert.equal(step().flags.includes('visible'),false);
 step(16);
