@@ -1355,11 +1355,11 @@ const entityCategories=await entityWorkspace.locator('.blocklyToolboxCategoryLab
 assert.ok(!entityCategories.includes('Legacy items'));
 await checkPalette(entityCode,entityWorkspace,'Control',{includes:['return','break','continue']});
 await checkPalette(entityCode,entityWorkspace,'Combat',{includes:['fire_projectile','damage','damage_entity','set_health','damage_amount'],excludes:['fire','break_entity']});
-await checkPalette(entityCode,entityWorkspace,'Entities',{includes:['edit_entity_tag','set_entity_field','entity_is_player'],
+await checkPalette(entityCode,entityWorkspace,'Entities',{includes:['edit_entity_tag','set_entity_field','entity_is_player','for_entity_players'],
   excludes:['add_component','remove_component','set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string']});
-for(const [category,type] of [['Control','if'],['Math & logic','arithmetic']]){
+for(const [category,type,count] of [['Control','if',1],['Math & logic','arithmetic',3]]){
   const flyout=await openPalette(entityCode,entityWorkspace,category);
-  assert.equal(await flyout.locator('.blocklyBlockCanvas > .waffle_'+type).count(),1);
+  assert.equal(await flyout.locator('.blocklyBlockCanvas > .waffle_'+type).count(),count);
 }
 await entityCode.getByRole('button',{name:'Fit blocks',exact:true}).click();
 await authoring.getByRole('button',{name:'Text',exact:true}).click();
