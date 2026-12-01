@@ -339,7 +339,7 @@ fn read_cartridge(path: &Path) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn cartridge_hash(bytes: &[u8]) -> String {
+pub(crate) fn cartridge_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 

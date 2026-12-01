@@ -241,7 +241,7 @@ Run `./player/target/release/gamewaffle-player` to open the cartridge picker.
 
 ### Android
 
-The native Android player opens to **My games**. Tap **Choose folder** to index the `.waffle` files in a directory and its subfolders. The app remembers that directory. You can also open an individual cartridge from **Library options**. In portrait, the touch gamepad sits below the display. In landscape it overlays the lower corners. Use **Game menu** to save, load, toggle the touch controls, or return to the library.
+The native Android player opens to **My games**. Tap **Choose folder** to index the `.waffle` files in a directory and its subfolders. The app remembers that directory. You can also open an individual cartridge from **Library options**. Offline games save progress automatically. Tap **Continue last game** to resume after a relaunch. In portrait, the touch gamepad sits below the display. In landscape it overlays the lower corners. Use **Game menu** to save, load, toggle the touch controls, or return to the library.
 
 To build the APK, install Android NDK r27c, Android platform 35, Android build tools 35.0.0, JDK 21, CMake, and Ninja. Get the SDL 3.4.2 source files. Set `ANDROID_NDK_HOME`, `ANDROID_PLATFORM_JAR`, `ANDROID_BUILD_TOOLS`, `JAVA_HOME`, and `SDL_SOURCE` to the paths for these tools and files.
 

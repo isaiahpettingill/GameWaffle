@@ -29,7 +29,7 @@ const groups = {
   combat: {name:'Combat',color:'#933c56',commands:['set_health','damage_entity','heal_entity','damage','fire_projectile',
     'set_entity_team','set_entity_max_health','set_health_bar']},
   tile: {name:'Tiles',color:'#784f89',commands:tileCommands},
-  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_gravity','checkpoint','retry_checkpoint']},
+  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_gravity','set_air_drag','checkpoint','retry_checkpoint']},
   camera: {name:'Camera',color:'#475d8a',commands:['camera_follow_entity','follow_player','group_camera','follow','camera',
     'camera_zoom','set_camera_bottom_inset','reset_room_camera','set_default_camera','set_split_screen']},
   background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','draw_background_sprite',...gradientCommands]},
@@ -95,6 +95,7 @@ function blockDefinition(id, messageInput = false) {
   const [message,fields] = Blocks[id];
   return {
     type:messageInput?commandType(id):'waffle_'+id, message0:statementLabels[id]??message, style:commandStyles[id],
+    ...(id==='set_air_drag'?{tooltip:'Damping per second on dynamic bodies in air. Use 0 to turn it off. In the Game script this sets the default for rooms.'}:{}),
     args0:fields.map(([name,type,fallback,optional])=>{
       if(name==='name'&&(id==='instance_property'||id==='layer_property'))
         return {type:'field_dropdown',name,options:Object.entries(id==='instance_property'?instanceFields:layerFields).map(([key,[label]])=>[label,key])};
@@ -218,6 +219,7 @@ configureValue(name){
     ? 'Room gravity applies automatically. With Script-controlled gravity, use apply_gravity on each tick you want gravity applied.'
     : name==='mass'?'Use a fixed total mass on a Dynamic body. Remove the Density property when you use Fixed mass.'
     : name==='density'?'Mass is density × collider area. For a Dynamic body, choose Density or Fixed mass, not both. On fluids, this sets fluid density.'
+    : name==='friction'?'Nonnegative surface friction coefficient. Use 0 for no friction. Values above 1 increase grip.'
     : name==='gravity'?'Multiply room gravity by this amount. Use 1 for normal gravity, 0 for none, or a negative number to reverse it.'
     : name==='scale'?'Multiply the sprite and its collider by this amount. Use 1 for the base size.'
     : 'Set this property before the game starts.');

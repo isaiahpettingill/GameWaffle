@@ -79,8 +79,11 @@ function props(value = {}, defaultMode, pixelUnits=false) {
   const mode = value.mode ?? defaultMode;
   if (!physicsModes.includes(mode)) throw Error(`Unknown physics mode: ${mode}`);
   if (value.mass != null) number(value.mass, .0001, 100_000, 'mass');
+  const friction = value.friction ?? .35;
+  if (typeof friction!=='number'||!Number.isFinite(Math.fround(friction))||friction<0)
+    throw Error(`Invalid friction: ${friction}. Use a finite nonnegative coefficient.`);
   return { mode, mass: value.mass, density: number(value.density ?? 1, .0001, 100_000, 'density'),
-    friction: number(value.friction ?? .35, 0, 1, 'friction'), elasticity: number(value.elasticity ?? 0, 0, 1, 'elasticity'),
+    friction, elasticity: number(value.elasticity ?? 0, 0, 1, 'elasticity'),
     category: integer(value.category ?? 1, 1, 65535, 'collision category'),
     mask: integer(value.mask ?? 65535, 0, 65535, 'collision mask'),
     group: integer(value.group ?? 0, -32768, 32767, 'collision group'),
@@ -367,7 +370,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
@@ -910,6 +913,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   }
   const start = project.start ?? Object.keys(mapRooms)[0];
   if (!Object.hasOwn(rooms, start)) throw Error('Choose a valid starting room');
+  if(Object.values(rooms).some(room=>room.entities.length>4096))
+    runtimeAbi=Math.max(runtimeAbi,30); // Earlier players reject these rooms on load.
   const minimapMode=gameUnit?'off':project.minimap??'off';
   const minimap=generateMinimap(Object.fromEntries(Object.keys(mapRooms).map(id=>[id,rooms[id]])),start,gameUnit&&minimapMode==='off'?'world':minimapMode);
   if(minimap)minimap.mode=minimapMode;

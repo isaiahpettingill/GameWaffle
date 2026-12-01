@@ -1611,6 +1611,14 @@ assert.equal(rows.end.length,2);
 assert.ok(Math.abs(rows.end[0]-rows.end[1])>5,'The long endpoint expressions wrap onto separate rows');
 await authoring.getByRole('button',{name:'Text',exact:true}).click();
 assert.equal(await authoring.locator('.cm-content').evaluate(content=>content.cmTile.root.view.state.doc.toString()),guidingLine);
+await views.getByRole('button',{name:'Room',exact:true}).click();
+const roomTileset=authoring.locator('.project').getByRole('button',{name:'water',exact:true});
+await roomTileset.click();
+await until('Selected room tileset',async()=>await roomTileset.getAttribute('aria-pressed')==='true');
+assert.equal(await views.getByRole('button',{name:'Room',exact:true}).getAttribute('aria-current'),'page');
+assert.equal(await authoring.getByRole('button',{name:'Brush',exact:true}).getAttribute('aria-pressed'),'true');
+await views.getByRole('button',{name:'Code',exact:true}).click();
+assert.equal(await scriptFile.inputValue(),'tile:water');
 await authoring.close();
 console.log('Passed authoring, Blocks/Text round trips, shader node canvas and wiring, Shaders tab imports, and room gradient scripts');
 

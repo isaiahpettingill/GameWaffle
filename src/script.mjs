@@ -156,6 +156,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
   }
   try {
   let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
+  let requiresAbi30=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -627,6 +628,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(block.op==='jump'||block.op==='jump_force')scriptJump=true;
           if(block.op==='apply_gravity')scriptGravity=true;
           if(block.op==='assign_entity_player')assignsPlayer=true;
+          if(block.op==='set_air_drag')requiresAbi30=true;
           if(Opcodes[block.op]>=158)requiresAbi28=true;
           if(Opcodes[block.op]>=87)requiresAbi10=true;
           if(Opcodes[block.op]>=92)requiresAbi12=true;
@@ -741,6 +743,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

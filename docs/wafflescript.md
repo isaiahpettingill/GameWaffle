@@ -308,6 +308,10 @@ Set room gravity as acceleration: a positive value pulls down, zero disables gra
 
 For a Dynamic body, choose **Density (mass by area)** or **Fixed mass (instead of density)**. Density multiplies collider area; fixed mass stays constant even if an animation changes the collider. If you set neither, density defaults to `1`. New projects report a build error if you set both. Buoyancy uses the same effective density as collisions: with fluid density and buoyancy both `1`, a fully submerged body with effective density below `1` rises. Use **Fluid drag** to damp motion.
 
+**Friction** is a nonnegative coefficient. `0` gives no surface friction, and values above `1` are allowed. Friction acts during solid contact.
+
+New Studio projects start with an air drag of `0.1` per second. Use **Room → Set air drag** or `set_air_drag(0.1)` in **Game startup** to set the default for every room. Use the same command in a Room script to override it for that room. A value of `0` turns off air drag. Air drag affects the part of a dynamic body above the water.
+
 In new projects, `apply_gravity` is an error if the entity explicitly selects **Room gravity**. Choose **Script-controlled** if your code should decide when gravity applies.
 
 Existing projects keep their original behavior. To adopt these rules in an existing or hand-authored project, set `"physicsModel": "collider"` in the project file and resolve any conflicting properties. This does not change the project's units.
@@ -479,6 +483,8 @@ The completion event also fires when a finite clip reaches the end of its
 configured repeats.
 
 ## Respawn rules
+
+Scripted spawns are created in batches across ticks. When the spawn queue is full, the requesting script yields and retries. A room transition clears spawns queued for the room you left. Under load, cloning can also yield. The clone handle is available when the next statement runs.
 
 Set `respawn_mode` under **Init properties** for an entity type or with `instance_property` for a single placement. Use `"never"` to keep a defeated instance absent, `"on_entry"` to reset it when the player returns, or `"delay"` with `respawn_ticks` for a timed respawn. A delayed respawn can also wait for `respawn_flag` to match `respawn_when`.
 

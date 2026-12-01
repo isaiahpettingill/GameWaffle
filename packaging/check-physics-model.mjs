@@ -5,6 +5,8 @@ import {pack} from '../src/pack.mjs';
 import {parseScript} from '../src/wafflescript.mjs';
 import {decodeCbor} from '../src/cartridge.mjs';
 import {decodeFrame} from '../src/frame.mjs';
+import {decodeSave} from '../src/save.mjs';
+import {initialGameScript} from '../src/game-script.mjs';
 import {encodePng} from '../src/png.mjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 
@@ -61,3 +63,67 @@ for(const [control,gravity,program,wanted] of [
   runtime.free();
 }
 console.log('Passed exclusive mass properties, collider buoyancy, gravity control, and legacy behavior');
+
+const lightBody=structuredClone(project);
+lightBody.rooms.pool.rows=28;
+lightBody.rooms.pool.entities[0].y=52;
+lightBody.rooms.pool.entities[1].y=160;
+lightBody.sprites.body.physics.mass=2;
+const floatRuntime=Runtime.from_cartridge(pack(await compile(lightBody,new Map())));
+try {
+  const heights=[];
+  for(let i=0;i<6;i++){
+    floatRuntime.advance_buttons(0,60);
+    heights.push(decodeFrame(floatRuntime.snapshot()).actors.find(actor=>actor.name==='Body').y);
+  }
+  const settled=heights.slice(-3);
+  assert.ok(settled.every(y=>y>79&&y<82),`A light body settles at the waterline: ${heights}`);
+  assert.ok(Math.max(...settled)-Math.min(...settled)<1,`No recurring surface bounce: ${heights}`);
+} finally {floatRuntime.free();}
+
+assert.equal(initialGameScript(strict).events.game_startup[0].body.find(row=>row.op==='set_air_drag').drag.real,0.1);
+const dryRoom={cols:30,rows:12,view:'platformer',gravity:0,layers:[],
+  entities:[{name:'Body',sprite:'body',player:0,x:48,y:96}]};
+const motionProject={name:'Air drag',start:'air',physicsUnits:'pixels',tileSize:16,
+  sprites:{body:{source:'body.png',physics:{mode:'dynamic',friction:2}}},
+  rooms:{air:dryRoom,vacuum:structuredClone(dryRoom)}};
+const motionScripts=new Map([
+  ['game',parseScript(`on game startup
+  set_air_drag(2.0)
+end
+on a
+  room("vacuum")
+end
+on b
+  room("air")
+end`)],
+  ['room:vacuum',parseScript('on init\n  init_properties\n    set_air_drag(0)\n    set_room_gravity(0)\n  end\nend')],
+  ['body',parseScript('on x\n  velocity(120, 0)\n  set_entity_friction(entity.id, 4.0)\nend')],
+]);
+const motion=await compile(motionProject,motionScripts);
+assert.equal(motion.runtimeAbi,30);
+assert.equal(motion.sprites.body.physics.friction,2);
+const airRuntime=Runtime.from_cartridge(pack(motion));
+try {
+  const state=()=>decodeSave(airRuntime.save_game()).scene;
+  const body=()=>state().actors.find(actor=>actor.name==='Body');
+  const coast=()=>{airRuntime.advance_buttons(64,1);airRuntime.advance_buttons(0,59);};
+  coast();
+  assert.ok(body().velocity[0]>0&&body().velocity[0]<1,'Game drag slows a dynamic body');
+  assert.equal(body().physics.friction,4);
+  airRuntime.advance_buttons(16,1);
+  coast();
+  assert.equal(state().room,'vacuum');
+  assert.equal(state().room_settings.airDrag,0);
+  assert.equal(body().velocity[0],5,'Zero room drag overrides the Game default');
+  const saved=airRuntime.save_game();
+  airRuntime.advance_buttons(32,1);
+  coast();
+  assert.equal(state().room,'air');
+  assert.equal(state().room_settings?.airDrag,undefined);
+  assert.ok(body().velocity[0]>0&&body().velocity[0]<1,'A new room inherits the Game default again');
+  airRuntime.load_game(saved);
+  assert.equal(state().room_settings.airDrag,0);
+  assert.equal(state().game_settings.airDrag,2);
+} finally {airRuntime.free();}
+console.log('Passed stable water surfaces, higher friction, and Game air drag with room overrides across transitions and saves');

@@ -166,6 +166,24 @@ assert.ok(decodeSave(listener.save_game()).scene.actors
   'Broadcast recipients survive delivery-queue backpressure');
 listener.free();
 
+const crowded=scenario(4200);
+crowded.scripts.set('maker',parseScript('on pressed.a\n  repeat 150\n    spawn("busy", 0, 0)\n  end\nend'));
+const crowdedCart=await compileProject('demo',crowded);
+assert.equal(crowdedCart.runtimeAbi,30);
+const crowd=Runtime.from_cartridge(pack(crowdedCart));
+try {
+  const count=()=>decodeSave(crowd.save_game()).scene.actors.filter(actor=>actor.sprite==='busy').length;
+  assert.equal(count(),4200,'Authored rooms can exceed the former actor count cap');
+  crowd.advance_buttons(16,1);
+  assert.equal(count(),4264,'Create only one batch in a tick');
+  const queued=crowd.save_game();
+  crowd.advance_buttons(0,3);
+  assert.equal(count(),4350,'Overflow spawns are created on subsequent ticks');
+  crowd.load_game(queued);
+  crowd.advance_buttons(0,3);
+  assert.equal(count(),4350,'The spawn queue survives a save and restore');
+} finally {crowd.free();}
+
 const split=scenario(0);
 split.scripts.set('game',parseScript(`on game startup
  set_split_screen(true, 96)

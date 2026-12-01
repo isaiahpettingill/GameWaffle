@@ -258,7 +258,7 @@ impl Program {
                 157 => "orrrrr",
                 158 => "WW",
                 159 => "N",
-                160 | 161 => "W",
+                160..=162 => "W",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -626,7 +626,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 162] = [
+const HANDLERS: [Handler; 163] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -789,6 +789,7 @@ const HANDLERS: [Handler; 162] = [
     execute::<159>,
     execute::<160>,
     execute::<161>,
+    execute::<162>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -847,8 +848,12 @@ fn execute<const OP: u8>(
         143 => reporters::evaluate(i, m, cx),
         141 => {
             let source = entity_id(&m.registers[i.args[0] as usize]);
-            let id = cx.runtime.clone_entity(source);
-            cx.runtime.actors.get_mut(&cx.id).unwrap().last_clone = id;
+            if let Some(id) = cx.runtime.clone_entity(source) {
+                cx.runtime.actors.get_mut(&cx.id).unwrap().last_clone = id;
+            } else {
+                m.pc -= 1;
+                m.wake = cx.runtime.tick.saturating_add(1);
+            }
             Ok(())
         }
         142 => {
@@ -919,7 +924,7 @@ fn execute<const OP: u8>(
             );
             Ok(())
         }
-        74..=83 | 127..=129 | 154 => room_command::<OP>(i, m, cx),
+        74..=83 | 127..=129 | 154 | 162 => room_command::<OP>(i, m, cx),
         84 | 99 => {
             let name = &program.names[i.args[0] as usize];
             if cx.runtime.game.events.contains(name.as_ref())
@@ -934,6 +939,7 @@ fn execute<const OP: u8>(
                     name: name.to_string(),
                     sender,
                     entity: if OP==99 { entity_id(&m.registers[i.args[1] as usize]) } else { 0 },
+                    delivered_through: None,
                 }));
             }
             Ok(())
@@ -1397,7 +1403,7 @@ fn tile_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> R
             actor.animation_start=runtime.tick;actor.animation_once=false;
         }
         103 => {
-            let friction = value().float().clamp(0.0,1.0) as f32;
+            let friction = physics_coefficient(value().float())?;
             actor.physics.friction=friction;
             if let Some(body)=actor.body {runtime.world.set_friction(body,friction);}
         }
@@ -1430,6 +1436,14 @@ fn real_result(value: f64) -> Result<Value, &'static str> {
     } else {
         Err("Math result is not finite")
     }
+}
+
+fn physics_coefficient(value: f64) -> Result<f32, &'static str> {
+    let value = value as f32;
+    if !value.is_finite() {
+        return Err("Physics coefficients must be finite");
+    }
+    Ok(value.max(0.0))
 }
 
 fn calculate_real(op: u16, a: f64, b: f64) -> Result<Value, &'static str> {
@@ -1582,6 +1596,11 @@ fn engine<const OP: u8>(
     } else {
         ""
     };
+    if OP == 9 && cx.runtime.pending_instances.len() >= crate::MAX_QUEUED_SPAWNS {
+        m.pc -= 1;
+        m.wake = cx.runtime.tick.saturating_add(1);
+        return Ok(());
+    }
     cx.runtime.engine(
         cx.id,
         cx.input,
@@ -1751,6 +1770,14 @@ fn room_command<const OP: u8>(
             if gravity != runtime.room_gravity() {
                 runtime.room_settings.gravity = Some(gravity);
                 runtime.apply_room_gravity();
+            }
+        }
+        162 => {
+            let drag = physics_coefficient(m.registers[operand].float())?;
+            if cx.id == 0 {
+                runtime.game_settings.air_drag = Some(drag);
+            } else {
+                runtime.room_settings.air_drag = Some(drag);
             }
         }
         77 => {
@@ -2072,7 +2099,7 @@ fn entity_command<const OP: u8>(
                 130 => actor.layer = value.clamp(-10000.0, 10000.0) as i32,
                 131 => actor.team = value.clamp(i32::MIN as f64, i32::MAX as f64) as i32,
                 133 => {
-                    actor.physics.friction = value.clamp(0.0, 1.0) as f32;
+                    actor.physics.friction = physics_coefficient(value)?;
                     if let Some(body) = actor.body {
                         cx.runtime.world.set_friction(body, actor.physics.friction);
                     }

@@ -20,10 +20,12 @@ public final class PlayerActivity extends SDLActivity {
     private boolean showPad = true;
     private boolean online;
     private boolean onlinePlaying;
+    private boolean checkpointRequested;
     private int slot = 1;
     private AlertDialog pause;
     private static native boolean isOnlinePlaying();
     private static native int runtimeAbi();
+    private static native void checkpointOfflineGame();
     private final Runnable updateLayout = this::layoutPad;
     private final Runnable updateOnline = new Runnable() {
         @Override public void run() {
@@ -46,9 +48,25 @@ public final class PlayerActivity extends SDLActivity {
     }
 
     @Override protected String[] getArguments() {
-        String path = new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).getAbsolutePath();
-        if (!getIntent().getBooleanExtra("online", false)) return new String[]{path};
-        return getIntent().getBooleanExtra("cartridge", false) ? new String[]{"--online", path} : new String[]{"--online"};
+        File cartridge = cartridge();
+        if (getIntent().getBooleanExtra("online", false)) {
+            return getIntent().getBooleanExtra("cartridge", false)
+                ? new String[]{"--online", cartridge.getAbsolutePath()} : new String[]{"--online"};
+        }
+        File active = new File(getFilesDir(), LibraryActivity.ACTIVE_GAME);
+        return cartridge.equals(active) ? new String[]{active.getAbsolutePath()}
+            : new String[]{cartridge.getAbsolutePath(), active.getAbsolutePath()};
+    }
+
+    private File cartridge() {
+        if (getIntent().getBooleanExtra("online", false)) return new File(getCacheDir(), LibraryActivity.ONLINE_GAME);
+        File active = new File(getFilesDir(), LibraryActivity.ACTIVE_GAME);
+        if (getIntent().getBooleanExtra("cartridge", false)) {
+            File staged = new File(getFilesDir(), LibraryActivity.STAGED_GAME);
+            if (staged.isFile()) return staged;
+            if (!active.isFile()) return new File(getCacheDir(), LibraryActivity.ACTIVE_GAME);
+        }
+        return active;
     }
 
     @Override protected void main() {
@@ -60,14 +78,8 @@ public final class PlayerActivity extends SDLActivity {
         super.onCreate(state);
         if (mLayout == null) return;
         online = getIntent().getBooleanExtra("online", false);
-        if ((!online || getIntent().getBooleanExtra("cartridge", false)) &&
-                !new File(getCacheDir(), LibraryActivity.ACTIVE_GAME).isFile()) {
-            setResult(RESULT_FIRST_USER);
-            finish();
-            return;
-        }
         if (!online || getIntent().getBooleanExtra("cartridge", false)) {
-            try (java.io.InputStream input = new java.io.FileInputStream(new File(getCacheDir(), LibraryActivity.ACTIVE_GAME))) {
+            try (java.io.InputStream input = new java.io.FileInputStream(cartridge())) {
                 if (CartridgeCard.read(input, false).runtimeAbi > runtimeAbi()) {
                     reportOpenError("Update GameWaffle Player to open this cartridge.");
                     return;
@@ -214,6 +226,7 @@ public final class PlayerActivity extends SDLActivity {
 
     @Override protected void onPause() {
         if (pad != null) pad.release();
+        checkpointBeforePause();
         super.onPause();
     }
 
@@ -224,7 +237,18 @@ public final class PlayerActivity extends SDLActivity {
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
-        if (!focused && pad != null) pad.release();
+        if (focused) checkpointRequested = false;
+        else {
+            if (pad != null) pad.release();
+            checkpointBeforePause();
+        }
         super.onWindowFocusChanged(focused);
+    }
+
+    private void checkpointBeforePause() {
+        if (!online && gameSurface != null && !checkpointRequested) {
+            checkpointRequested = true;
+            checkpointOfflineGame();
+        }
     }
 }

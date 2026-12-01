@@ -103,7 +103,7 @@ struct Scene {
     tick_cursor: Option<u32>,
     #[serde(default)]
     entry_removed: std::collections::BTreeSet<String>,
-    pending: Vec<(u32, Spawn)>,
+    pending: VecDeque<(u32, Spawn)>,
     #[serde(default)]
     particles: particles::Particles,
     menu: Option<Menu>,
@@ -410,8 +410,7 @@ impl Scene {
 
     fn validate(&self) -> Result<(), String> {
         let ids: HashSet<_> = self.actors.iter().map(|actor| actor.id).collect();
-        if self.actors.len() > MAX_ACTORS
-            || ids.len() != self.actors.len()
+        if ids.len() != self.actors.len()
             || self.next == u32::MAX
             || self.tick > u64::MAX / 2000
             || self.solid_id_in_scene()
@@ -420,7 +419,7 @@ impl Scene {
             || !self.room_settings.valid()
             || !self.game_settings.valid()
             || self.shapes.len() > drawing::LIMIT || self.shapes.iter().any(|shape| !shape.valid())
-            || self.pending.len() > MAX_ACTORS
+            || self.pending.len() > MAX_QUEUED_SPAWNS
             || self.broadcasts.len() > MAX_BROADCASTS
             || self.event_deliveries.len() > MAX_EVENT_DELIVERIES
             || self
@@ -729,8 +728,7 @@ impl Runtime {
             scene.validate()?;
         }
         if state.respawns.values().any(|queue| {
-            queue.len() > MAX_ACTORS
-                || queue.iter().any(|entry| {
+            queue.iter().any(|entry| {
                     entry
                         .spawn
                         .sprite
@@ -886,7 +884,6 @@ impl Runtime {
                 }
             } else if carry && self.connected_players & (1 << slot) != 0
                 && player.sprite.is_some() && !player.dormant
-                && self.actors.len() < MAX_ACTORS + self.static_ids.len()
             {
                 let colliders = player.sprite.as_ref()
                     .and_then(|sprite| self.game.sprites.get(sprite))

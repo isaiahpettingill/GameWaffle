@@ -48,16 +48,20 @@ final class TouchPad extends View {
     }
 
     private void position(int width, int height) {
-        arm = Math.min(Math.min(width * .152f, height * (portrait ? .32f : .275f)), density * 70);
+        float startArm = Math.min(Math.min(width * .152f, height * (portrait ? .32f : .275f)), density * 70);
+        float startPadY = portrait ? height * .55f : height - startArm - density * 15;
+        float startRadius = Math.min(Math.min(width * .078f, height * .20f), density * 31);
+        arm = Math.min(Math.min(width * .18f, height * (portrait ? .38f : .32f)), density * 84);
         padX = arm + density * 15;
         padY = portrait ? height * .55f : height - arm - density * 15;
-        radius = Math.min(Math.min(width * .078f, height * .20f), density * 31);
+        radius = Math.min(startRadius, height * .19f);
         faceStep = radius * 2.05f;
-        faceDrop = radius * .53f;
-        faceX = width - radius - density * 12 - faceStep;
-        faceY = Math.min(padY - radius * .28f, height - radius - faceDrop - density * 12);
+        faceDrop = radius * 1.10f;
+        faceX = width - radius - density * 12;
+        float faceMargin = radius + faceDrop + density * 12;
+        faceY = Math.max(faceMargin, Math.min(padY - radius * .28f, height - faceMargin));
         startX = width * .5f;
-        startY = Math.min(height - density * 23, padY + Math.max(arm * .85f, radius + density * 20));
+        startY = Math.min(height - density * 23, startPadY + Math.max(startArm * .85f, startRadius + density * 20));
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -91,9 +95,9 @@ final class TouchPad extends View {
         direction(canvas, "▶", RIGHT, padX+arm*.66f, padY);
         face(canvas, "A", A, faceX-faceStep, faceY-faceDrop, 0xffc9acff);
         face(canvas, "B", B, faceX, faceY, 0xff8bdcc9);
-        face(canvas, "X", X, faceX+faceStep, faceY+faceDrop, 0xfff3c38c);
+        face(canvas, "X", X, faceX-faceStep, faceY+faceDrop, 0xfff3c38c);
         ink.setColor((held&START)!=0 ? 0xffc9acff : portrait ? 0xff36364b : 0xbc2d2d40);
-        canvas.drawRoundRect(startX-density*34,startY-density*17,startX+density*34,startY+density*17,
+        canvas.drawRoundRect(startX-density*40,startY-density*17,startX+density*40,startY+density*17,
             density*17,density*17,ink);
         label(canvas, "START", startX, startY, density*12, (held&START)!=0 ? 0xff191925 : 0xffedf0ff);
     }
@@ -119,20 +123,20 @@ final class TouchPad extends View {
     }
 
     private int zone(float x, float y) {
+        if (startHit(x,y)) return 3;
         if (Math.abs(x-padX) <= arm*1.12f && Math.abs(y-padY) <= arm*1.12f) return 1;
-        if (button(x,y)!=0) return 2;
-        return startHit(x,y) ? 3 : 0;
+        return button(x,y)!=0 ? 2 : 0;
     }
 
     private boolean startHit(float x, float y) {
-        return Math.abs(x-startX) <= density*38 && Math.abs(y-startY) <= density*23;
+        return Math.abs(x-startX) <= density*44 && Math.abs(y-startY) <= density*23;
     }
 
     private int button(float x, float y) {
         float near = radius + density*7;
         float a = distance(x,y,faceX-faceStep,faceY-faceDrop);
         float b = distance(x,y,faceX,faceY);
-        float xButton = distance(x,y,faceX+faceStep,faceY+faceDrop);
+        float xButton = distance(x,y,faceX-faceStep,faceY+faceDrop);
         float best = Math.min(a,Math.min(b,xButton));
         return best > near*near ? 0 : a == best ? A : b == best ? B : X;
     }

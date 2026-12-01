@@ -47,7 +47,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class LibraryActivity extends Activity {
-    static final String ACTIVE_GAME = "active.waffle";
+    static final String ACTIVE_GAME = "active.waffle", STAGED_GAME = "pending.waffle", ONLINE_GAME = "online.waffle";
     private static final int FOLDER_REQUEST = 1, FILE_REQUEST = 2, GAME_REQUEST = 3, ONLINE_FILE_REQUEST = 4;
     private static final int BACKGROUND = 0xff14141e, SURFACE = 0xff222233;
     private static final int TEXT = 0xffedf0ff, MUTED = 0xffb3b3cd, ACCENT = 0xffc9acff;
@@ -61,6 +61,7 @@ public final class LibraryActivity extends Activity {
     private SharedPreferences prefs;
     private Uri folder;
     private TextView empty;
+    private Button resume;
     private EditText search;
     private GamesAdapter adapter;
     private boolean scanning, opening;
@@ -73,6 +74,11 @@ public final class LibraryActivity extends Activity {
         if (previous != null) folder = Uri.parse(previous);
         buildLibrary();
         refresh();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resume.setVisibility(new File(getFilesDir(), ACTIVE_GAME).isFile() ? View.VISIBLE : View.GONE);
     }
 
     private void buildLibrary() {
@@ -120,6 +126,13 @@ public final class LibraryActivity extends Activity {
         });
         header.addView(options, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(header);
+        resume = new Button(this);
+        resume.setText("Continue last game");
+        resume.setAllCaps(false);
+        resume.setTextColor(ACCENT);
+        resume.setBackgroundTintList(ColorStateList.valueOf(SURFACE));
+        resume.setOnClickListener(view -> launch(false, false));
+        root.addView(resume, new LinearLayout.LayoutParams(-1, dp(48)));
         search = new EditText(this);
         search.setHint("Search games");
         search.setSingleLine(true);
@@ -308,7 +321,8 @@ public final class LibraryActivity extends Activity {
         storage.execute(() -> {
             File temporary = null;
             try {
-                temporary = File.createTempFile("cartridge-", ".tmp", getCacheDir());
+                File directory = online ? getCacheDir() : getFilesDir();
+                temporary = File.createTempFile("cartridge-", ".tmp", directory);
                 try (InputStream input = getContentResolver().openInputStream(uri);
                      FileOutputStream output = new FileOutputStream(temporary)) {
                     if (input == null) throw new IOException("Could not read the cartridge");
@@ -319,9 +333,11 @@ public final class LibraryActivity extends Activity {
                         if (Thread.currentThread().isInterrupted()) throw new IOException("Opening cancelled");
                         output.write(buffer, 0, count);
                     }
+                    if (!online) output.getFD().sync();
                 }
                 try (InputStream input = new FileInputStream(temporary)) { CartridgeCard.read(input, false); }
-                if (!temporary.renameTo(new File(getCacheDir(), ACTIVE_GAME))) throw new IOException("Could not stage the cartridge");
+                if (!temporary.renameTo(new File(directory, online ? ONLINE_GAME : STAGED_GAME)))
+                    throw new IOException("Could not stage the cartridge");
                 runOnUiThread(() -> {
                     opening = false;
                     launch(online, true);

@@ -52,7 +52,7 @@ export function initialPropertyRows(asset={},tile=false){
   return rows;
 }
 export const propertySets={
-  game:new Set([...gameCommands,'apply_shaders','draw_hud_sprite']),
+  game:new Set([...gameCommands,'apply_shaders','draw_hud_sprite','set_air_drag']),
   room:new Set([...roomCommands,'apply_shaders','apply_background_shaders','camera','follow_player','group_camera','release_camera','draw_hud_sprite']),
   entity:new Set(['animate','set_emitter','set_sprite_shadow','set_health_bar','flip_sprite_x','flip_sprite_y','set_sprite_rotation',
     'set_entity_visible','set_entity_team','set_entity_layer','set_entity_persistence','set_entity_always_active','set_entity_max_health',

@@ -23,7 +23,7 @@ use sdl3::{
 };
 use std::{
     collections::BTreeMap,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
@@ -43,18 +43,29 @@ fn active_track<'a>(setting: &'a Option<String>, default: &'a Option<String>) ->
 struct Game {
     runtime: Runtime,
     media: Media,
+    resume: Option<ResumeSave>,
 }
 impl Game {
-    fn open(path: &Path, connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
+    fn open(path: &Path, connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>, resume: bool) -> Result<Self, Error> {
         let mut bytes = Vec::new();
         sdl3::iostream::IOStream::from_file(path, "rb")?
             .take(256 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)?;
-        Self::from_cartridge(&bytes, connected, gamepads, window, seed)
+        let mut game = Self::from_cartridge(&bytes, connected, gamepads, window, seed)?;
+        if resume {
+            let directory = sdl3::filesystem::get_pref_path("GameWaffle", "Player")?.join("resume");
+            let path = directory.join(format!("{}.sav", relay::cartridge_hash(&bytes)));
+            let saved = ResumeSave { path, due: Instant::now() + ResumeSave::INTERVAL };
+            if let Err(error) = saved.restore(&mut game.runtime) {
+                eprintln!("Could not resume game: {error}");
+            }
+            game.resume = Some(saved);
+        }
+        Ok(game)
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -76,7 +87,13 @@ impl Game {
                 return Err(format!("Missing atlas for {name}").into());
             }
         }
-        Ok(Self { runtime, media })
+        Ok(Self { runtime, media, resume: None })
+    }
+
+    fn autosave(&mut self, immediate: bool) {
+        if let Some(save) = &mut self.resume && let Err(error) = save.checkpoint(&self.runtime, immediate) {
+            eprintln!("Could not save game for resume: {error}");
+        }
     }
 }
 
@@ -1060,6 +1077,46 @@ fn save_slot(runtime: &mut Runtime, slot: u8, write: bool) -> Result<(), Error> 
     Ok(())
 }
 
+struct ResumeSave {
+    path: PathBuf,
+    due: Instant,
+}
+
+impl ResumeSave {
+    const INTERVAL: Duration = Duration::from_secs(5);
+
+    fn restore(&self, runtime: &mut Runtime) -> Result<(), Error> {
+        match std::fs::File::open(&self.path) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                runtime.load_game(&bytes)?;
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            Err(_) => {}
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&mut self, runtime: &Runtime, immediate: bool) -> Result<(), Error> {
+        let now = Instant::now();
+        if !immediate && now < self.due {
+            return Ok(());
+        }
+        self.due = now + Self::INTERVAL;
+        let directory = self.path.parent().ok_or("Missing resume directory")?;
+        std::fs::create_dir_all(directory)?;
+        let temporary = self.path.with_extension("tmp");
+        let bytes = runtime.save_game()?;
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(temporary, &self.path)?;
+        std::fs::File::open(directory)?.sync_all()?;
+        Ok(())
+    }
+}
+
 pub fn run(path: Option<PathBuf>, verify: bool) -> Result<(), Error> {
     run_network(path, verify, None, false)
 }
@@ -1069,11 +1126,11 @@ pub fn run_network(
     connection: Option<(String, Option<usize>)>,
     touch_requested: bool,
 ) -> Result<(), Error> {
-    run_player(path, verify, connection, touch_requested, false)
+    run_player(path, verify, connection, touch_requested, false, None)
 }
 
 pub fn run_online(path: Option<PathBuf>) -> Result<(), Error> {
-    run_player(path, false, None, false, true)
+    run_player(path, false, None, false, true, None)
 }
 
 fn run_player(
@@ -1082,6 +1139,7 @@ fn run_player(
     connection: Option<(String, Option<usize>)>,
     touch_requested: bool,
     online_at_start: bool,
+    staged_destination: Option<PathBuf>,
 ) -> Result<(), Error> {
     let mut network = connection
         .map(|(address, n)| {
@@ -1139,14 +1197,21 @@ fn run_player(
         (1, Some(controllers.len().min(4) as u8)),
         |(session, _)| (session.connected(), None),
     );
+    let resume = cfg!(target_os = "android") && !verify && network.is_none() && !online_at_start;
     let mut game = if online_at_start { None } else if let Some(path) = path.as_deref() {
         let seed = network.as_ref().map(|(_, seed)| *seed);
-        match Game::open(path, connected, gamepads, initial_view, seed) {
+        match Game::open(path, connected, gamepads, initial_view, seed, resume) {
             Ok(game) => Some(game),
             Err(error) if verify || network.is_some() || cfg!(target_os = "android") => return Err(error),
             Err(error) => { status = error.to_string(); None }
         }
     } else { None };
+    if let Some(destination) = staged_destination {
+        std::fs::rename(path.as_deref().ok_or("Missing staged cartridge")?, &destination)?;
+        path = Some(destination);
+    }
+    #[cfg(target_os = "android")]
+    let _checkpoints = AndroidCheckpoints::enable(resume);
     let mut controller_slots = [None; 4];
     let mut first_controller_slot = None;
     let mut texture = None;
@@ -1179,7 +1244,10 @@ fn run_player(
     let mut lobby_requested = online_at_start;
     let mut relay_session: Option<relay::Session> = None;
     let mut lobby_notice = String::new();
+    let mut backgrounded = false;
     'running: loop {
+        #[cfg(target_os = "android")]
+        AndroidCheckpoints::service(game.as_mut());
         if lobby_requested {
             lobby_requested = false;
             if let Some(session) = relay_session.take() {
@@ -1267,6 +1335,7 @@ fn run_player(
                             Ok(()) => {
                                 if !write {
                                     mixer.reset();
+                                    game.autosave(true);
                                 }
                                 format!("{} slot {slot}", if write { "Saved" } else { "Loaded" })
                             }
@@ -1339,6 +1408,27 @@ fn run_player(
                     scancode: Some(Key::Escape),
                     ..
                 } => break 'running,
+                Event::AppWillEnterBackground { .. } if cfg!(target_os = "android") => {
+                    backgrounded = true;
+                    if let Some(game) = &mut game {
+                        game.autosave(true);
+                    }
+                }
+                Event::AppDidEnterForeground { .. } if cfg!(target_os = "android") => {
+                    backgrounded = false;
+                    previous = Instant::now();
+                    lag = Duration::ZERO;
+                }
+                Event::RenderDeviceReset { .. } | Event::RenderTargetsReset { .. } => {
+                    atlas_id.clear();
+                    frame_dimensions = [0, 0];
+                    split_targets = Default::default();
+                    gradient_layer = gradient::Layer::default();
+                    room_shader_targets = None;
+                    background_shader_targets = None;
+                    display_shader_targets = None;
+                    shader_game = None;
+                }
                 Event::KeyDown {
                     scancode: Some(Key::F1),
                     repeat: false,
@@ -1371,6 +1461,7 @@ fn run_player(
                     if let Some(game) = &mut game {
                         if !networked {
                             game.runtime.reset()?;
+                            game.autosave(true);
                         }
                         mixer.reset();
                     }
@@ -1469,6 +1560,10 @@ fn run_player(
                 _ => {}
             }
         }
+        if backgrounded {
+            std::thread::sleep(TICK);
+            continue;
+        }
         if lobby_requested { continue; }
         for selected in files.try_iter() {
             if networked {
@@ -1476,8 +1571,11 @@ fn run_player(
             }
             let (width, height) = canvas.output_size()?;
             let gamepads = controllers.iter().filter(|pad| pad.connected()).count().min(4) as u8;
-            match Game::open(&selected, 1, Some(gamepads), [width, height], None) {
+            match Game::open(&selected, 1, Some(gamepads), [width, height], None, resume) {
                 Ok(new) => {
+                    if let Some(game) = &mut game {
+                        game.autosave(true);
+                    }
                     let title = format!("GameWaffle — {}", new.media.name.replace('\0', ""));
                     canvas.window_mut().set_title(&title)?;
                     game = Some(new);
@@ -1621,6 +1719,9 @@ fn run_player(
                         status = format!("Script {actor}/{event}: {message}");
                     }
                 }
+            }
+            if stepped {
+                game.autosave(false);
             }
             if stepped && lag >= TICK && !skipped_paint && !verify {
                 skipped_paint = true;
@@ -1887,6 +1988,8 @@ fn run_player(
                 (8., 86.),
             )?;
         }
+        #[cfg(target_os = "android")]
+        AndroidCheckpoints::service(game.as_mut());
         canvas.present();
         mixer.update();
         frames += 1;
@@ -1898,12 +2001,85 @@ fn run_player(
     if let Some(session) = relay_session {
         session.close();
     }
+    if let Some(game) = &mut game {
+        game.autosave(true);
+    }
     set_online_playing(false);
     Ok(())
 }
 
 #[cfg(target_os = "android")]
 static ONLINE_PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+struct AndroidCheckpoints {
+    enabled: bool,
+    requested: u64,
+    completed: u64,
+}
+
+#[cfg(target_os = "android")]
+static ANDROID_CHECKPOINTS: (std::sync::Mutex<AndroidCheckpoints>, std::sync::Condvar) = (
+    std::sync::Mutex::new(AndroidCheckpoints { enabled: false, requested: 0, completed: 0 }),
+    std::sync::Condvar::new(),
+);
+
+#[cfg(target_os = "android")]
+struct CheckpointSession;
+
+#[cfg(target_os = "android")]
+impl Drop for CheckpointSession {
+    fn drop(&mut self) {
+        let mut state = ANDROID_CHECKPOINTS.0.lock().unwrap();
+        state.enabled = false;
+        ANDROID_CHECKPOINTS.1.notify_all();
+    }
+}
+
+#[cfg(target_os = "android")]
+impl AndroidCheckpoints {
+    fn enable(enabled: bool) -> CheckpointSession {
+        let mut state = ANDROID_CHECKPOINTS.0.lock().unwrap();
+        state.enabled = enabled;
+        state.completed = state.requested;
+        CheckpointSession
+    }
+
+    fn service(game: Option<&mut Game>) {
+        let requested = {
+            let state = ANDROID_CHECKPOINTS.0.lock().unwrap();
+            if !state.enabled || state.completed == state.requested {
+                return;
+            }
+            state.requested
+        };
+        if let Some(game) = game {
+            game.autosave(true);
+        }
+        let mut state = ANDROID_CHECKPOINTS.0.lock().unwrap();
+        state.completed = requested;
+        ANDROID_CHECKPOINTS.1.notify_all();
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_gamewaffle_player_PlayerActivity_checkpointOfflineGame(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    let mut state = ANDROID_CHECKPOINTS.0.lock().unwrap();
+    if !state.enabled {
+        return;
+    }
+    state.requested += 1;
+    let requested = state.requested;
+    // SDL can block its main thread as soon as Android removes the surface.
+    // Ask that thread to finish a save before passing the pause on to SDL.
+    drop(ANDROID_CHECKPOINTS.1.wait_timeout_while(state, Duration::from_millis(250), |state| {
+        state.enabled && state.completed < requested
+    }).unwrap());
+}
 
 fn set_online_playing(_playing: bool) {
     #[cfg(target_os = "android")]
@@ -1947,7 +2123,12 @@ pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -
         } else { None };
         run_online(local)
     } else {
-        run(Some(PathBuf::from(path.as_ref())), false)
+        let destination = if argc == 3 {
+            let argument = unsafe { *argv.add(2) };
+            if argument.is_null() { return 1; }
+            Some(PathBuf::from(unsafe { std::ffi::CStr::from_ptr(argument) }.to_string_lossy().as_ref()))
+        } else { None };
+        run_player(Some(PathBuf::from(path.as_ref())), false, None, false, false, destination)
     };
     match result {
         Ok(()) => 0,

@@ -563,6 +563,8 @@ pub struct RoomSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gravity: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_drag: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_gradient: Option<crate::gradient::Gradient>,
@@ -601,6 +603,8 @@ pub struct GameSettings {
     pub first_controller_slot: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_screen: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_drag: Option<f32>,
 }
 
 impl GameSettings {
@@ -613,6 +617,7 @@ impl GameSettings {
             && self.display.is_none_or(crate::Camera::valid)
             && self.minimap.as_deref().is_none_or(|mode| matches!(mode, "off" | "world" | "explored"))
             && self.first_controller_slot.is_none_or(|slot| slot < 2)
+            && self.air_drag.is_none_or(|drag| drag.is_finite() && drag >= 0.0)
     }
 }
 
@@ -636,6 +641,7 @@ impl RoomSettings {
             && self
                 .gravity
                 .is_none_or(|gravity| (-100.0..=100.0).contains(&gravity))
+            && self.air_drag.is_none_or(|drag| drag.is_finite() && drag >= 0.0)
             && self.background.as_deref().is_none_or(Self::valid_color)
             && self.background_gradient.as_ref().is_none_or(crate::gradient::Gradient::valid)
             && self.background_image.as_ref().is_none_or(|path| path.len() <= 256)

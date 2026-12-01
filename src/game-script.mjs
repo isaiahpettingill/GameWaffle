@@ -9,6 +9,7 @@ export function initialGameScript(project,{examples=false}={}){
       max_width:camera.max_width??512,max_height:camera.max_height??512,zoom:camera.zoom??2};
   const startup=[display,{op:'set_default_camera',target:camera.groupCamera?'group':'player'},
     {op:'set_minimap',mode:project.minimap??'off'},{op:'set_first_controller',player:2}];
+  if(project.physicsModel==='collider')startup.push({op:'set_air_drag',drag:{real:0.1}});
   return {
     events:{init:[],game_startup:[{op:'init_properties',body:startup}]},
     declarations:{globals:{...(examples?{score:0}:{}),...project.variables},

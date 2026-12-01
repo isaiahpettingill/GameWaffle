@@ -27,18 +27,25 @@ pub use shader::{RoomShader, ShaderKind, ShaderPass};
 use model::*;
 use physics::{Body, Contacts, PPM, Vec2, World};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     rc::Rc,
 };
 use wasm_bindgen::prelude::*;
 
 const STEP: f32 = 1.0 / 60.0;
-const MAX_ACTORS: usize = 4096;
 const GAME_SCRIPT: &str = "@game";
 const YES_NO_CONTROLS: &str = "  A: Yes  B: No";
-const MAX_ACTIONS: usize = MAX_ACTORS * 8;
+const MAX_ACTIONS: usize = 32_768;
 const MAX_BROADCASTS: usize = 128;
-const MAX_EVENT_DELIVERIES: usize = MAX_ACTORS * 2;
+const MAX_EVENT_DELIVERIES: usize = 8192;
+const BROADCAST_BATCH: usize = 2048;
+const SPAWNS_PER_TICK: usize = 64;
+const SPAWN_QUEUE_BUDGET: usize = 2 * 1024 * 1024;
+const MAX_QUEUED_SPAWNS: usize = SPAWN_QUEUE_BUDGET / 512;
+// Use the same conservative allocation charges on every platform for deterministic play.
+const ACTOR_RECORD_BYTES: usize = 640;
+const PHYSICS_BODY_BYTES: usize = 1408;
+const ROOM_SIMULATION_BUDGET: usize = 16 * 1024 * 1024;
 const RESUME_FUEL: usize = 64 * vm::SLICE;
 const EVENT_FUEL: usize = 32 * vm::SLICE;
 const TICK_FUEL: usize = 96 * vm::SLICE;
@@ -122,6 +129,8 @@ struct Broadcast {
     sender: u32,
     #[serde(default)]
     entity: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivered_through: Option<u64>,
 }
 
 #[derive(Default)]
@@ -266,7 +275,6 @@ enum Action {
     Remove(u32),
     Used(u32, String),
     Fire(u32, Option<String>, String, f32, f32),
-    Instance(u32, Spawn),
     Broadcast(Broadcast),
 }
 
@@ -306,7 +314,8 @@ pub struct Runtime {
     broadcasts: std::collections::VecDeque<Broadcast>,
     event_deliveries: std::collections::VecDeque<EventDelivery>,
     restored: bool,
-    pending_instances: Vec<(u32, Spawn)>,
+    pending_instances: VecDeque<(u32, Spawn)>,
+    clones_this_tick: usize,
     programs: SpritePrograms,
     timer_schedules: BTreeMap<String, Vec<(Rc<str>, u64, bool)>>,
     game_properties: GameProperties,
@@ -773,6 +782,14 @@ impl Runtime {
         self.world.set_gravity(self.room_gravity());
     }
 
+    fn has_spawn_capacity(&self) -> bool {
+        let room = &self.game.rooms[&self.room];
+        let authored = room.entities.len() + room.solids.len();
+        let per_body = ACTOR_RECORD_BYTES + PHYSICS_BODY_BYTES;
+        let budget = ROOM_SIMULATION_BUDGET.max(authored * per_body + 1024 * 1024);
+        self.actors.len() * ACTOR_RECORD_BYTES + self.world.body_count() * PHYSICS_BODY_BYTES + per_body <= budget
+    }
+
     pub fn room(&self) -> &str {
         &self.room
     }
@@ -855,10 +872,9 @@ impl Runtime {
                 || room.cols > 1024
                 || room.rows > 1024
                 || room.size <= 0.0
-                || room.entities.len() > MAX_ACTORS
                 || room.solids.len() > 32768
             {
-                return Err("Invalid room dimensions or actor count".into());
+                return Err("Invalid room dimensions or terrain count".into());
             }
         }
         room_style::validate(&game)?;
@@ -925,7 +941,8 @@ impl Runtime {
             broadcasts: Default::default(),
             event_deliveries: Default::default(),
             restored: false,
-            pending_instances: Vec::new(),
+            pending_instances: VecDeque::new(),
+            clones_this_tick: 0,
             programs,
             timer_schedules,
             game_properties: GameProperties::default(),
@@ -1111,6 +1128,7 @@ impl Runtime {
         self.broadcasts.clear();
         self.event_deliveries.clear();
         self.pending_instances.clear();
+        self.clones_this_tick = 0;
         self.events.clear();
         self.next = 1;
         if let Some(mut actor) = game_actor {
@@ -1236,6 +1254,7 @@ impl Runtime {
         };
         let size = self.game.rooms[&self.room].size;
         let mut waiting = Vec::new();
+        let mut processed = 0;
         for entry in queue {
             let allowed = entry.spawn.respawn.as_ref().is_some_and(|rule| {
                 rule.flag
@@ -1248,7 +1267,7 @@ impl Runtime {
                 .all(|(flag, when)| self.flag(flag) == *when);
             if self.tick < entry.due
                 || !allowed
-                || self.actors.len() >= MAX_ACTORS + self.static_ids.len()
+                || processed >= SPAWNS_PER_TICK
             {
                 waiting.push(entry);
                 continue;
@@ -1256,6 +1275,7 @@ impl Runtime {
             let id = self.next;
             let name = entry.spawn.name.clone();
             self.add_scene_actor(entry.spawn, size)?;
+            processed += 1;
             if let Some(name) = name {
                 for (spawn, current) in &mut self.gates {
                     if spawn.name.as_ref() == Some(&name) {
@@ -1478,20 +1498,21 @@ impl Runtime {
         id
     }
 
-    fn clone_entity(&mut self, source: u32) -> u32 {
-        if self.actors.len() >= MAX_ACTORS + self.static_ids.len() {
-            return 0;
-        }
+    fn clone_entity(&mut self, source: u32) -> Option<u32> {
         let Some(actor) = self.entity(source).filter(|actor| actor.health > 0.0) else {
-            return 0;
+            return Some(0);
         };
         let Some(sprite) = actor.sprite.as_deref().filter(|sprite| !sprite.starts_with('@')) else {
-            return 0;
+            return Some(0);
         };
+        if self.clones_this_tick >= SPAWNS_PER_TICK || !self.has_spawn_capacity() {
+            return None;
+        }
         let id = self.add(
             Some(sprite.to_owned()), None, actor.physics.clone(), actor.p,
             (actor.width, actor.height), (actor.layer, None),
         );
+        self.clones_this_tick += 1;
         let mut clone = self.actors.remove(&id).unwrap();
         let actor = &self.actors[&source];
         clone.clone_source = Some(source);
@@ -1527,7 +1548,7 @@ impl Runtime {
             self.world.set_body_enabled(body, false);
         }
         self.actors.insert(id, clone);
-        id
+        Some(id)
     }
 
     fn update_activity(&mut self) {
@@ -1657,6 +1678,7 @@ impl Runtime {
             return Ok(());
         }
         self.tick += 1;
+        self.clones_this_tick = 0;
         self.jit_cache.begin_tick();
         self.shapes.clear();
         self.script_fuel = RESUME_FUEL;
@@ -1920,10 +1942,9 @@ impl Runtime {
         self.contacts.events = contacts;
         self.apply(&mut actions, &inputs);
         let size = self.game.rooms[&self.room].size;
-        for (owner, spawn) in std::mem::take(&mut self.pending_instances) {
-            if self.actors.len() >= MAX_ACTORS + self.static_ids.len() {
-                break;
-            }
+        for _ in 0..SPAWNS_PER_TICK {
+            if self.pending_instances.is_empty() || !self.has_spawn_capacity() { break; }
+            let (owner, spawn) = self.pending_instances.pop_front().unwrap();
             let spawned = self.next;
             self.add_scene_actor(spawn, size)?;
             if let Some(a) = self.actors.get_mut(&owner) {
@@ -2034,34 +2055,44 @@ impl Runtime {
     }
 
     fn deliver_broadcasts(&mut self, inputs: &[Input; 4], actions: &mut Vec<Action>) {
+        let mut batch = BROADCAST_BATCH;
         while let Some(signal) = self.broadcasts.front() {
+            let count = batch.min(MAX_EVENT_DELIVERIES.saturating_sub(self.event_deliveries.len()));
+            if count == 0 { break; }
             let event = format!("received.{}", signal.name);
+            let after = signal.delivered_through.unwrap_or(0);
+            use std::ops::Bound::{Excluded, Unbounded};
             let listeners = self
                 .entity_ids
-                .iter()
-                .copied()
-                .chain(self.room_script_id)
-                .chain(self.actors.contains_key(&0).then_some(0))
-                .filter(|id| {
+                .range((Excluded(after.min(u64::from(u32::MAX)) as u32), Unbounded))
+                .map(|&id| (u64::from(id), id))
+                .chain(self.room_script_id.map(|id| (u64::from(u32::MAX) + 1, id)))
+                .chain(self.actors.contains_key(&0).then_some((u64::from(u32::MAX) + 2, 0)))
+                .filter(|(key, id)| {
+                    *key > after &&
                     self.actors[id]
                         .sprite
                         .as_ref()
                         .and_then(|sprite| self.programs.get(sprite))
                         .is_some_and(|events| events.contains_key(&event))
                 });
-            let room = MAX_EVENT_DELIVERIES.saturating_sub(self.event_deliveries.len());
-            let listeners: Vec<_> = listeners.take(room + 1).collect();
-            if listeners.len() > room {
-                break;
-            }
-            let signal = self.broadcasts.pop_front().unwrap();
+            let listeners: Vec<_> = listeners.take(count + 1).collect();
+            let more = listeners.len() > count;
+            let signal = if more {
+                let front = self.broadcasts.front_mut().unwrap();
+                front.delivered_through = Some(listeners[count - 1].0);
+                front.clone()
+            } else {
+                self.broadcasts.pop_front().unwrap()
+            };
+            batch -= count.min(listeners.len());
             self.event_deliveries
-                .extend(listeners.into_iter().map(|id| EventDelivery {
+                .extend(listeners.into_iter().take(count).map(|(_, id)| EventDelivery {
                     receiver: id,
                     signal: signal.clone(),
                 }));
         }
-        for _ in 0..self.event_deliveries.len() {
+        for _ in 0..self.event_deliveries.len().min(BROADCAST_BATCH) {
             let delivery = self.event_deliveries.pop_front().unwrap();
             let Some(actor) = self.actors.get(&delivery.receiver) else {
                 continue;
@@ -2284,7 +2315,7 @@ impl Runtime {
         name: &str,
         actions: &mut Vec<Action>,
     ) {
-        if actions.len() >= MAX_ACTIONS && matches!(opcode, 2 | 3 | 9 | 26 | 38 | 64) {
+        if actions.len() >= MAX_ACTIONS && matches!(opcode, 2 | 3 | 26 | 38 | 64) {
             return;
         }
         let arg = |index: usize| args[index - 1];
@@ -2737,7 +2768,7 @@ impl Runtime {
             }
             9 if self.game.sprites.contains_key(name) => {
                 let p = self.actors[&id].p;
-                actions.push(Action::Instance(
+                self.pending_instances.push_back((
                     id,
                     Spawn {
                         sprite: Some(name.into()),
@@ -2873,11 +2904,6 @@ impl Runtime {
                     self.broadcasts.push_back(signal)
                 }
                 Action::Broadcast(_) => {}
-                Action::Instance(owner, spawn) => {
-                    if self.pending_instances.len() < MAX_ACTORS {
-                        self.pending_instances.push((owner, spawn));
-                    }
-                }
                 Action::Damage {
                     source,
                     target: id,
@@ -2959,14 +2985,10 @@ impl Runtime {
                                     {
                                         let queue =
                                             self.respawns.entry(room_key.clone()).or_default();
-                                        if queue.len() < MAX_ACTORS {
-                                            queue.push(PendingRespawn {
-                                                spawn,
-                                                due: self
-                                                    .tick
-                                                    .saturating_add(u64::from(rule.ticks.max(1))),
-                                            });
-                                        }
+                                        queue.push(PendingRespawn {
+                                            spawn,
+                                            due: self.tick.saturating_add(u64::from(rule.ticks.max(1))),
+                                        });
                                     }
                                 }
                             }
@@ -3004,6 +3026,8 @@ impl Runtime {
         if dynamic_bodies == 0 {
             return;
         }
+        let air_drag = self.room_settings.air_drag.or(self.game_settings.air_drag).unwrap_or(0.0);
+        let room_gravity = self.room_gravity() * PPM;
         let density_scale = if self.game.pixel_units { 1.0 } else { PPM * PPM };
         let collider_mass = self.game.collider_mass;
         let zones: Vec<_> = self
@@ -3040,6 +3064,7 @@ impl Runtime {
             }
             let mut gravity = base_gravity;
             let mut fluid_drag = 0.0_f32;
+            let mut buoyancy_gradient = 0.0_f32;
             let mut submerged = 0.0;
             let body_density = match (collider_mass,actor.physics.mass,actor.body) {
                 (true,Some(_),Some(body)) => self.world.collider_density(body).max(f32::MIN_POSITIVE),
@@ -3062,11 +3087,17 @@ impl Runtime {
                             - (center - extent / 2.).max(water - span / 2.))
                             / extent
                     };
-                    let fraction = submerged_axis(actor.p.x, actor.width, region.position.x, region.width)
-                        * submerged_axis(actor.p.y, actor.height, region.position.y, region.height);
+                    let span = submerged_axis(actor.p.x, actor.width, region.position.x, region.width);
+                    let fraction = span * submerged_axis(actor.p.y, actor.height, region.position.y, region.height);
                     let portion = fraction.min(1.0 - submerged);
                     submerged += portion;
-                    gravity -= base_gravity * portion * zone.buoyancy * zone.density / body_density;
+                    let buoyancy = base_gravity * zone.buoyancy * zone.density / body_density;
+                    gravity -= portion * buoyancy;
+                    let depth = (region.position.y - region.height / 2.)..(region.position.y + region.height / 2.);
+                    let bottom_inside = depth.contains(&(actor.p.y + actor.height / 2.));
+                    let top_inside = depth.contains(&(actor.p.y - actor.height / 2.));
+                    buoyancy_gradient += (f32::from(bottom_inside) - f32::from(top_inside))
+                        * span * buoyancy / actor.height;
                     fluid_drag += portion * zone.drag;
                     if portion > 0.0 && zone.damage > 0.0 && actor.sprite.is_some() {
                         actions.push(Action::Damage {
@@ -3111,12 +3142,22 @@ impl Runtime {
             }
             if let Some(body) = actor.body {
                 let body = self.world.body_mut(body);
-                let gravity = gravity.clamp(-8.0, 8.0);
+                let mut gravity = gravity.clamp(-8.0, 8.0);
+                let stiffness = room_gravity * buoyancy_gradient;
+                if stiffness > 0.0 {
+                    // Solve the vertical buoyancy and surface damping implicitly so a
+                    // light body can settle even when the waterline moves across tiles.
+                    let decay = (1.0 + STEP * (2.0 * stiffness.sqrt() + STEP * stiffness)).recip();
+                    let velocity = body.linvel();
+                    body.set_linvel(Vec2::new(velocity.x, velocity.y * decay), false);
+                    gravity *= decay;
+                }
                 if body.gravity_scale() != gravity {
                     body.set_gravity_scale(gravity, true);
                 }
-                if body.linear_damping() != fluid_drag {
-                    body.set_linear_damping(fluid_drag);
+                let damping = air_drag * (1.0 - submerged) + fluid_drag;
+                if body.linear_damping() != damping {
+                    body.set_linear_damping(damping);
                 }
             }
         }
@@ -3137,7 +3178,7 @@ impl Runtime {
         let Some(owner) = self.actors.get(&id) else {
             return;
         };
-        if self.actors.len() >= MAX_ACTORS + self.static_ids.len() {
+        if !self.has_spawn_capacity() {
             return;
         }
         let projectile = projectile.or_else(|| {

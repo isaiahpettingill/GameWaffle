@@ -55,6 +55,7 @@
 | `room(room)` | Go to room room | 8 |
 | `rotate_sprite(degrees)` | Rotate sprite by degrees° | 72 |
 | `say(text)` | Say text | 20 |
+| `set_air_drag(drag)` | Set air drag to drag | 162 |
 | `set_entity_boolean(entity, field, value)` | Set entity entity boolean field to value | 62 |
 | `set_entity_integer(entity, field, value)` | Set entity entity integer field to value | 60 |
 | `set_entity_max_health(entity, health)` | Set max health of entity | 132 |

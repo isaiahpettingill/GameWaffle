@@ -705,13 +705,18 @@
     if(!await selectGameScript())return;
     openTab(tab==='blocks'?'blocks':'game');
   }
-  async function openTileScript(id){
+  async function selectTileScript(id){
     const definition=project.tiles?.[id];
     if(!definition||!await finishScript())return false;
     if(tab==='blocks'&&codeTile===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
     gameCode=false;codeTile=id;
     sidebarSelection={kind:'tileset',id:definition.source};
-    openTab('blocks');return true;
+    return true;
+  }
+  async function openTileScript(id){
+    if(!await selectTileScript(id))return false;
+    openTab('blocks');
+    return true;
   }
   async function selectScriptFile(kind,id){
     if(kind==='game')return openGameScript();
@@ -745,6 +750,14 @@
   }
   async function selectTileset(path,id){
     if(tab==='blocks')return openTileScript(tileSets[path].includes(codeTile)?codeTile:id);
+    if(tab==='room'){
+      const selected=tileSets[path].includes(tileId)?tileId:id;
+      if(!await selectTileScript(selected))return;
+      tileId=selected;
+      mapTool='paint';
+      mobilePane='Editor';
+      return;
+    }
     sidebarSelection={kind:'tileset',id:path};
     openTiles();
     tileId=id;
@@ -1246,7 +1259,7 @@
           </button>
         {/snippet}</PagedList>
       </div>{/if}
-      {#if tab!=='room'}<div class="category compact">
+      <div class="category compact">
         <div class="heading row"><h3>Tile sets</h3></div>
         <PagedList items={Object.keys(tileSets)} label="tile sets" query={filter} text={path=>setName(path)+' '+path}>{#snippet children(path)}
           {@const first=tileSets[path][0]}
@@ -1256,7 +1269,7 @@
           </button>
         {/snippet}</PagedList>
       </div>
-    {/if}</aside>
+    </aside>
     <div class="work">
       <nav class="row" aria-label="Editor views">
         {#each tabs as [id,title]}{@const Icon=viewIcons[id]}<button class:active={tab===id} aria-current={tab===id?'page':undefined} onclick={()=>selectView(id)}><Icon size={15}/>{title}</button>{/each}

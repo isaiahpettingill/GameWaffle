@@ -297,6 +297,10 @@ impl World {
         self.physics.remove_body(body);
     }
 
+    pub(crate) fn body_count(&self) -> usize {
+        self.physics.bodies.len()
+    }
+
     pub fn force(&mut self, body: Body, force: Vec2) {
         if force != Vec2::ZERO {
             self.body_mut(body).add_force(force, true);
