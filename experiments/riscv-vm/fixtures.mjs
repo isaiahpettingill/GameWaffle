@@ -16,7 +16,8 @@ if(!directory)throw Error('Usage: node experiments/riscv-vm/fixtures.mjs FIXTURE
 await mkdir(directory,{recursive:true});
 const project={name:'RV64 benchmark',start:'one',rooms:{one:{cols:16,rows:12,view:'top_down',layers:[],entities:[]}}};
 const fixtures=[];
-for(const [name,iterations,body] of workloads){
+const probes=[0,1,64].map(count=>['call'+count,count,'if action.a then\n  end']);
+for(const [name,iterations,body] of [...workloads,...probes]){
   const source=`on tick\n  repeat ${iterations}\n    ${body}\n  end\nend\n`;
   const parsed=parseScript(source);
   const compiled=await compileProject('demo',{project,scripts:new Map([['game',parsed]])});
@@ -26,7 +27,7 @@ for(const [name,iterations,body] of workloads){
     writeFile(join(directory,name+'.ws'),source),
     writeFile(join(directory,name+'.waffle'),cartridge),
   ]);
-  fixtures.push({name,iterations,cartridge});
+  if(!name.startsWith('call'))fixtures.push({name,iterations,cartridge});
 }
 if(wasm){
   const {Runtime,initSync}=await import(pathToFileURL(resolve(wasm,'runtime.js')));

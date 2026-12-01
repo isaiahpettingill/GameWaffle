@@ -30,9 +30,11 @@ jobs:
           git -C "$RUNNER_TEMP/libriscv" fetch --depth=1 https://github.com/libriscv/libriscv.git "$LIBRISCV_REV"
           git -C "$RUNNER_TEMP/libriscv" checkout --detach FETCH_HEAD
           cargo build --locked --release --manifest-path "$p/Cargo.toml"
-          for name in integer real host; do
+          for name in integer real host call0 call1 call64; do
             "$p/target/release/gamewaffle-riscv-aot" "$RUNNER_TEMP/fixtures/$name.json" "$RUNNER_TEMP/fixtures/$name.elf"
           done
-          cmake -S "$p" -B "$RUNNER_TEMP/riscv-build" -DLIBRISCV_SOURCE="$RUNNER_TEMP/libriscv" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-march=native
+          cmake -S "$p" -B "$RUNNER_TEMP/riscv-build" -DLIBRISCV_SOURCE="$RUNNER_TEMP/libriscv" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-march=native \
+            -DRISCV_ASMJIT=ON -DRISCV_ASMJIT_TAG=6787d8e7394e5b44975a150565b8985e8a1e818c
           cmake --build "$RUNNER_TEMP/riscv-build" --parallel 4
           CFLAGS='-O3 -march=native' "$RUNNER_TEMP/riscv-build/bench-riscv" "$RUNNER_TEMP/fixtures"
