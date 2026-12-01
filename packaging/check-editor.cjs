@@ -1318,7 +1318,7 @@ await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
 const propertyBlock=authoring.locator('.blocklyBlockCanvas .waffle_init > .waffle_init_properties');
 await propertyBlock.getByText(/Init\s+tile\s+properties/).waitFor();
 await propertyBlock.locator('.waffle_init_body').waitFor();
-await propertyBlock.locator('.waffle_init_property').getByText('Density',{exact:true}).waitFor();
+await propertyBlock.locator('.waffle_init_property').getByText(/^Density\b/).waitFor();
 await authoring.getByRole('button',{name:'Text',exact:true}).click();
 assert.match(await authoring.locator('.cm-content').innerText(),/property density = 2\.5/);
 await scriptFile.selectOption('entity:maker');
