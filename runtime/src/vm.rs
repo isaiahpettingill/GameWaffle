@@ -555,6 +555,9 @@ fn find_integer_regions(
                 14 => {
                     read(dst);
                     steps.push(jit::Step::Guard { test: dst });
+                    // A useful region can exit in either direction here.
+                    // Keep walking only to amortize a very short prefix.
+                    if math >= 4 && has_integer { break; }
                     continue;
                 }
                 _ => break,
