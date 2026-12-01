@@ -6,8 +6,10 @@ use std::hash::{DefaultHasher, Hasher};
 use std::{collections::BTreeMap, rc::Rc};
 mod reporters;
 mod gradient;
+mod variables;
 
-pub type Variables = BTreeMap<Rc<str>, Value>;
+pub use variables::Variables;
+pub(crate) use variables::{Layout, Layouts};
 #[derive(Clone)]
 pub enum Value {
     Small(i64),
@@ -174,7 +176,7 @@ struct Context<'a> {
 }
 
 impl Program {
-    pub fn decode(raw: Encoded, controls: &BTreeMap<String, u8>) -> Result<Self, String> {
+    pub fn decode(raw: Encoded, controls: &BTreeMap<String, u8>, layouts: &mut Layouts, locals: &mut Layout) -> Result<Self, String> {
         if raw.b.len() > 65535 || raw.n.len() > 4096 || raw.k.len() > 4096 || raw.f.len() > 4096 {
             return Err("Script bytecode exceeds its limits".into());
         }
@@ -342,6 +344,14 @@ impl Program {
             if opcode == 11 && (6..=8).contains(&args[1]) {
                 args[3] = controls.get(&raw.n[args[2] as usize]).copied().unwrap_or_default().into();
             }
+            let variable = match opcode {
+                11 if matches!(args[1], 0..=2 | 9..=14) => Some((args[1], args[2])),
+                12 => Some((args[0], args[1])),
+                _ => None,
+            };
+            if let Some((scope, key)) = variable {
+                args[4] = layouts.bind(locals, scope, &raw.n[key as usize]);
+            }
             let handler = HANDLERS[usize::from(opcode)];
             code.push(Instruction { handler, args });
             opcodes.push(opcode);
@@ -357,15 +367,26 @@ impl Program {
             *target = positions.get(usize::from(*target)).and_then(|&position| u16::try_from(position).ok())
                 .ok_or("Jump target is outside an instruction boundary")?;
         }
-        for pc in 0..code.len().saturating_sub(3) {
-            if opcodes[pc..pc+4]!=[11,10,13,12] {continue;}
-            let [dest,scope,name,..]=code[pc].args;
-            let [rhs,..]=code[pc+1].args;
-            let [calc_dest,op,left,right,..]=code[pc+2].args;
-            let [store_scope,store_name,source,..]=code[pc+3].args;
-            if scope<=1 && rhs!=dest && matches!(op,0..=2) && calc_dest==dest && left==dest && right==rhs
-                && store_scope==scope && store_name==name && source==dest {
-                code[pc].handler=fused_integer_update;
+        for (pc, ops) in opcodes.windows(4).enumerate() {
+            if ops != [11, 10, 13, 12] { continue; }
+            let [dest, scope, name, ..] = code[pc].args;
+            let [rhs, ..] = code[pc + 1].args;
+            let [calc_dest, op, left, right, ..] = code[pc + 2].args;
+            let [store_scope, store_name, source, ..] = code[pc + 3].args;
+            if scope <= 1 && rhs != dest && matches!(op, 0..=2)
+                && calc_dest == dest && left == dest && right == rhs
+                && store_scope == scope && store_name == name && source == dest
+            {
+                code[pc].handler = fused_integer_update;
+            }
+        }
+        for (pc, ops) in opcodes.windows(2).enumerate() {
+            let [dest, kind, ..] = code[pc].args;
+            if code[pc + 1].args[0] != dest { continue; }
+            match ops {
+                [11, 14] if matches!(kind, 3 | 6..=8) => code[pc].handler = fused_input_branch,
+                [13, 14] if matches!(kind, 5..=7 | 11..=13) => code[pc].handler = fused_compare_branch,
+                _ => {}
             }
         }
         for (pc, ops) in opcodes.windows(3).enumerate() {
@@ -995,6 +1016,40 @@ fn constant(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<(),
     Ok(())
 }
 
+fn input_value(scope: u16, key: u16, mask: u8, cx: &Context<'_>) -> bool {
+    let mask = if scope == 3 { 1 << key } else { mask };
+    let now = cx.buttons & mask != 0;
+    let before = cx.previous_buttons & mask != 0;
+    match scope { 7 => now && !before, 8 => before && !now, _ => now }
+}
+
+fn fused_input_branch(i: &Instruction, program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize) -> Result<(), &'static str> {
+    if count < 2 { return execute::<11>(i, program, m, cx, count); }
+    let [dest, scope, key, mask, ..] = i.args;
+    branch_pair(dest, input_value(scope, key, mask as u8, cx), program, m, cx, count)
+}
+
+fn fused_compare_branch(i: &Instruction, program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize) -> Result<(), &'static str> {
+    if count < 2 { return execute::<13>(i, program, m, cx, count); }
+    let [dest, op, lhs, rhs, ..] = i.args;
+    let condition = match (&m.registers[lhs as usize], &m.registers[rhs as usize]) {
+        (Value::Small(a), Value::Small(b)) => compare(op, a, b),
+        (Value::Real(a), Value::Real(b)) => compare(op, a, b),
+        _ => return execute::<13>(i, program, m, cx, count),
+    };
+    branch_pair(dest, condition, program, m, cx, count)
+}
+
+fn compare<T: PartialOrd>(op: u16, a: &T, b: &T) -> bool {
+    match op { 5 => a == b, 6 => a < b, 7 => a <= b, 11 => a != b, 12 => a > b, 13 => a >= b, _ => unreachable!() }
+}
+
+fn branch_pair(dest: u16, condition: bool, program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize) -> Result<(), &'static str> {
+    m.registers[dest as usize] = Value::Small(i64::from(condition));
+    let next = if condition { m.pc + 2 } else { program.code[m.pc + 1].args[1] as usize };
+    finish_fused(program, m, cx, count, 2, next)
+}
+
 // Run the three original loop instructions together when the counter fits in
 // a register. Step counts, registers, and jump targets stay identical.
 fn fused_repeat_test(i: &Instruction, program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize) -> Result<(), &'static str> {
@@ -1007,7 +1062,7 @@ fn fused_repeat_test(i: &Instruction, program: &Program, m: &mut Machine, cx: &m
     };
     m.registers[i.args[0] as usize] = Value::Small(i64::from(value > 0));
     let next = if value > 0 { m.pc + 3 } else { program.code[m.pc + 2].args[1] as usize };
-    finish_fused_repeat(program, m, cx, count, next)
+    finish_fused(program, m, cx, count, 3, next)
 }
 
 fn fused_repeat_next(i: &Instruction, program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize) -> Result<(), &'static str> {
@@ -1024,57 +1079,40 @@ fn fused_repeat_next(i: &Instruction, program: &Program, m: &mut Machine, cx: &m
     m.registers[i.args[0] as usize] = Value::Small(1);
     m.registers[counter] = Value::Small(decremented);
     let next = program.code[m.pc + 2].args[0] as usize;
-    finish_fused_repeat(program, m, cx, count, next)
+    finish_fused(program, m, cx, count, 3, next)
 }
 
-fn finish_fused_repeat(program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize, next: usize) -> Result<(), &'static str> {
-    cx.fuel -= 3;
+fn finish_fused(program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize, cost: usize, next: usize) -> Result<(), &'static str> {
+    cx.fuel -= cost;
     m.pc = next;
-    if count > 3 && let Some(instruction) = program.code.get(next) {
-        return (instruction.handler)(instruction, program, m, cx, count - 3);
+    if count > cost && let Some(instruction) = program.code.get(next) {
+        return (instruction.handler)(instruction, program, m, cx, count - cost);
     }
     Ok(())
 }
 
 // Keep the original instructions and their program counters for single-step
 // debugging, instruction budgets, jumps into the sequence, and large integers.
-fn fused_integer_update(i:&Instruction,program:&Program,m:&mut Machine,cx:&mut Context<'_>,count:usize)->Result<(),&'static str>{
-    use std::collections::btree_map::Entry;
-    if count<4 {return execute::<11>(i,program,m,cx,count);}
-    let [dest,scope,name,..]=i.args;
-    let [rhs,constant,..]=program.code[m.pc+1].args;
-    let op=program.code[m.pc+2].args[1];
-    let number=program.constants[constant as usize];
-    let updated={
-        let table=if scope==0 {&mut cx.runtime.actors.get_mut(&cx.id).unwrap().variables}else{&mut cx.runtime.game_properties.globals};
-        let at_limit=table.len()>=VARIABLE_LIMIT;
-        let output=|left:i64| match op {0=>left.checked_add(number),1=>left.checked_sub(number),_=>left.checked_mul(number)};
-        match table.entry(program.names[name as usize].clone()) {
-            Entry::Occupied(mut entry)=>{
-                if let Value::Small(left)=entry.get(){
-                    let result=output(*left);
-                    if let Some(value)=result{
-                        if value==0 {entry.remove();}else{*entry.get_mut()=Value::Small(value);}
-                    }
-                    result
-                }else{None}
-            }
-            Entry::Vacant(entry)=>{
-                let result=output(0);
-                if let Some(value)=result.filter(|value|*value!=0 && !at_limit){entry.insert(Value::Small(value));}
-                result.filter(|value|*value==0 || !at_limit)
-            }
-        }
+fn fused_integer_update(i: &Instruction, program: &Program, m: &mut Machine, cx: &mut Context<'_>, count: usize) -> Result<(), &'static str> {
+    if count < 4 { return execute::<11>(i, program, m, cx, count); }
+    let [dest, scope, name, _, slot, ..] = i.args;
+    let [rhs, constant, ..] = program.code[m.pc + 1].args;
+    let op = program.code[m.pc + 2].args[1];
+    let number = program.constants[constant as usize];
+    let table = if scope == 0 {
+        &mut cx.runtime.actors.get_mut(&cx.id).unwrap().variables
+    } else {
+        &mut cx.runtime.game_properties.globals
     };
-    let Some(updated)=updated else{return execute::<11>(i,program,m,cx,count);};
-    m.registers[dest as usize]=Value::Small(updated);
-    m.registers[rhs as usize]=Value::Small(number);
-    cx.fuel-=4;
-    m.pc+=4;
-    if count>4 {
-        if let Some(next)=program.code.get(m.pc){return (next.handler)(next,program,m,cx,count-4);}
-    }
-    Ok(())
+    let updated = table.update_small(slot, &program.names[name as usize], |left| match op {
+        0 => left.checked_add(number),
+        1 => left.checked_sub(number),
+        _ => left.checked_mul(number),
+    });
+    let Some(updated) = updated else { return execute::<11>(i, program, m, cx, count); };
+    m.registers[dest as usize] = Value::Small(updated);
+    m.registers[rhs as usize] = Value::Small(number);
+    finish_fused(program, m, cx, count, 4, m.pc + 4)
 }
 
 fn real(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<(), &'static str> {
@@ -1083,9 +1121,11 @@ fn real(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<(), &'s
 }
 
 fn load(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
-    let [dest, scope, key, mask, ..] = i.args;
-    let value = if scope == 3 {
-        Value::from(i64::from(cx.buttons & (1 << key) != 0))
+    let [dest, scope, key, mask, slot, ..] = i.args;
+    let value = if matches!(scope, 3 | 6..=8) {
+        Value::Small(i64::from(input_value(scope, key, mask as u8, cx)))
+    } else if scope == 5 && key == 0 {
+        Value::Small(i64::from(cx.id))
     } else if scope == 5 {
         let a = &cx.runtime.actors[&cx.id];
         let speed = |value| f64::from(value) * cx.runtime.game.distance_scale();
@@ -1107,7 +1147,6 @@ fn load(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &'
             31 => Value::Real(cx.runtime.script_mass(a)),
             32 => Value::Real(m.damage.map_or(0.0, f64::from)),
             _ => Value::from(match key {
-                0 => i64::from(cx.id),
                 1 => a.p.x.round() as i64,
                 2 => a.p.y.round() as i64,
                 3 => speed(a.v.x).round() as i64,
@@ -1131,15 +1170,6 @@ fn load(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &'
                     .map_or(0, |p| p as i64 + 1),
             }),
         }
-    } else if (6..=8).contains(&scope) {
-        let mask = mask as u8;
-        let now = cx.buttons & mask != 0;
-        let before = cx.previous_buttons & mask != 0;
-        Value::from(i64::from(match scope {
-            7 => now && !before,
-            8 => before && !now,
-            _ => now,
-        }))
     } else if scope == 4 {
         Value::from(i64::from(
             *cx.runtime
@@ -1159,14 +1189,14 @@ fn load(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &'
             13 | 14 => Value::Text(Rc::from("")),
             _ => Value::default(),
         };
-        table.get(name).cloned().unwrap_or_else(fallback)
+        table.read(slot, name).cloned().unwrap_or_else(fallback)
     };
     m.registers[dest as usize] = value;
     Ok(())
 }
 
 fn store(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
-    let [scope, key, source, _, ..] = i.args;
+    let [scope, key, source, _, slot, ..] = i.args;
     let table = match scope {
         0 | 9 | 11 | 13 => &mut cx.runtime.actors.get_mut(&cx.id).unwrap().variables,
         1 | 10 | 12 | 14 => &mut cx.runtime.game_properties.globals,
@@ -1183,24 +1213,14 @@ fn store(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &
     if !valid {
         return Err("Wrong type for this variable");
     }
-    if scope == 2 && table.contains_key(name) == value.zero() {
+    let zero = value.zero();
+    if scope == 2 && table.read(slot, name).is_some() == zero {
         cx.runtime.gates_dirty = true;
     }
-    if value.zero() {
-        table.remove(name);
-    } else {
-        if table.len() >= VARIABLE_LIMIT && !table.contains_key(name) {
-            return Err("Variable limit reached");
-        }
-        table.insert(
-            name.clone(),
-            if scope == 2 {
-                Value::from(1)
-            } else {
-                value.clone()
-            },
-        );
+    if !zero && table.len() >= VARIABLE_LIMIT && table.read(slot, name).is_none() {
+        return Err("Variable limit reached");
     }
+    table.write(slot, name, (!zero).then(|| if scope == 2 { Value::from(1) } else { value.clone() }));
     Ok(())
 }
 
@@ -1485,9 +1505,11 @@ fn calculate_real(op: u16, a: f64, b: f64) -> Result<Value, &'static str> {
                 20 => a.round(),
                 _ => a.trunc(),
             };
-            return BigInt::from_f64(integer)
-                .map(Value::from_integer)
-                .ok_or("Invalid real value");
+            // MAX rounds up to 2^63 as an f64, so the upper bound is exclusive.
+            if (i64::MIN as f64..-(i64::MIN as f64)).contains(&integer) {
+                return Ok(Value::Small(integer as i64));
+            }
+            return BigInt::from_f64(integer).map(Value::from_integer).ok_or("Invalid real value");
         }
         22 => a.sqrt(),
         23 => a.to_radians().sin(),
@@ -1980,17 +2002,26 @@ fn entity_query(
             let Value::Text(key) = b else {
                 return Err("Expected an entity field name");
             };
-            let (prefix, fallback) = match op {
-                10 => ("real.", Value::Real(0.0)),
-                11 => ("bool.", Value::from(0)),
-                12 => ("text.", Value::Text("".into())),
-                _ => ("", Value::from(0)),
-            };
-            runtime
-                .entity(entity_id(a))
-                .and_then(|actor| actor.variables.get(format!("{prefix}{key}").as_str()))
-                .cloned()
-                .unwrap_or(fallback)
+            let prefix = match op { 10 => "real.", 11 => "bool.", 12 => "text.", _ => "" };
+            runtime.entity(entity_id(a)).and_then(|actor| {
+                if prefix.is_empty() {
+                    return actor.variables.get(key.as_ref());
+                }
+                // Most typed keys fit on the stack. Keep the name lookup and
+                // fallback for dynamically computed or long keys.
+                let mut bytes = [0; 96];
+                let length = prefix.len() + key.len();
+                if length > bytes.len() {
+                    return actor.variables.get(format!("{prefix}{key}").as_str());
+                }
+                bytes[..prefix.len()].copy_from_slice(prefix.as_bytes());
+                bytes[prefix.len()..length].copy_from_slice(key.as_bytes());
+                actor.variables.get(std::str::from_utf8(&bytes[..length]).ok()?)
+            }).cloned().unwrap_or_else(|| match op {
+                10 => Value::Real(0.0),
+                12 => Value::Text("".into()),
+                _ => Value::Small(0),
+            })
         }
         13 => Value::from(i64::from(matches!(a, Value::Small(1..=4)) &&
             runtime.connected_players & (1 << (entity_id(a) - 1)) != 0)),
@@ -2168,7 +2199,7 @@ fn entity_command<const OP: u8>(
                     actor.teleport(&mut runtime.world, crate::Vec2::from_array(record.xy));
                     actor.velocity(&mut runtime.world, crate::Vec2::from_array(record.motion));
                     actor.health = record.health;
-                    actor.variables = crate::progress::variables(&record.locals).map_err(|_| "Invalid saved entity state")?;
+                    actor.variables.replace_from(crate::progress::variables(&record.locals).map_err(|_| "Invalid saved entity state")?);
                     actor.animation.clone_from(&record.animation);
                     actor.facing = record.facing;
                 }

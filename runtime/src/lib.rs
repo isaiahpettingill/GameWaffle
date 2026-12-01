@@ -80,23 +80,27 @@ pub fn verify_cartridge(bytes: &[u8]) -> Result<&[u8], String> {
     Ok(bytes)
 }
 
-fn decode_programs(game: &mut Game) -> Result<SpritePrograms, String> {
+fn decode_programs(game: &mut Game) -> Result<(SpritePrograms, vm::Layouts), String> {
     if game.controls.len() > 72 {
         return Err("Too many input actions".into());
     }
-    game.sprites.iter_mut().map(|(id, sprite)| {
+    let mut layouts = vm::Layouts::default();
+    let programs = game.sprites.iter_mut().map(|(id, sprite)| {
         if !physics::valid_colliders(&sprite.collider)
             || sprite.frame_colliders.values().any(|shapes| !physics::valid_colliders(shapes))
         {
             return Err(format!("Invalid sprite collider: {id}"));
         }
+        let mut locals = vm::Layout::default();
         let events = std::mem::take(&mut sprite.program).into_iter().map(|(event, encoded)| {
-            let program = vm::Program::decode(encoded, &game.controls)
+            let program = vm::Program::decode(encoded, &game.controls, &mut layouts, &mut locals)
                 .map_err(|error| format!("{id}/{event}: {error}"))?;
             Ok((event, Rc::new(program)))
         }).collect::<Result<_, String>>()?;
+        if !locals.is_empty() { layouts.locals.insert(id.clone(), Rc::new(locals)); }
         Ok((id.clone(), events))
-    }).collect()
+    }).collect::<Result<_, String>>()?;
+    Ok((programs, layouts))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -111,7 +115,7 @@ fn numeric_regions(programs: &SpritePrograms) -> impl Iterator<Item = &jit::Regi
 #[wasm_bindgen]
 pub fn compile_aot_scripts(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut game = read_cartridge_game(bytes)?;
-    let programs = decode_programs(&mut game)?;
+    let (programs, _) = decode_programs(&mut game)?;
     let module = jit::precompile(numeric_regions(&programs));
     if module.is_empty() {
         return Ok(module);
@@ -317,6 +321,7 @@ pub struct Runtime {
     pending_instances: VecDeque<(u32, Spawn)>,
     clones_this_tick: usize,
     programs: SpritePrograms,
+    local_layouts: BTreeMap<String, Rc<vm::Layout>>,
     timer_schedules: BTreeMap<String, Vec<(Rc<str>, u64, bool)>>,
     game_properties: GameProperties,
     seed: u32,
@@ -830,20 +835,14 @@ impl Runtime {
 
     fn reset_variables(&mut self) -> Result<(), String> {
         self.game_properties.collections = collections::Collections::new(&self.game.collections)?;
-        self.game_properties.globals = self
-            .game
-            .globals
-            .iter()
+        self.game_properties.globals.replace_from(self.game.globals.iter()
             .filter(|(_, value)| **value != 0)
             .map(|(key, value)| (Rc::from(key.as_str()), (*value).into()))
-            .collect();
-        self.game_properties.flags = self
-            .game
-            .flags
-            .iter()
+            .collect());
+        self.game_properties.flags.replace_from(self.game.flags.iter()
             .filter(|(_, value)| **value)
             .map(|(key, _)| (Rc::from(key.as_str()), 1.into()))
-            .collect();
+            .collect());
         self.game_properties.globals.extend(progress::variables(&self.game.initial_globals)?);
         Ok(())
     }
@@ -878,7 +877,7 @@ impl Runtime {
             }
         }
         room_style::validate(&game)?;
-        let programs = decode_programs(&mut game)?;
+        let (programs, layouts) = decode_programs(&mut game)?;
         let jit_cache = jit::warm_start(numeric_regions(&programs), _aot);
         let control_events = game
             .controls
@@ -941,8 +940,13 @@ impl Runtime {
             pending_instances: VecDeque::new(),
             clones_this_tick: 0,
             programs,
+            local_layouts: layouts.locals,
             timer_schedules,
-            game_properties: GameProperties::default(),
+            game_properties: GameProperties {
+                globals: vm::Variables::with_layout(Some(layouts.globals)),
+                flags: vm::Variables::with_layout(Some(layouts.flags)),
+                ..GameProperties::default()
+            },
             seed: seed.max(1),
             rng: seed.max(1),
             camera_actor: None,
@@ -1391,7 +1395,7 @@ impl Runtime {
             actor.teleport(&mut self.world, Vec2::new(state.xy[0], state.xy[1]));
             actor.velocity(&mut self.world, Vec2::new(state.motion[0], state.motion[1]));
             actor.health = state.health;
-            actor.variables = progress::variables(&state.locals)?;
+            actor.variables.replace_from(progress::variables(&state.locals)?);
             actor.animation = state.animation.clone();
             actor.facing = state.facing;
         } else if spawn.flip_x == Some(true) {
@@ -1421,6 +1425,7 @@ impl Runtime {
             self.animated_colliders.insert(id);
         }
         let health = physics.health;
+        let variables = vm::Variables::with_layout(sprite.as_ref().and_then(|id| self.local_layouts.get(id)).cloned());
         if let Some(sprite) = sprite.as_ref().filter(|_| id != 0) {
             if self.game.rooms[&self.room].script_host.as_ref() == Some(sprite) {
                 self.room_script_id = Some(id);
@@ -1487,7 +1492,7 @@ impl Runtime {
                 animation_finished: false,
                 components: definition.map_or_else(Vec::new, |sprite| sprite.components.clone()),
                 bullet: None,
-                variables: Default::default(),
+                variables,
                 scripts: Default::default(),
                 tick_script: None,
             },
