@@ -139,6 +139,16 @@ end
 
 `for each entity with_tag("enemy", "all")` includes tagged originals and clones. Entity loops visit IDs in creation order, testing each entity when they reach it and skipping removed IDs. Entities created after a loop starts are picked up by the next loop. A group ends on room change, and `each.entity` gives `0` if a waiting Game script resumes in another room.
 
+**For each player** visits the entities controlled by connected players in the current room, including local and network players. Use **Current selected entity** (`each.entity`) in the loop body. `entity.player(each.entity)` returns that player's slot from `1` to `4`. A connected player without an entity is skipped.
+
+```ruby
+on start
+  for each player
+    set_health(each.entity, 5)
+  end
+end
+```
+
 ## Sprite size
 
 In an entity script, connect **Initial Sprite scale** under **On init → Init entity properties**. Use `1` for the base size, `2` to double the sprite and its colliders, or `0.5` to halve them. The multiplier applies to both dimensions, including any starting body width or height you set.
@@ -193,7 +203,7 @@ end
 
 ## Room shaders
 
-In the room inspector, open **Shader** to pick an effect and adjust its strength. Fog, Volumetric lighting, and Lens flare add screen-space lighting over the scene. Snow, Rain, and Wind animate over the scene. HUD text and the minimap stay clear.
+Fog, Volumetric lighting, and Lens flare add screen-space lighting over the scene. Snow, Rain, and Wind animate over the scene. HUD text and the minimap stay clear.
 
 A room script can switch presets with **Room shaders → Set room shader**. Strength takes a number from 0 to 100. Choose **None** to turn the effect off. Use **Reset room shader** to restore the inspector preset and its settings.
 
@@ -207,6 +217,10 @@ on tick
   end
 end
 ```
+
+In **Room shaders**, use **Set wind direction … at … strength** to steer wind during play. Both inputs accept numeric expressions. `set_room_wind(135, 45)` sends gusts down and left at 45% strength. Angles wrap every 360°. Zero degrees points right and 90° points down. Set strength to `0` to hide the effect.
+
+In a shader pipeline, use `shader("preset:wind", direction: global_real.wind_angle, strength: global_real.wind_strength)` to pass scripted values to the wind shader. Run the pipeline block again after changing the values.
 
 ## Named events
 

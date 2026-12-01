@@ -25,7 +25,7 @@ export const shaderPresets=Object.fromEntries(presets.map(([id,strength,tint,spa
       ...(spacing==null?[]:[scalar('spacing',24,spacing)]),
       ...(speed==null?[]:[scalar('speed',28,speed)]),
       ...(tint? [vector('tint',32,tint)]:[]),
-      ...(radius==null?[]:[scalar('radius',44,radius)]),
+      ...(id==='wind'?[scalar('direction',44,0)]:radius==null?[]:[scalar('radius',44,radius)]),
     ],
   },
 ]));

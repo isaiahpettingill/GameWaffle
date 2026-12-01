@@ -161,7 +161,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
   }
   try {
   let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
-  let requiresAbi30=false,requiresAbi31=false,requiresAbi32=false;
+  let requiresAbi30=false,requiresAbi31=false,requiresAbi32=false,requiresAbi33=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -396,7 +396,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         } finally {unit=oldUnit;parameters=oldParams;bindings=oldBindings;active=oldActive;contactRegister=oldContact;entityRegister=oldEntity;}
       } else if(value?.contact===true||value?.selectedEntity===true){
         const register=value.contact?contactRegister:entityRegister;
-        if(register===undefined)throw Error('Use '+(value.contact?'contact.entity inside for each contact':'each.entity inside for each entity')+', or pass it to a routine as an argument');
+        if(register===undefined)throw Error('Use '+(value.contact?'contact.entity inside for each contact':'each.entity inside for each entity or for each player')+', or pass it to a routine as an argument');
         if(value.contact){
           expression(0,target,depth+1);
           emit(commands.calc,target,operations.indexOf('add'),register,target);
@@ -686,17 +686,20 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           patchAll(loop.breaks);
         } else if(block.op==='for_entity'){
           requiresAbi27=true;
+          const players=block.by==='players';
           const group=entityGroups.indexOf(block.by);
           const scope=group===2?0:cloneScopes.indexOf(block.clones??'all');
-          if(group<0||scope<0)throw Error('Choose an entity group and clone scope');
+          if(!players&&(group<0||scope<0))throw Error('Choose an entity group and clone scope');
+          if(players)requiresAbi33=true;
           const previousEntity=entityRegister;
           const cursor=63-repeatDepth,limit=cursor-1,key=cursor-2,room=cursor-3;
           repeatDepth+=4;
-          requireType(expression(block.match,0,depth+1),group===2?'integer':'string','Entity selector',0);
+          if(players)expression(0,0,depth+1);
+          else requireType(expression(block.match,0,depth+1),group===2?'integer':'string','Entity selector',0);
           emit(Opcodes.next_entity,7,cursor,limit,key,room,0);
           entityRegister=cursor;
           const start=bytes.length;
-          emit(Opcodes.next_entity,group*3+scope,cursor,limit,key,room,0);
+          emit(Opcodes.next_entity,players?9:group*3+scope,cursor,limit,key,room,0);
           emit(commands.branch,cursor,0,0);
           const end=bytes.length-2;
           const loop=compileLoopBody(block.body??[],depth+1,flow);
@@ -759,6 +762,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(block.op==='assign_entity_player')assignsPlayer=true;
           if(block.op==='set_air_drag')requiresAbi30=true;
           if(block.op==='draw_z'||(block.op==='draw_space'&&block.space==='background'))requiresAbi31=true;
+          if(block.op==='set_room_wind')requiresAbi33=true;
           if(Opcodes[block.op]>=158)requiresAbi28=true;
           if(Opcodes[block.op]>=87)requiresAbi10=true;
           if(Opcodes[block.op]>=92)requiresAbi12=true;
@@ -800,6 +804,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(block.op==='set_room_border')scriptBorder=true;
           if(block.op==='set_room_background_image'&&block.image)backgroundUses.add(block.image);
           if(block.op==='set_room_shader')shaderPresets.add(block.shader??Blocks.set_room_shader[1][0][2]);
+          if(block.op==='set_room_wind')shaderPresets.add('wind');
           if(block.op==='reset_room_shader')shaderPresets.add('none');
           if(block.op==='fire_projectile'){
             const projectile=block.projectile??'spark';
@@ -875,6 +880,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

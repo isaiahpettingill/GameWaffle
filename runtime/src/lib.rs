@@ -19,6 +19,7 @@ mod sensing;
 #[cfg(target_arch = "wasm32")]
 mod shader_import;
 mod vm;
+pub mod weather;
 
 pub use camera::{Camera, viewport, viewport_zoom};
 pub use model::{ActorView, GameSettings, HudAnchor, HudText, Input, RuntimeEvent, ShadowPlacement, Snapshot, SoundCommand};

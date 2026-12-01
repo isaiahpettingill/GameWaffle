@@ -258,6 +258,7 @@ impl Program {
                 158 => "WW",
                 159 => "N",
                 160..=163 => "W",
+                164 => "WW",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -327,7 +328,7 @@ impl Program {
                     b'o' if opcode == 143 => index < 38,
                     b'o' if opcode == 154 => index < 2,
                     b'o' if opcode == 50 => index < 27,
-                    b'o' if opcode == 157 => index < 9,
+                    b'o' if opcode == 157 => index < 10,
                     b'o' if opcode == 126 => index < 6,
                     b'o' if opcode == 49 => matches!(index, 20 | 21 | 22 | 33 | 37),
                     b'o' => index < 42,
@@ -623,7 +624,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 164] = [
+const HANDLERS: [Handler; 165] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -788,6 +789,7 @@ const HANDLERS: [Handler; 164] = [
     execute::<161>,
     execute::<162>,
     execute::<163>,
+    execute::<164>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -922,7 +924,7 @@ fn execute<const OP: u8>(
             );
             Ok(())
         }
-        74..=83 | 127..=129 | 154 | 162 => room_command::<OP>(i, m, cx),
+        74..=83 | 127..=129 | 154 | 162 | 164 => room_command::<OP>(i, m, cx),
         84 | 99 => {
             let name = &program.names[i.args[0] as usize];
             if cx.runtime.game.events.contains(name.as_ref())
@@ -1781,11 +1783,8 @@ fn room_command<const OP: u8>(
     if runtime.room_script_id != Some(cx.id) && cx.id != 0 {
         return Err("Room controls require a room script");
     }
-    if matches!(OP, 82 | 83) && runtime.room_script_id != Some(cx.id) {
+    if matches!(OP, 82 | 83 | 164) && runtime.room_script_id != Some(cx.id) {
         return Err("Room shaders require a room script");
-    }
-    if matches!(OP, 82 | 83) {
-        runtime.room_settings.shader_pipeline = None;
     }
     let operand = i.args[0] as usize;
     match OP {
@@ -1852,16 +1851,27 @@ fn room_command<const OP: u8>(
             runtime.group_camera = room.group_camera_override.or(runtime.game_settings.group_camera).unwrap_or(room.group_camera);
             runtime.room_settings.zoom = room.camera_zoom;
         }
-        82 => {
-            let kind = crate::ShaderKind::from_name(&m.program.names[operand])
-                .ok_or("Choose a room shader preset")?;
+        82 | 164 => {
+            let kind = if OP == 164 {
+                let direction = m.registers[operand].float();
+                if !direction.is_finite() { return Err("Wind direction must be finite"); }
+                runtime.room_settings.wind_direction = Some(direction.rem_euclid(360.0) as f32 % 360.0);
+                crate::ShaderKind::Wind
+            } else {
+                crate::ShaderKind::from_name(&m.program.names[operand]).ok_or("Choose a room shader preset")?
+            };
             let strength = m.registers[i.args[1] as usize]
                 .float()
                 .clamp(0.0, 100.0)
                 .round() as u8;
             runtime.room_settings.shader = Some(crate::RoomShader { kind, strength });
+            runtime.room_settings.shader_pipeline = None;
         }
-        83 => runtime.room_settings.shader = None,
+        83 => {
+            runtime.room_settings.shader = None;
+            runtime.room_settings.shader_pipeline = None;
+            runtime.room_settings.wind_direction = None;
+        }
         127 => {
             let image = &m.program.names[operand];
             if runtime.room_settings.background_image.as_deref() != Some(image.as_ref()) {
@@ -2053,6 +2063,9 @@ fn next_entity(i: &Instruction, m: &mut Machine, cx: &Context<'_>) -> Result<(),
     let next = runtime.entity_ids.range((Excluded(previous), Included(limit)))
         .map(|id| &runtime.actors[id])
         .find(|actor| {
+            if selector == 9 {
+                return actor.player.is_some_and(|slot| runtime.connected_players & (1 << slot) != 0);
+            }
             if selector == 6 {
                 return actor.clone_source == Some(entity_id(key));
             }

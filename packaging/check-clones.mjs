@@ -212,4 +212,44 @@ try{
   assert.equal(queryGlobals().after_wait,undefined,'an iteration cannot reuse an entity ID after a room change');
   assert.equal(queryGlobals().resumed,'1','the group stops advancing when the room changes');
 }finally{queryRuntime.free();}
-console.log('Passed cloning, clone-aware selectors, nested entity loops, and save and room transition behavior');
+
+const playerProject=structuredClone(project);
+playerProject.rooms.yard.entities.push(
+  {sprite:'hero',name:'Second',player:1,x:110,y:90},
+  {sprite:'hero',name:'NPC',x:135,y:90},
+  {sprite:'hero',name:'Fourth',player:3,x:160,y:90},
+);
+const playerLoop=parseScript(`on tick
+  global.visits = 0
+  global.last_player = 0
+  for each player
+    if each.entity == entity.original_named("Original") then
+      continue
+    end
+    change global.visits by 1
+    global.last_player = each.entity
+  end
+end
+`);
+assert.deepEqual(parseScript(formatScript(playerLoop)),playerLoop);
+const playerCart=await compileProject('demo',{project:playerProject,scripts:new Map([['game',playerLoop]])});
+assert.equal(playerCart.runtimeAbi,33);
+const players=Runtime.from_cartridge(pack(playerCart));
+try{
+  const stepPlayers=mask=>{
+    players.set_connected_players(mask);
+    const frame=decodeFrame(players.step_buttons(0));
+    assert.deepEqual(frame.events.filter(event=>event.kind==='script_error'),[]);
+    const {visits,last_player}=decodeSave(players.save_game()).globals;
+    return {frame,visits:visits??'0',last_player};
+  };
+  let current=stepPlayers(0b0101);
+  assert.equal(current.visits,'0','a connected slot with no entity and the NPC are skipped');
+  current=stepPlayers(0b1111);
+  assert.equal(current.visits,'2');
+  assert.equal(current.last_player,String(current.frame.actors.find(actor=>actor.name==='Fourth').id));
+  current=stepPlayers(0b0011);
+  assert.equal(current.visits,'1');
+  assert.equal(current.last_player,String(current.frame.actors.find(actor=>actor.name==='Second').id));
+}finally{players.free();}
+console.log('Passed cloning, entity and player loops, and save and room transition behavior');

@@ -65,7 +65,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -792,12 +792,39 @@ fn draw_weather<T: sdl3::render::RenderTarget>(
     shader: RoomShader,
     [w, h]: [u32; 2],
     tick: u64,
+    wind_direction: f32,
     rectangles: &mut Vec<FRect>,
 ) -> Result<(), Error> {
+    if shader.kind == ShaderKind::Wind {
+        thread_local! { static WIND_VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        return WIND_VERTICES.with_borrow_mut(|vertices| {
+            vertices.clear();
+            gamewaffle_runtime::weather::wind_strokes(w, h, tick as u32, wind_direction, shader.strength,
+                |[x0, y0, x1, y1], alpha| {
+                    let (dx, dy) = (x1 - x0, y1 - y0);
+                    let scale = 0.5 / dx.hypot(dy);
+                    let (nx, ny) = (-dy * scale, dx * scale);
+                    let a = [x0 + nx, y0 + ny];
+                    let b = [x0 - nx, y0 - ny];
+                    let c = [x1 - nx, y1 - ny];
+                    let d = [x1 + nx, y1 + ny];
+                    vertices.extend([a, b, c, a, c, d].map(|[x, y]| Vertex {
+                        position: FPoint::new(x, y), color: FColor::RGBA(0.89, 0.94, 1.0, alpha),
+                        tex_coord: FPoint::new(0.0, 0.0),
+                    }));
+                });
+            if vertices.is_empty() { return Ok(()); }
+            let blend = canvas.blend_mode();
+            canvas.set_blend_mode(BlendMode::Blend);
+            let rendered = canvas.render_geometry(vertices, None, VertexIndices::Sequential);
+            canvas.set_blend_mode(blend);
+            rendered?;
+            Ok(())
+        });
+    }
     let (limit, dx, dy, rgb) = match shader.kind {
         ShaderKind::Snow => (80, 1, 1, [240, 246, 255]),
         ShaderKind::Rain => (120, 1, 5, [177, 213, 245]),
-        ShaderKind::Wind => (50, 5, 1, [220, 232, 244]),
         _ => return Ok(()),
     };
     let count = (limit * u32::from(shader.strength)).div_ceil(100);
@@ -807,11 +834,7 @@ fn draw_weather<T: sdl3::render::RenderTarget>(
     rectangles.clear();
     let t = (tick % 36_000) as u32;
     for i in 0..count {
-        let (length, height) = match shader.kind {
-            ShaderKind::Snow => (1 + i % 2, 1 + i % 2),
-            ShaderKind::Rain => (1, 5 + i % 4),
-            _ => (7 + i % 10, 1),
-        };
+        let (length, height) = if shader.kind == ShaderKind::Snow { (1 + i % 2, 1 + i % 2) } else { (1, 5 + i % 4) };
         let x = ((i * 67 + i * i * 17 + t * dx / 2) % (w + length)) as f32 - length as f32;
         let y = ((i * 53 + i * i * 23 + t * dy) % (h + height)) as f32 - height as f32;
         rectangles.push(FRect::new(x, y, length as f32, height as f32));
@@ -935,7 +958,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             overlays?;
         }
         if let Some(shader) = shader {
-            draw_weather(canvas, shader, [w, h], snapshot.tick, rectangles)?;
+            draw_weather(canvas, shader, [w, h], snapshot.tick, snapshot.room_settings.wind_direction.unwrap_or(0.0), rectangles)?;
         }
         draw_shapes(canvas, overlay(), scene_origin)?;
     }

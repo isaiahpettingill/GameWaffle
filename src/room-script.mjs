@@ -27,7 +27,7 @@ export function initialRoomScript(room,defaults={}){
   if(settings.shader?.kind&&settings.shader.kind!=='none'){
     const shader=settings.shader, parameters={};
     const exposed=shaderPresets['preset:'+shader.kind]?.parameters??[];
-    for(const [key,value] of [['strength',shader.strength],['spacing',shader.spacing??shader.wavelength],['speed',shader.speed],['radius',shader.radius]])
+    for(const [key,value] of [['strength',shader.strength],['spacing',shader.spacing??shader.wavelength],['speed',shader.speed],['radius',shader.radius],['direction',shader.direction]])
       if(value!=null&&exposed.some(parameter=>parameter.name===key))parameters[key]=[value];
     if(exposed.some(parameter=>parameter.name==='tint')&&/^#[a-f0-9]{6}$/i.test(shader.color??''))parameters.tint=[1,3,5].map(i=>({real:Number.parseInt(shader.color.slice(i,i+2),16)/255}));
     start.push({op:'apply_shaders',passes:[{shader:'preset:'+shader.kind,parameters}]});

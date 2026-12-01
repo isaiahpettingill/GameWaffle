@@ -37,7 +37,7 @@ const groups = {
   background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','draw_background_sprite',...gradientCommands]},
   looks: {name:'Appearance',color:'#6a499c',commands:['animate','animate_once','flip_sprite_x','flip_sprite_y','set_sprite_rotation',
     'rotate_sprite','set_sprite_shadow','set_entity_layer','set_room_depth_sort','burst','burst_at','emit','set_emitter','emit_for','stop_fx']},
-  shaders: {name:'Shaders',color:'#805584',commands:['set_room_shader','reset_room_shader']},
+  shaders: {name:'Shaders',color:'#805584',commands:['set_room_shader','set_room_wind','reset_room_shader']},
   sound: {name:'Sound',color:'#885268',commands:['sound','stop_sound','set_room_music','set_room_ambience']},
   display: {name:'Display',color:'#345d79',commands:['set_display_resolution','set_adaptive_display']},
   drawing: {name:'Drawing',color:'#594aad',commands:drawingCommands},
@@ -77,6 +77,7 @@ const statementLabels={
   line:'Line from X %1 Y %2\nto X %3 Y %4',
   draw_text:'HUD text %2\nnamed %1 in %3\nat %4 · X %5 Y %6',
   set_room_shader:'Set shader to %1\nat %2% strength',
+  set_room_wind:'Set wind direction to %1°\nat %2% strength',
   set_health_bar:'Show health bar %1\nfill %2 · background %3',
   push_entity:'Push %1\nwith impulse X %2 Y %3',
   fire_projectile:'Fire %1 toward %2\nat speed %3 with %4 damage',
@@ -544,6 +545,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
     combat:isRoom||isGame?[]:[block(isTile?'tile_event':'world_event',{event:'damage'}),block('damage_amount')],
     entities:[{kind:'block',type:'waffle_entity_is_player',inputs:{arg0:namedEntitySlot()}},
       ...entityGroups.map(by=>({...block('for_entity_'+by),inputs:{match:by==='clones_of'?namedEntitySlot():referenceSlot(groupPicker[by])}})),
+      block('for_entity_players'),
       block('selected_entity'),
       {kind:'block',type:entityFieldCommand,inputs:{entity:namedEntitySlot(),value:slot(0)}},
       {kind:'block',type:entityTagCommand,inputs:{entity:namedEntitySlot()}},
@@ -1051,10 +1053,12 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         if (op==='for_contact') stack('body');
         if (op==='for_entity') {
           type='waffle_for_entity_'+data.by;
-          if(data.by!=='clones_of')fields.clones=data.clones??'all';
-          const picker=groupPicker[data.by];
-          if(picker&&typeof data.match==='string')inputs.match=referenceSlot(picker,data.match);
-          else value('match',data.by==='clones_of'?0:'');
+          if(data.by!=='players'){
+            if(data.by!=='clones_of')fields.clones=data.clones??'all';
+            const picker=groupPicker[data.by];
+            if(picker&&typeof data.match==='string')inputs.match=referenceSlot(picker,data.match);
+            else value('match',data.by==='clones_of'?0:'');
+          }
           stack('body');
         }
         if(op==='match'){
@@ -1137,7 +1141,8 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       else if(op==='for_contact')result.push({op,body:stack('body')});
       else if(op.startsWith('for_entity_')){
         const by=op.slice('for_entity_'.length);
-        result.push({op:'for_entity',by,match:value('match',by==='clones_of'?0:''),clones:field('clones')??'all',body:stack('body')});
+        const selector=by==='players'?{}:{match:value('match',by==='clones_of'?0:''),clones:field('clones')??'all'};
+        result.push({op:'for_entity',by,...selector,body:stack('body')});
       }
       else result.push({op,...Object.fromEntries(Blocks[op][1].map(([key,type,fallback,optional])=>
         [key,valueInput(type) || (messageBlock && key===messageInputs[op]) ? value(key,optional?null:physicsArgumentDefault(op,key,fallback,data.pixelUnits)) : field(key)]))});

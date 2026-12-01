@@ -237,6 +237,8 @@ function parse(source,mode){
         i+=2;
         if(eat('contact')){
           eol();row={op:'for_contact',body:body()};
+        }else if(eat('player')){
+          eol();row={op:'for_entity',by:'players',body:body()};
         }else{
           need('entity');
           const by=id(),values=args();
@@ -504,7 +506,7 @@ export function formatScript(script){
       }
       if(b.op==='for_entity'){
         const args=b.by==='clones_of'?[b.match]:[b.match,b.clones??'all'];
-        lines.push(pad+'for each entity '+b.by+'('+args.map(value).join(', ')+')');body(b.body,n+1);
+        lines.push(pad+(b.by==='players'?'for each player':'for each entity '+b.by+'('+args.map(value).join(', ')+')'));body(b.body,n+1);
         lines.push(pad+'end');continue;
       }
       let line;

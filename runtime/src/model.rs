@@ -555,6 +555,8 @@ pub struct RoomSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader: Option<crate::RoomShader>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind_direction: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pipeline: Option<Vec<crate::ShaderPass>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub background_shaders: Vec<crate::ShaderPass>,
@@ -637,6 +639,7 @@ impl RoomSettings {
             && self.scroll_distance.is_none_or(|distance| distance.is_finite() && distance >= 0.)
             && crate::shader::valid_pipeline(&self.background_shaders)
             && self.shader.is_none_or(|shader| shader.strength <= 100)
+            && self.wind_direction.is_none_or(|direction| (0.0..360.0).contains(&direction))
             && self.zoom.is_none_or(|zoom| (0.25..=4.0).contains(&zoom))
             && self
                 .gravity

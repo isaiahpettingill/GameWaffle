@@ -687,6 +687,9 @@ on tick
   for each entity clones_of(entity.id)
     set_health(each.entity, 3)
   end
+  for each player
+    set_health(each.entity, 5)
+  end
 end
 `;
     await page.locator('.cm-content').fill(typedCode);
@@ -699,7 +702,8 @@ end
     await page.locator('.blocklyBlockCanvas').getByText('Script-controlled',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Sprite scale',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Current contact entity',{exact:true}).first().waitFor({state:'attached'});
-    await page.locator('.blocklyBlockCanvas').getByText('Current selected entity',{exact:true}).waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas').getByText('For each player',{exact:true}).waitFor({state:'attached'});
+    assert.equal(await page.locator('.blocklyBlockCanvas').getByText('Current selected entity',{exact:true}).count(),2);
     await page.locator('summary[aria-label="Script actions"]').click();
     await page.getByRole('button',{name:'Auto-format blocks',exact:true}).click();
     await page.getByRole('button',{name:'Text',exact:true}).click();
@@ -1237,7 +1241,7 @@ await checkPalette(roomCode,roomWorkspace,'Background',{includes:['set_room_back
 await checkPalette(roomCode,roomWorkspace,'Events',{includes:['event_sender','event_entity','received_event','emit_event']});
 await checkPalette(roomCode,roomWorkspace,'Camera',{includes:['camera_zoom','follow_player','reporter_camera_touching_edge'],excludes:['set_room_background','release_camera']});
 await checkPalette(roomCode,roomWorkspace,'Room',{includes:['set_room_border','reporter_camera_touching_room_edge'],excludes:['camera_zoom']});
-await checkPalette(roomCode,roomWorkspace,'Room shaders',{includes:['apply_shaders','shader_pass','set_room_shader','reset_room_shader']});
+await checkPalette(roomCode,roomWorkspace,'Room shaders',{includes:['apply_shaders','shader_pass','set_room_shader','set_room_wind','reset_room_shader']});
 await checkPalette(roomCode,roomWorkspace,'Sound',{includes:['sound','set_room_music','set_room_ambience']});
 await checkPalette(roomCode,roomWorkspace,'Tiles',{includes:['reporter_tile_touching','reporter_tile_touching_kind'],excludes:['set_tile_playback','entity_on_tile_top']});
 await checkPalette(roomCode,roomWorkspace,'Motion',{includes:['move_entity','force_entity'],excludes:['move_by','velocity']});

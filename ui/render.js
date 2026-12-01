@@ -330,7 +330,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     }
     if(shader){
       ctx.globalAlpha=1;
-      drawWeather(ctx,shader,width,height,snapshot.tick);
+      drawWeather(ctx,shader,width,height,snapshot.tick,settings.windDirection);
     }
   }
   drawShapes(ctx,foregroundShapes,[x,y]);

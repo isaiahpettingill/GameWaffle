@@ -15,7 +15,7 @@ import {shaderNodes,shaderTemplates,starterShader} from '../src/shader-graph.mjs
 import {shaderPalette} from '../ui/shader-palette.js';
 import {compileScript} from '../src/script.mjs';
 import {parseScript,formatScript} from '../src/wafflescript.mjs';
-import {Runtime,initSync,room_gradient_pixels,room_gradient_region} from '../web-built/runtime/runtime.js';
+import {Runtime,initSync,room_gradient_pixels,room_gradient_region,wind_segments} from '../web-built/runtime/runtime.js';
 
 const temporary=await mkdtemp(join(tmpdir(),'waffle-shaders-'));
 try{
@@ -113,6 +113,57 @@ end
     assert.deepEqual(restored.roomSettings.shaderPipeline,frame.roomSettings.shaderPipeline);
     assert.deepEqual(restored.gameSettings.postprocessing,frame.gameSettings.postprocessing);
   }finally{runtime.free();}
+
+  const windRoom=parseScript(`on init
+  set_room_wind(0, 35)
+end
+
+on a
+  local_real.angle = -90.5
+  local_real.strength = 45.5
+  set_room_wind(local_real.angle, local_real.strength)
+end
+
+on b
+  apply_shaders
+    shader("preset:wind", direction: local_real.angle, strength: local_real.strength)
+  end
+end
+`);
+  assert.deepEqual(parseScript(formatScript(windRoom)),windRoom);
+  const windCart=await compileProject(temporary,{project,scripts:new Map([['room:'+project.start,windRoom]]),store});
+  assert.equal(windCart.runtimeAbi,33);
+  const windy=Runtime.from_cartridge(pack(windCart));
+  try{
+    const step=buttons=>{
+      const frame=decodeFrame(windy.step_buttons(buttons));
+      assert.deepEqual(frame.events.filter(event=>event.kind==='script_error'),[]);
+      return frame.roomSettings;
+    };
+    assert.deepEqual(step(0).shader,{kind:'wind',strength:35});
+    const steered=step(16);
+    assert.equal(steered.windDirection,269.5);
+    assert.deepEqual(steered.shader,{kind:'wind',strength:46});
+    const save=windy.save_game();
+    const [pass]=step(32).shaderPipeline;
+    assert.equal(pass.shader,'preset:wind');
+    const uniforms=new Float32Array(Uint32Array.from(pass.uniforms).buffer);
+    assert.equal(uniforms[5],45.5);
+    assert.equal(uniforms[11],-90.5);
+    windy.load_game(save);
+    assert.equal(decodeFrame(windy.snapshot()).roomSettings.windDirection,269.5);
+  }finally{windy.free();}
+
+  const strong=wind_segments(320,180,42,0,100);
+  const rotated=wind_segments(320,180,42,90,100);
+  assert.ok(strong.length>wind_segments(320,180,42,0,25).length);
+  assert.equal(wind_segments(320,180,42,0,0).length,0);
+  for(let i=0;i<strong.length;i+=5){
+    assert.ok(strong[i]-strong[i+2]>0,'a rightward gust trails to the left');
+    assert.ok(rotated[i+1]-rotated[i+3]>0,'a downward gust trails upward');
+    assert.equal(strong[i+4],rotated[i+4]);
+  }
+
   project.shaders.created_shader={title:'Created in Studio',source:'assets/shaders/created_shader.spv',graph};
   const gradientRoom=parseScript(`on init
   set_room_background("#242424")

@@ -131,6 +131,7 @@ const definitions = {
   for_entity_of_type:['entities','For each %1 of type %2 %3',[options('clones',cloneScopes,cloneScopeLabels),input('match'),body('body')]],
   for_entity_with_tag:['entities','For each %1 tagged %2 %3',[options('clones',cloneScopes,cloneScopeLabels),input('match'),body('body')]],
   for_entity_clones_of:['entities','For each direct clone of %1 %2',[input('match'),body('body')]],
+  for_entity_players:['entities','For each player %1',[body('body')],null,'Run once for each connected player entity in this room. Use Current selected entity inside the stack.'],
   if_then:['control','if %1 then %2',[input('condition'),body('body')]],
   while:['control','while %1 %2',[input('condition'),body('body')]],
   wait:['control','Wait %1 ticks',[input('ticks')]],

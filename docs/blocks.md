@@ -73,6 +73,7 @@
 | `set_room_gravity(gravity)` | Set room gravity to gravity | 76 |
 | `set_room_music(sound)` | Set room music to sound | 79 |
 | `set_room_shader(shader, strength)` | Set room shader to shader at strength% strength | 82 |
+| `set_room_wind(direction, strength)` | Set wind direction to direction° at strength% strength | 164 |
 | `set_sprite_rotation(degrees)` | Set sprite rotation to degrees° | 71 |
 | `set_sprite_shadow(placement, opacity)` | Set sprite shadow to placement at opacity% opacity | 87 |
 | `show_inventory()` | Show inventory menu | 57 |

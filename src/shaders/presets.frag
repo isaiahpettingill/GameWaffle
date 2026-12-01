@@ -11,13 +11,37 @@ layout(std140, set = 3, binding = 0) uniform Parameters {
     float spacing;
     float speed;
     vec3 tint;
-    float radius;
+    float radius; // Vignette radius or wind direction in degrees.
     vec2 room_origin;
     vec2 room_resolution;
 } params;
 
 float noise(vec2 p) {
     return fract(sin(dot(p,vec2(12.9898,78.233))) * 43758.5453);
+}
+
+float windCoverage(vec2 position, float amount) {
+    vec2 size = vec2(80.0, 72.0);
+    vec2 cell = floor(position / size);
+    float seed = noise(cell);
+    float time = params.time * params.speed * (0.5 + 0.2 * seed) + seed * 19.0;
+    float phase = fract(time);
+    vec2 gust = cell + vec2(floor(time) * 13.0, 0.0);
+    float variation = noise(gust + vec2(9.0, 41.0));
+    vec2 center = vec2(noise(gust + vec2(4.0, 21.0)), noise(gust + vec2(32.0, 6.0)));
+    float angle = radians(mod(params.radius, 360.0));
+    vec2 direction = vec2(cos(angle), sin(angle));
+    vec2 local = mod(position, size) - size * 0.5 - (center - 0.5) * 8.0;
+    local -= direction * (phase - 0.5) * (15.0 + 15.0 * amount);
+    float halfLength = (8.0 + 7.0 * variation) * (0.65 + 0.35 * amount);
+    float along = dot(local, direction) / halfLength;
+    float taper = max(0.0, 1.0 - abs(along));
+    float bend = taper * (variation - 0.5) * 5.0;
+    float across = dot(local, vec2(-direction.y, direction.x)) - bend;
+    float edge = 1.0 - smoothstep(0.0, 0.35 + 0.75 * taper, abs(across));
+    float fade = smoothstep(0.0, 0.22, phase) * (1.0 - smoothstep(0.57, 1.0, phase));
+    float density = smoothstep(0.0, 0.28, amount * 0.8 + 0.2 - seed);
+    return 0.64 * taper * edge * fade * density;
 }
 
 void main() {
@@ -49,13 +73,15 @@ void main() {
     } else if (params.preset == 7) {
         vec2 delta = room_uv - vec2(0.25,0.27);
         coverage = 0.7 * exp(-600.0 * dot(delta,delta)) + 0.3 * exp(-90.0 * dot(delta,delta));
-    } else if (params.preset >= 8 && params.preset <= 10) {
-        vec2 direction = params.preset == 10 ? vec2(12.0,2.0) : params.preset == 9 ? vec2(-2.0,19.0) : vec2(3.0,6.0);
+    } else if (params.preset >= 8 && params.preset <= 9) {
+        vec2 direction = params.preset == 9 ? vec2(-2.0,19.0) : vec2(3.0,6.0);
         vec2 p = pixel - direction * floor(params.time * params.speed * 12.0);
         vec2 cell = floor(p / 9.0), detail = mod(p,9.0);
         float seed = noise(cell), start = 2.0 + floor(seed * 4.0);
-        coverage = step(0.87,seed) * step(abs(detail.x - start),params.preset == 10 ? 3.0 : 0.5)
+        coverage = step(0.87,seed) * step(abs(detail.x - start),0.5)
             * step(abs(detail.y - start),params.preset == 9 ? 2.0 : 0.5);
+    } else if (params.preset == 10) {
+        coverage = windCoverage(world, amount);
     } else if (params.preset == 11) {
         vec2 offset = 0.33 / max(vec2(1.0), params.resolution);
         vec3 smoothed = 0.25*(texture(screen,uv-offset).rgb+texture(screen,uv+offset).rgb
