@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 pub const MAX_CARTRIDGE: usize = 256 * 1024 * 1024;
 pub const SIGNATURE_SIZE: usize = 96;
-pub const RUNTIME_ABI: u32 = 31;
+pub const RUNTIME_ABI: u32 = 32;
 const MAX_SIMULATION: usize = 32 * 1024 * 1024;
 const MAX_CARD: usize = 2 * 1024 * 1024 + 8192;
 

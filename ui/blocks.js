@@ -5,6 +5,8 @@ import './block-picker.js';
 import {installBlockSelection} from './block-selection.js';
 import {wheelPixels} from './pixel-display.js';
 import {branchBody,branchCondition} from './conditional-block.js';
+import {matchArmBody,matchArmPattern} from './match-block.js';
+import {formatMatchPatterns,formatScript,parseMatchPatterns,parseScript} from '../src/wafflescript.mjs';
 import { Events, Blocks, buttons, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, messageInputs, entityQueries, entityGroups, reporters, gradientCommands, tileCommands, drawingCommands, collectionCommands, commandScopeError, valueInput } from '../src/schema.mjs';
 import {roomShaders} from '../src/room-shaders.mjs';
 import {physicsArgumentDefault} from '../src/physics-units.mjs';
@@ -150,6 +152,9 @@ const collectionScalars=['integer','real','boolean','string'];
 const declarationName=text=>({type:'field_input',name:'name',text});
 const collectionStack=(name,check)=>({type:'input_statement',name,check});
 Blockly.common.defineBlocksWithJsonArray([
+  {type:'waffle_type_decl',message0:'Type %1',style:'collections',args0:[{type:'field_input',name:'declaration',text:'enum Mode { Idle, Moving(integer) }'}]},
+  {type:'waffle_let',message0:'let %1 = %2',style:'control',args0:[{type:'field_input',name:'name',text:'value'},
+    {type:'input_value',name:'value',check:'WaffleValue'}],previousStatement:'waffle',nextStatement:'waffle'},
   {type:'waffle_bind_input',message0:'Input action %1 %2',style:'input',
     args0:[declarationName('jump'),collectionStack('entries','waffle_input_binding')]},
   {type:'waffle_input_binding',message0:'Bind to %1',style:'input',
@@ -522,7 +527,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       block('tick'),block('timer'),block('received_event'),
       block(isTile?'tile_event':isRoom?'room_event':'world_event',{event:isTile?'begin_contact':'start'}),
       ...(!isRoom&&!isTile?[block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
-    control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},
+    control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},block('match'),block('let',null,{value:0}),block('param',{name:'value'}),
       block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait_seconds',null,{seconds:1}),block('wait',null,{ticks:1}),
       ...controlTransfers.map(id=>block(id))],
     input:[...(isGame?[block('bind_input'),block('input_binding'),block('controller_event')]:[]),
@@ -532,6 +537,8 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       block('compare',{operation:'equal'},{left:0,right:0},numericSlot),
       block('boolean_op',{operation:'and'},{left:false,right:false}),block('not',null,{left:false}),
       block('math_unary',{operation:'sin'},{left:{real:45}}),block('math_binary',{operation:'pow'},{left:{real:2},right:{real:2}}),
+      block('arithmetic',{operation:'integer_divide'},{left:5,right:2},numericSlot),
+      block('arithmetic',{operation:'bit_and'},{left:3,right:1},numericSlot),block('bit_not',null,{left:0},numericSlot),
       block('conversion',{operation:'to_real'},{left:0},numericSlot),block('none')],
     motion:isRoom?[]:[block('grounded')],
     combat:isRoom||isGame?[]:[block(isTile?'tile_event':'world_event',{event:'damage'}),block('damage_amount')],
@@ -545,7 +552,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
     shaders:isRoom||isModule?[block('apply_shaders'),...(!isGame?[block('apply_background_shaders')]:[]),block('shader_pass')]:[],
     text:[...(isGame?[block('define_menu'),block('menu_option')]:[]),
       ...(isRoom?[block('room_reading',{actor:'answer'})]:[]),block('localized',{key:''}),block('string')],
-    collections:[...(isGame?[block('object_decl'),block('object_property',null,{default:null}),block('inventory_decl'),
+    collections:[block('type_decl'),block('variant'),...(isGame?[block('object_decl'),block('object_property',null,{default:null}),block('inventory_decl'),
       block('inventory_type'),block('array_decl'),block('properties_decl')]:[]),
       ...Object.entries(collectionReporters).map(([name,[,keys]])=>({
         kind:'block',type:collectionReporterType(name),inputs:keys.includes('index')?{index:slot(1)}:{},
@@ -760,7 +767,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
   }
   const blockToolbox=workspace.getToolbox();
   const roots=new Set([eventBlock,worldHat,roomHat,tileHat,timerHat,inputHat,receivedHat,'waffle_tick','waffle_init','waffle_game_startup','waffle_use','waffle_proc','waffle_fn']);
-  const activeRoot=block=>block.type==='waffle_clone_start'&&!data.roomScript&&!data.tileScript||
+  const activeRoot=block=>block.type==='waffle_type_decl'||block.type==='waffle_clone_start'&&!data.roomScript&&!data.tileScript||
     data.gameScript&&(block.type==='waffle_declare'||block.type===legacyResourceDeclaration||collectionRoots.has(block.type)||configRoots.has(block.type)||block.type===controllerHat)||roots.has(block.type)&&(block.type!==receivedHat||block.getFieldValue('event'));
   let projectKeys=keys;
   const resourceNames=blocks=>blocks.filter(block=>block.type===legacyResourceDeclaration)
@@ -966,6 +973,10 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           }
         }
       }
+      for(const [name,type] of Object.entries(script.types??{})){
+        const declaration=formatScript({types:{[name]:type}}).replace(/\s*\n\s*/g,' ').trim();
+        add('type:'+name,{type:'waffle_type_decl',fields:{declaration}});
+      }
       for(const name of script.imports??[])add('use:'+name,{type:'waffle_use',fields:{name}});
       for(const [name,r] of Object.entries(script.routines??{})){
         const next=r.body && encodeStack(r.body);
@@ -1029,6 +1040,10 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           fields.scope=data.scope; fields.name=data.name;
           value('value',variableDefault(data.scope,op==='change'?1:0));
         }
+        if(op==='let'){
+          fields.name=data.name;
+          value('value',0);
+        }
         if (op==='wait') value('ticks',1);
         if (op==='wait_seconds') value('seconds',1);
         if (op==='while') { value('condition',false); stack('body'); }
@@ -1041,6 +1056,15 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           if(picker&&typeof data.match==='string')inputs.match=referenceSlot(picker,data.match);
           else value('match',data.by==='clones_of'?0:'');
           stack('body');
+        }
+        if(op==='match'){
+          value('subject',0);
+          extraState={arms:data.arms.map((_,index)=>index+1)};
+          for(const [index,arm] of data.arms.entries()){
+            fields[matchArmPattern(index+1)]=formatMatchPatterns(arm.patterns);
+            const body=encodeStack(arm.body??[]);
+            if(body)inputs[matchArmBody(index+1)]={block:body};
+          }
         }
         if(op==='if'){
           const {branches,otherwise}=conditionalBranches(data);
@@ -1090,10 +1114,14 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       else if(op==='apply_shaders'||op==='apply_background_shaders')result.push(decodeShaderPipeline(block,registryData.shaders));
       else if(op==='call')result.push({op,name:field('name'),args:callArguments(block)});
       else if (op==='set' || op==='change') result.push({op,scope:field('scope'),name:field('name'),value:value('value',variableDefault(field('scope'),op==='change'?1:0))});
+      else if(op==='let')result.push({op,name:field('name'),value:value('value',0)});
       else if (op==='wait') result.push({op,ticks:value('ticks',1)});
       else if (op==='wait_seconds') result.push({op,seconds:value('seconds',1)});
       else if (controlTransfers.includes(op)) result.push({op});
       else if (op==='repeat') result.push({op,times:value('times',1),body:stack('body')});
+      else if(op==='match')result.push({op,subject:value('subject',0),arms:block.armIds.map(id=>({
+        patterns:parseMatchPatterns(field(matchArmPattern(id))),body:stack(matchArmBody(id)),
+      }))});
       else if(op==='if'||op==='if_then'){
         const head={op:'if',condition:value('condition',false),body:stack('body')};
         let tail=head;
@@ -1117,7 +1145,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     return result;
   }
   function save() {
-    const events = {}, layout = {}, routines=Object.create(null),imports=[],detached=[];
+    const events = {}, layout = {}, routines=Object.create(null),types=Object.create(null),imports=[],detached=[];
     const defined=Object.fromEntries(['globals','flags','events','constants','resources'].map(kind=>[kind,Object.create(null)]));
     for (const hat of workspace.getTopBlocks(true)) {
       const name=hat.getFieldValue('name'),position=hat.getRelativeToSurfaceXY();
@@ -1127,6 +1155,13 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       }
       if(data.gameScript&&configRoots.has(hat.type)){
         layout[(hat.type==='waffle_bind_input'?'config:':'menu:')+name]=[position.x,position.y];continue;
+      }
+      if(hat.type==='waffle_type_decl'){
+        const entries=Object.entries(parseScript(hat.getFieldValue('declaration')).types??{});
+        if(entries.length!==1)throw Error('Declare one enum or bitflags type per block');
+        const [[id,type]]=entries;
+        if(Object.hasOwn(types,id))throw Error('Duplicate type '+id);
+        types[id]=type;layout['type:'+id]=[position.x,position.y];continue;
       }
       if(hat.type==='waffle_use'){imports.push(name);layout['use:'+name]=[position.x,position.y];continue;}
       if(data.gameScript&&(hat.type==='waffle_declare'||hat.type===legacyResourceDeclaration)){
@@ -1165,7 +1200,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     const savedConstants=data.gameScript?defined.constants:constants;
     const collections=data.gameScript?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
     const hasCollections=collections&&(Object.keys(collections.types).length||Object.keys(collections.arrays).length||Object.keys(collections.inventories).length||collections.game||collections.players);
-    return {events,layout,routines,imports,...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
+    return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
   }
   function editRoutine(id,name,parameters){
     const definition=workspace.getBlockById(id);

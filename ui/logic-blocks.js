@@ -1,10 +1,13 @@
 import { buttons, controlTransfers, readings, realReadings, stringReadings, cloneScopes, entityQueries, entityQueryAliases, entityQueryFor, reporters } from '../src/schema.mjs';
-import { binaryMath, scopes, unaryMath } from '../src/script.mjs';
+import { binaryMath, integerBinary, scopes, unaryMath } from '../src/script.mjs';
+import {formatScriptValue,parseScriptValue} from '../src/wafflescript.mjs';
 
 const prefix = 'waffle_';
 export const argumentInput=index=>'arg'+index;
 const operatorLabels = {
   add: '+', subtract: '−', multiply: '×', divide: '÷', remainder: 'remainder',
+  bit_and:'bitwise AND (&)',bit_or:'bitwise OR (|)',bit_xor:'bitwise XOR (^)',bit_not:'bitwise NOT (~)',
+  shift_left:'shift left (<<)',shift_right:'shift right (>>)',integer_divide:'integer divide (//)',
   equal: '=', not_equal: '≠', less: '<', less_equal: '≤', greater: '>', greater_equal: '≥', and: 'and', or: 'or',
   sqrt: 'square root', abs: 'absolute value', sin: 'sin (°)', cos: 'cos (°)', tan: 'tan (°)',
   asin: 'asin → °', acos: 'acos → °', atan: 'atan → °', atan2: 'atan2 → °',
@@ -12,7 +15,7 @@ const operatorLabels = {
   to_real: 'integer → real', to_integer: 'to integer',
   floor: 'floor → integer', ceil: 'ceiling → integer', round: 'round → integer', trunc: 'truncate → integer',
 };
-const arithmetic = ['add', 'subtract', 'multiply', 'divide', 'remainder'];
+const arithmetic = ['add', 'subtract', 'multiply', 'divide', 'remainder', ...integerBinary];
 const comparisons = ['equal', 'not_equal', 'less', 'less_equal', 'greater', 'greater_equal'];
 const booleanOperators = ['and', 'or'];
 const conditions = ['grounded','moving','is_player','is_clone'];
@@ -115,6 +118,8 @@ const definitions = {
   arithmetic:['operators','%1 %2 %3',binary(arithmetic),'value'],
   compare:['operators','%1 %2 %3',binary(comparisons),'condition'],
   boolean_op:['operators','%1 %2 %3',binary(booleanOperators),'condition'],
+  variant:['collections','Type member %1',[text('value','Mode::Idle')],'value'],
+  bit_not:['operators','bitwise NOT (~) %1',[input('left')],'value'],
   math_unary:['operators','%1 of %2',[options('operation',unaryMath.filter(op=>!conversions.includes(op)),operatorLabels),input('left')],'value'],
   math_binary:['operators','%1 of %2 and %3',[options('operation',binaryMath,operatorLabels),input('left'),input('right')],'value'],
   conversion:['operators','%1 %2',[options('operation',conversions,operatorLabels),input('left')],'value'],
@@ -195,6 +200,11 @@ export function readValue(block) {
       return {call:field('name'),args:block.parameters.map((_,index)=>child(argumentInput(index)))};
     }
     case 'param': return {param:field('name')};
+    case 'variant': {
+      const value=parseScriptValue(field('value'));
+      if(!value?.variant)throw Error('Use Type::Member or Type::Variant(arguments)');
+      return value;
+    }
     case 'player': return Number(field('value'));
     case 'none':return null;
     case 'grounded': return {actor:'grounded'};
@@ -235,6 +245,7 @@ export function readValue(block) {
     case 'room_reading':
     case 'actor':return {actor:field('actor')};
     case 'button': return {button:field('button')};
+    case 'bit_not': return {calc:'bit_not',left:child('left')};
     case 'arithmetic':
     case 'compare':
     case 'boolean_op':
@@ -263,6 +274,7 @@ export function writeValue(value,imports) {
   if(value.pressed)return {type:prefix+'pressed',fields:{pressed:value.pressed}};
   if(value.released)return {type:prefix+'released',fields:{released:value.released}};
   if(value.action)return {type:prefix+'action',fields:{action:value.action}};
+  if(value.variant)return {type:prefix+'variant',fields:{value:formatScriptValue(value)}};
   if(value.param)return {type:prefix+'param',fields:{name:value.param}};
   if(value.constant!=null)return {type:prefix+'constant',fields:{name:value.constant}};
   if(value.call){
@@ -313,6 +325,7 @@ export function writeValue(value,imports) {
   if(value.calc==='add' && [value.left,value.right].some(operand=>typeof operand==='string'||operand?.text!==undefined||operand?.scope?.endsWith('_string')))
     return {type:prefix+'join',inputs:{left:child(value.left),right:child(value.right)}};
   if (value.calc === 'not') return {type:prefix+'not',inputs:{left:child(value.left)}};
+  if(value.calc==='bit_not')return {type:prefix+'bit_not',inputs:{left:numericInput(value.left)}};
   const type=arithmetic.includes(value.calc)?'arithmetic':comparisons.includes(value.calc)?'compare':
     booleanOperators.includes(value.calc)?'boolean_op':'calc';
   return {type:prefix+type,fields:{operation:value.calc},inputs:{left:child(value.left),right:child(value.right)}};
@@ -331,4 +344,4 @@ export function numericSlot(value,fallback,imports){
   return state;
 }
 
-export const logicStatements = new Set(['if','while','repeat','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);
+export const logicStatements = new Set(['if','match','let','while','repeat','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);

@@ -104,16 +104,20 @@ impl Network {
                 }
             }
             let connected = (1 << (n + 1)) - 1;
+            let mut handshake = [0; 5];
+            handshake[..4].copy_from_slice(&seed.to_le_bytes());
+            handshake[4] = connected;
             for peer in &mut peers {
-                peer.write_all(&seed.to_le_bytes())?;
-                peer.write_all(&[connected])?;
+                peer.write_all(&handshake)?;
             }
             Ok((Self::Host(peers), seed, connected))
         } else {
             let mut peer = TcpStream::connect(address)?;
             configure(&peer)?;
-            peer.write_all(PROTOCOL)?;
-            peer.write_all(&signature)?;
+            let mut handshake = [0; PROTOCOL.len() + 96];
+            handshake[..PROTOCOL.len()].copy_from_slice(PROTOCOL);
+            handshake[PROTOCOL.len()..].copy_from_slice(&signature);
+            peer.write_all(&handshake)?;
             peer.set_read_timeout(Some(Duration::from_secs(120)))?;
             let mut seed = [0; 4];
             peer.read_exact(&mut seed)?;

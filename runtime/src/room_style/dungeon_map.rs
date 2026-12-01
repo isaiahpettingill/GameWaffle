@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 const OPPOSITE: [usize; 4] = [1, 0, 3, 2];
 
@@ -95,6 +96,15 @@ impl DungeonMap {
         };
         map.rooms[0] = Some(root.into());
         let clearance = player_clearance(game, &game.rooms[root]);
+        let mut connections = HashMap::new();
+        let room_ids: BTreeMap<_, _> = std::iter::once(root)
+            .chain(candidates.iter().flat_map(|candidate| candidate.rooms.iter().map(String::as_str)))
+            .enumerate().map(|(number, name)| (name, number)).collect();
+        let mut portal = |from: &str, to: &str, side| {
+            *connections.entry((room_ids[from], room_ids[to], side)).or_insert_with(|| {
+                match_air(&game.rooms[from], &game.rooms[to], side, clearance)
+            })
+        };
         let mut frontier = vec![(0, 0), (0, 1), (0, 2), (0, 3)];
         let mut random = roll(seed, root, 0, b"dungeon").max(1);
         while !frontier.is_empty() {
@@ -103,11 +113,11 @@ impl DungeonMap {
             let Some(target) = adjacent(index, cols, rows, side) else {
                 continue;
             };
-            let source = &game.rooms[map.rooms[index].as_ref().unwrap()];
+            let source = map.rooms[index].as_deref().unwrap();
             if let Some(room) = &map.rooms[target] {
                 if !branches && map.links[index][side].is_none() {
                     if let Some((opening, offset)) =
-                        match_air(source, &game.rooms[room], side, clearance)
+                        portal(source, room, side)
                     {
                         map.connect(index, side, target, opening, offset);
                     }
@@ -121,8 +131,7 @@ impl DungeonMap {
                         .rooms
                         .iter()
                         .filter_map(|id| {
-                            match_air(source, &game.rooms[id], side, clearance)
-                                .map(|portal| (id, portal))
+                            portal(source, id, side).map(|portal| (id, portal))
                         })
                         .collect();
                     (!variants.is_empty()).then_some((candidate.weight, variants))

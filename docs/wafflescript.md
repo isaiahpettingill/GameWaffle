@@ -320,6 +320,64 @@ In new projects, `apply_gravity` is an error if the entity explicitly selects **
 
 Existing projects keep their original behavior. To adopt these rules in an existing or hand-authored project, set `"physicsModel": "collider"` in the project file and resolve any conflicting properties. This does not change the project's units.
 
+### Match
+
+Use `match` to choose one stack of commands based on a value. The value is evaluated once. Arms run in order, and only the first matching arm runs. Patterns can be integer, real, boolean, or string literals, or `const.name`. A pattern must have the same type as the value. Separate alternatives with `|`. An optional `_` arm must come last and runs if nothing else matches.
+
+```wafflescript
+on tick
+  match global.mode {
+    0 => {
+      show_menu("title")
+    },
+    1 | 2 => {
+      change global.elapsed by 1
+    },
+    _ => {
+      return
+    },
+  }
+end
+```
+
+In Blockly, open **Control → Match**. Connect the value, use **+** to add an arm, edit its pattern, and attach its command stack. Match is a statement, not an expression. It does not add a runtime ABI requirement.
+
+### Bitwise operations and integer division
+
+Use `&`, `|`, `^`, and `~` for bitwise AND, OR, XOR, and NOT. `<<` shifts left; `>>` is a signed right shift. Shift counts must be from 0 to 8191. Integers can be written in decimal, hexadecimal (`0xff`), or binary (`0b0110`). `//` explicitly divides integers and rounds toward zero: `-17 // 3` is `-5`. Division by zero with `//` reports a script error. The existing `/` operator keeps its behavior.
+
+`bitflags` declares named integer masks. The first member is 1, the second is 2, the third is 4, and so on. Combine them with `|`, test them with `&`, and clear bits with `& ~mask`.
+
+```wafflescript
+bitflags Ability { Jump, Dash, Swim }
+
+on init
+  global.abilities = Ability::Jump | Ability::Dash
+end
+```
+
+### Stack enums
+
+Declare an enum at the top level of a script. Variants can hold up to eight integer, real, or boolean fields. Use a `let` binding or a direct `match` subject for a variant. The compiler reserves VM registers for the tag and payload, so constructing and matching a variant does not allocate an object. These locals are immutable and stay in their lexical block. They are not global properties or collection elements. Pending script locals survive save and load.
+
+```wafflescript
+enum Move { Idle, Dash(integer, boolean) }
+
+on tick
+  let next_move = Move::Dash(120, true)
+  match next_move {
+    Move::Idle => { return },
+    Move::Dash(speed, active) => {
+      if active then
+        walk(speed)
+      end
+    },
+  }
+end
+```
+
+Use `_` to ignore a payload field. To combine enum patterns with `|`, omit bindings in every alternative (use `_` for each payload field). In Blockly, **Collections → Type** declares an enum or bitflags group. **Type member**, **let**, and **Match** work with those declarations. Bitwise operations, `//`, and stack locals require ABI 32 when used. Unused declarations and named masks alone do not require it.
+
 ### Early exits and loops
 
 Use **Return** in **Control** to exit the current event or procedure. When a procedure returns, its caller continues at the next statement. In a `repeat` or `while` loop, **Break** exits the nearest loop and **Continue** skips to its next iteration. In a counted loop, a skipped iteration still counts toward the total.

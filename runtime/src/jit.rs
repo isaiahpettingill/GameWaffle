@@ -6,7 +6,7 @@ pub const SUPPORTED: bool = cfg!(any(
         any(target_os = "linux", target_os = "macos", target_os = "windows")),
 ));
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     Add,
     Subtract,
@@ -38,6 +38,23 @@ pub enum Step {
         rhs: u16,
         op: Op,
     },
+}
+
+#[derive(Clone, Copy)]
+struct MathPair {
+    dst: [u16; 2],
+    lhs: [u16; 2],
+    rhs: [u16; 2],
+    op: Op,
+}
+
+fn math_pair(steps: &[Step]) -> Option<MathPair> {
+    let [Step::Math { dst: a, lhs: l0, rhs: r0, op },
+         Step::Math { dst: b, lhs: l1, rhs: r1, op: next }, ..] = *steps else { return None; };
+    // Both lanes read before either writes. Preserve the sequential result and
+    // leave division scalar because it has a language-specific zero divisor rule.
+    (op == next && op != Op::Divide && a != b && a != l1 && a != r1)
+        .then_some(MathPair { dst: [a, b], lhs: [l0, l1], rhs: [r0, r1], op })
 }
 
 pub struct Region {
@@ -78,6 +95,18 @@ impl Region {
         }
     }
 
+    fn compile_cached(&self, cache: &mut Cache) {
+        if let Some(code) = cache.kernels.get(&self.signature) {
+            let _ = self.compiled.set(Some(Rc::clone(code)));
+        } else {
+            let compiled = backend::Code::compile(&self.steps).map(Rc::new);
+            if let Some(code) = &compiled && cache.kernels.len() < 256 {
+                cache.kernels.insert(self.signature.clone(), Rc::clone(code));
+            }
+            let _ = self.compiled.set(compiled);
+        }
+    }
+
     pub fn run(&self, registers: &mut [f64; 64], cache: &mut Cache) -> bool {
         if let Some(compiled) = self.compiled.get() {
             return compiled.as_ref().is_some_and(|code| code.run(registers));
@@ -88,21 +117,41 @@ impl Region {
             self.hits.set(hits + 1);
             return false;
         }
-        if let Some(code) = cache.kernels.get(&self.signature) {
-            let _ = self.compiled.set(Some(Rc::clone(code)));
-        } else if std::mem::take(&mut cache.compile_available) {
-            let compiled = backend::Code::compile(&self.steps).map(Rc::new);
-            if let Some(code) = &compiled && cache.kernels.len() < 256 {
-                cache.kernels.insert(self.signature.clone(), Rc::clone(code));
-            }
-            let _ = self.compiled.set(compiled);
+        if cache.kernels.contains_key(&self.signature) || std::mem::take(&mut cache.compile_available) {
+            self.compile_cached(cache);
         }
         self.compiled.get().and_then(Option::as_ref)
             .is_some_and(|code| code.run(registers))
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+const STARTUP_REGIONS: usize = 256;
+const STARTUP_STEPS: usize = 8192;
+
+pub fn warm_start<'a>(regions: impl Iterator<Item = &'a Region> + Clone, _aot: &[u8]) -> Cache {
+    let mut cache = Cache::default();
+    if !SUPPORTED { return cache; }
+    #[cfg(target_arch = "wasm32")]
+    if !_aot.is_empty() && use_precompiled(_aot, regions.clone()) {
+        return cache;
+    }
+    let mut consumed = 0;
+    let plan = regions.take(STARTUP_REGIONS).take_while(|region| {
+        consumed += region.steps.len();
+        consumed <= STARTUP_STEPS
+    });
+    let (kernels, plan) = ordered_kernels(plan);
+    if let Some(codes) = backend::Code::compile_batch(&kernels) {
+        let codes: Vec<_> = codes.into_iter().map(Rc::new).collect();
+        for (region, index) in plan {
+            let code = &codes[index];
+            cache.kernels.entry(region.signature.clone()).or_insert_with(|| Rc::clone(code));
+            let _ = region.compiled.set(Some(Rc::clone(code)));
+        }
+    }
+    cache
+}
+
 fn ordered_kernels<'a>(regions: impl Iterator<Item = &'a Region>) -> (Vec<&'a [Step]>, Vec<(&'a Region, usize)>) {
     let mut indices = HashMap::new();
     let mut kernels = Vec::new();
@@ -124,14 +173,14 @@ pub fn precompile<'a>(regions: impl Iterator<Item = &'a Region>) -> Vec<u8> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn use_precompiled<'a>(module: &[u8], regions: impl Iterator<Item = &'a Region>) {
+fn use_precompiled<'a>(module: &[u8], regions: impl Iterator<Item = &'a Region>) -> bool {
     let (kernels, plan) = ordered_kernels(regions);
-    if let Some(codes) = backend::Code::install(module, kernels.len()) {
-        let codes: Vec<_> = codes.into_iter().map(Rc::new).collect();
-        for (region, index) in plan {
-            let _ = region.compiled.set(Some(Rc::clone(&codes[index])));
-        }
+    let Some(codes) = backend::Code::install(module, kernels.len()) else { return false; };
+    let codes: Vec<_> = codes.into_iter().map(Rc::new).collect();
+    for (region, index) in plan {
+        let _ = region.compiled.set(Some(Rc::clone(&codes[index])));
     }
+    true
 }
 
 #[cfg(all(
@@ -139,34 +188,60 @@ pub fn use_precompiled<'a>(module: &[u8], regions: impl Iterator<Item = &'a Regi
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod backend {
-    use super::{Op, Step};
+    use super::{Op, Step, math_pair};
     use cranelift_codegen::ir::{
         AbiParam, Function, InstBuilder, MemFlagsData, UserFuncName, condcodes::FloatCC, types,
     };
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_jit::{JITBuilder, JITModule};
-    use cranelift_module::{Linkage, Module, default_libcall_names};
+    use cranelift_module::{FuncId, Module, default_libcall_names};
+    use std::rc::Rc;
 
     type Run = unsafe extern "C" fn(*mut f64) -> i32;
 
+    struct ModuleMemory(Option<JITModule>);
+
+    impl Drop for ModuleMemory {
+        fn drop(&mut self) {
+            if let Some(module) = self.0.take() {
+                // No callable code survives the final owner of this module.
+                unsafe { module.free_memory() };
+            }
+        }
+    }
+
     pub struct Code {
         run: Run,
-        module: Option<JITModule>,
+        _memory: Rc<ModuleMemory>,
     }
 
     impl Code {
         pub fn compile(steps: &[Step]) -> Option<Self> {
-            let jit =
-                JITBuilder::with_flags(&[("opt_level", "speed")], default_libcall_names()).ok()?;
-            let mut module = JITModule::new(jit);
+            Self::compile_batch(&[steps])?.pop()
+        }
+
+        pub fn compile_batch(kernels: &[&[Step]]) -> Option<Vec<Self>> {
+            if kernels.is_empty() { return Some(Vec::new()); }
+            let jit = JITBuilder::with_flags(&[("opt_level", "speed")], default_libcall_names()).ok()?;
+            let mut memory = ModuleMemory(Some(JITModule::new(jit)));
+            let module = memory.0.as_mut()?;
+            let ids: Vec<_> = kernels.iter().map(|steps| Self::define_kernel(module, steps)).collect::<Option<_>>()?;
+            module.finalize_definitions().ok()?;
+            let memory = Rc::new(memory);
+            Some(ids.into_iter().map(|id| {
+                let pointer = memory.0.as_ref().unwrap().get_finalized_function(id);
+                let run = unsafe { std::mem::transmute::<*const u8, Run>(pointer) };
+                Self { run, _memory: Rc::clone(&memory) }
+            }).collect())
+        }
+
+        fn define_kernel(module: &mut JITModule, steps: &[Step]) -> Option<FuncId> {
             let mut signature = module.make_signature();
             signature
                 .params
                 .push(AbiParam::new(module.target_config().pointer_type()));
             signature.returns.push(AbiParam::new(types::I32));
-            let id = module
-                .declare_function("waffle_numeric", Linkage::Local, &signature)
-                .ok()?;
+            let id = module.declare_anonymous_function(&signature).ok()?;
             let mut context = module.make_context();
             context.func =
                 Function::with_name_signature(UserFuncName::user(0, id.as_u32()), signature);
@@ -180,7 +255,38 @@ mod backend {
             let mut values = [None; 64];
             let mut valid = builder.ins().iconst(types::I8, 1);
             let limit = builder.ins().f64const(f64::MAX);
-            for &step in steps {
+            let mut remaining = steps;
+            while let Some((&step, tail)) = remaining.split_first() {
+                if let Some(pair) = math_pair(remaining) {
+                    let mut vector = |lanes: [u16; 2]| {
+                        if lanes[1] == lanes[0] + 1 && lanes.iter().all(|lane| values[*lane as usize].is_none()) {
+                            return builder.ins().load(types::F64X2, MemFlagsData::new().with_notrap(), memory, i32::from(lanes[0]) * 8);
+                        }
+                        let [lo, hi] = lanes.map(|reg| *values[reg as usize].get_or_insert_with(|| {
+                            builder.ins().load(types::F64, MemFlagsData::trusted(), memory, i32::from(reg) * 8)
+                        }));
+                        let splat = builder.ins().splat(types::F64X2, lo);
+                        builder.ins().insertlane(splat, hi, 1u8)
+                    };
+                    let lhs = vector(pair.lhs);
+                    let rhs = vector(pair.rhs);
+                    let result = match pair.op {
+                        Op::Add => builder.ins().fadd(lhs, rhs),
+                        Op::Subtract => builder.ins().fsub(lhs, rhs),
+                        Op::Multiply => builder.ins().fmul(lhs, rhs),
+                        Op::Divide => unreachable!(),
+                    };
+                    for (lane, dst) in pair.dst.into_iter().enumerate() {
+                        let value = builder.ins().extractlane(result, lane as u8);
+                        let magnitude = builder.ins().fabs(value);
+                        let finite = builder.ins().fcmp(FloatCC::LessThanOrEqual, magnitude, limit);
+                        valid = builder.ins().band(valid, finite);
+                        values[dst as usize] = Some(value);
+                    }
+                    remaining = &tail[1..];
+                    continue;
+                }
+                remaining = tail;
                 let (dst, result) = match step {
                     Step::Real { dst, value } => (dst, builder.ins().f64const(value)),
                     Step::Math { dst, lhs, rhs, op } => {
@@ -233,14 +339,7 @@ mod backend {
             builder.ins().return_(&[valid]);
             builder.finalize(module.target_config());
             module.define_function(id, &mut context).ok()?;
-            module.finalize_definitions().ok()?;
-            // The generated function has Run's ABI and lives as long as the module.
-            let run =
-                unsafe { std::mem::transmute::<*const u8, Run>(module.get_finalized_function(id)) };
-            Some(Self {
-                module: Some(module),
-                run,
-            })
+            Some(id)
         }
 
         pub fn run(&self, registers: &mut [f64; 64]) -> bool {
@@ -249,19 +348,11 @@ mod backend {
         }
     }
 
-    impl Drop for Code {
-        fn drop(&mut self) {
-            if let Some(module) = self.module.take() {
-                // No generated code escapes Code or remains active during its destruction.
-                unsafe { module.free_memory() };
-            }
-        }
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod backend {
-    use super::{Op, Step};
+    use super::{Op, Step, math_pair};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(inline_js = r#"
@@ -324,10 +415,51 @@ export function waffleRemoveKernel(index, table) {
         body.extend(value.to_le_bytes());
     }
 
-    fn encode_body(steps: &[Step]) -> Vec<u8> {
-        // One f64 temporary for checking each result before continuing.
-        let mut body = vec![1, 1, 0x7c];
-        for &step in steps {
+    fn checked_store(body: &mut Vec<u8>, dst: u16) {
+        // If abs(result) <= MAX is false, return zero and replay in the VM.
+        body.extend([0x22, 1, 0x99]);
+        float_constant(body, f64::MAX);
+        body.extend([0x65, 0x45, 0x04, 0x40, 0x41, 0, 0x0f, 0x0b]);
+        body.extend([0x20, 0, 0x20, 1, 0x39, 3]);
+        unsigned(usize::from(dst) * 8, body);
+    }
+
+    fn encode_body(steps: &[Step], simd: bool) -> Vec<u8> {
+        let vector = simd && steps.windows(2).any(|pair| math_pair(pair).is_some());
+        let mut body = if vector { vec![2, 1, 0x7c, 1, 0x7b] } else { vec![1, 1, 0x7c] };
+        let mut remaining = steps;
+        while let Some((&step, tail)) = remaining.split_first() {
+            if vector && let Some(pair) = math_pair(remaining) {
+                for [lo, hi] in [pair.lhs, pair.rhs] {
+                    if hi == lo + 1 {
+                        body.extend([0x20, 0, 0xfd, 0, 3]); // v128.load align=8
+                        unsigned(usize::from(lo) * 8, &mut body);
+                    } else {
+                        load(&mut body, lo);
+                        body.extend([0xfd, 0x14]); // f64x2.splat
+                        load(&mut body, hi);
+                        body.extend([0xfd, 0x22, 1]); // f64x2.replace_lane 1
+                    }
+                }
+                body.extend([0xfd, match pair.op {
+                    Op::Add => 0xf0, Op::Subtract => 0xf1, Op::Multiply => 0xf2, Op::Divide => unreachable!(),
+                }, 0x01, 0x22, 2, 0xfd, 0xec, 0x01]); // vector math; local.tee 2; f64x2.abs
+                float_constant(&mut body, f64::MAX);
+                body.extend([0xfd, 0x14, 0xfd, 0x4b, 0xfd, 0xc3, 0x01]); // splat; le; i64x2.all_true
+                body.extend([0x45, 0x04, 0x40, 0x41, 0, 0x0f, 0x0b]);
+                if pair.dst[1] == pair.dst[0] + 1 {
+                    body.extend([0x20, 0, 0x20, 2, 0xfd, 0x0b, 3]); // v128.store align=8
+                    unsigned(usize::from(pair.dst[0]) * 8, &mut body);
+                } else {
+                    for (lane, dst) in pair.dst.into_iter().enumerate() {
+                        body.extend([0x20, 0, 0x20, 2, 0xfd, 0x21, lane as u8, 0x39, 3]);
+                        unsigned(usize::from(dst) * 8, &mut body);
+                    }
+                }
+                remaining = &tail[1..];
+                continue;
+            }
+            remaining = tail;
             let dst = match step {
                 Step::Real { dst, value } => {
                     body.extend([0x20, 0]); // local.get ptr
@@ -351,12 +483,8 @@ export function waffleRemoveKernel(index, table) {
                         float_constant(&mut body, 0.0);
                         body.extend([0x61, 0x1b]); // f64.eq; select zero when the divisor is zero
                     }
-                    // If abs(result) <= MAX is false, return zero and replay in the VM.
-                    body.extend([0x22, 1, 0x99]);
-                    float_constant(&mut body, f64::MAX);
-                    body.extend([0x65, 0x45, 0x04, 0x40, 0x41, 0, 0x0f, 0x0b]);
-                    body.extend([0x20, 0, 0x20, 1]);
-                    dst
+                    checked_store(&mut body, dst);
+                    continue;
                 }
             };
             body.extend([0x39, 3]); // f64.store align=8
@@ -367,6 +495,10 @@ export function waffleRemoveKernel(index, table) {
     }
 
     pub fn encode_module(kernels: &[&[Step]]) -> Vec<u8> {
+        encode(kernels, true)
+    }
+
+    fn encode(kernels: &[&[Step]], simd: bool) -> Vec<u8> {
         let mut module = b"\0asm\x01\0\0\0".to_vec();
         section(&mut module, 1, &[1, 0x60, 1, 0x7f, 1, 0x7f]); // (i32) -> i32
         section(&mut module, 2, b"\x01\x03env\x06memory\x02\0\0");
@@ -384,7 +516,7 @@ export function waffleRemoveKernel(index, table) {
             exports.extend(name.bytes());
             exports.push(0);
             unsigned(index, &mut exports);
-            let body = encode_body(steps);
+            let body = encode_body(steps, simd);
             unsigned(body.len(), &mut code);
             code.extend(body);
         }
@@ -395,7 +527,14 @@ export function waffleRemoveKernel(index, table) {
 
     impl Code {
         pub fn compile(steps: &[Step]) -> Option<Self> {
-            Self::install(&encode_module(&[steps]), 1)?.pop()
+            Self::compile_batch(&[steps])?.pop()
+        }
+
+        pub fn compile_batch(kernels: &[&[Step]]) -> Option<Vec<Self>> {
+            if kernels.is_empty() { return Some(Vec::new()); }
+            let count = kernels.len();
+            Self::install(&encode_module(kernels), count)
+                .or_else(|| Self::install(&encode(kernels, false), count))
         }
 
         pub fn install(module: &[u8], count: usize) -> Option<Vec<Self>> {
@@ -439,6 +578,10 @@ mod backend {
         pub fn compile(_: &[Step]) -> Option<Self> {
             None
         }
+
+        pub fn compile_batch(_: &[&[Step]]) -> Option<Vec<Self>> {
+            None
+        }
         pub fn run(&self, _: &mut [f64; 64]) -> bool {
             false
         }
@@ -452,6 +595,24 @@ mod backend {
 ))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_batch_vectorizes_independent_lanes_without_reordering_dependencies() {
+        let math = |dst, lhs, rhs, op| Step::Math { dst, lhs, rhs, op };
+        let independent = [math(4,0,2,Op::Add), math(5,1,3,Op::Add)];
+        let dependent = [math(4,0,2,Op::Add), math(5,4,3,Op::Add)];
+        assert!(math_pair(&independent).is_some());
+        assert!(math_pair(&dependent).is_none());
+        let mut batch = backend::Code::compile_batch(&[&independent, &dependent]).unwrap();
+        let second = batch.pop().unwrap();
+        let mut registers = [0.;64];
+        registers[..4].copy_from_slice(&[1., 2., 3., 4.]);
+        assert!(batch[0].run(&mut registers));
+        assert_eq!(registers[4..6], [4., 6.]);
+        drop(batch);
+        assert!(second.run(&mut registers));
+        assert_eq!(registers[4..6], [4., 8.]);
+    }
 
     #[test]
     fn generated_native_code_calculates_reals_and_detects_nonfinite_intermediates() {

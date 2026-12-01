@@ -120,9 +120,8 @@ pub struct Program {
     regions: Vec<jit::Region>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl Program {
-    pub(crate) fn numeric_regions(&self) -> impl Iterator<Item = &jit::Region> {
+    pub(crate) fn numeric_regions(&self) -> impl Iterator<Item = &jit::Region> + Clone {
         self.regions.iter()
     }
 }
@@ -190,12 +189,12 @@ impl Program {
         }
         let mut code = Vec::new();
         let mut opcodes = Vec::new();
-        let mut positions = BTreeMap::new();
+        let mut positions = vec![u32::MAX; raw.b.len() + 1];
         let mut jumps = Vec::new();
         let mut registers = 0;
         let mut pc = 0;
         while pc < raw.b.len() {
-            positions.insert(pc, code.len());
+            positions[pc] = code.len() as u32;
             let opcode = raw.b[pc];
             pc += 1;
             let layout = match opcode {
@@ -331,7 +330,7 @@ impl Program {
                     b'o' if opcode == 157 => index < 9,
                     b'o' if opcode == 126 => index < 6,
                     b'o' if opcode == 49 => matches!(index, 20 | 21 | 22 | 33 | 37),
-                    b'o' => index < 34,
+                    b'o' => index < 42,
                     _ => true,
                 };
                 if !valid {
@@ -351,13 +350,11 @@ impl Program {
                 _ => {}
             }
         }
-        positions.insert(pc, code.len());
+        positions[pc] = code.len() as u32;
         for (index, operand) in jumps {
             let target = &mut code[index].args[operand];
-            *target = *positions
-                .get(&usize::from(*target))
-                .ok_or("Jump target is outside an instruction boundary")?
-                as u16;
+            *target = positions.get(usize::from(*target)).and_then(|&position| u16::try_from(position).ok())
+                .ok_or("Jump target is outside an instruction boundary")?;
         }
         for pc in 0..code.len().saturating_sub(3) {
             if opcodes[pc..pc+4]!=[11,10,13,12] {continue;}
@@ -1207,6 +1204,10 @@ fn store(i: &Instruction, m: &mut Machine, cx: &mut Context<'_>) -> Result<(), &
 
 fn calculate(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<(), &'static str> {
     let [dest, op, a, b, ..] = i.args;
+    if op == 41 {
+        m.registers[dest as usize] = m.registers[a as usize].clone();
+        return Ok(());
+    }
     let a = &m.registers[a as usize];
     let b = &m.registers[b as usize];
     if op == 4 && b.zero() {
@@ -1214,6 +1215,8 @@ fn calculate(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<()
     }
     let value = match (op, a, b) {
         (_, Value::Text(a), Value::Text(b)) => match op {
+            0 if a.is_empty() => Value::Text(Rc::clone(b)),
+            0 if b.is_empty() => Value::Text(Rc::clone(a)),
             0 if a.len() + b.len() <= 4096 => Value::Text(Rc::from(format!("{a}{b}"))),
             0 => return Err("String exceeds 4096 bytes"),
             5 => Value::from(i64::from(a == b)),
@@ -1504,6 +1507,15 @@ fn calculate_integer(op: u16, a: &Value, b: &Value) -> Result<Value, &'static st
     if op == 3 && b.zero() {
         return Ok(Value::Small(0));
     }
+    if op == 40 && b.zero() {
+        return Err("Integer division by zero");
+    }
+    let shift = if matches!(op, 38 | 39) {
+        match b {
+            Value::Small(count) if (0..INTEGER_BITS as i64).contains(count) => *count as usize,
+            _ => return Err("Shift count must be from 0 to 8191"),
+        }
+    } else { 0 };
     if let (Value::Small(a), Value::Small(b)) = (a, b) {
         let small = match op {
             0 => a.checked_add(*b),
@@ -1523,6 +1535,14 @@ fn calculate_integer(op: u16, a: &Value, b: &Value) -> Result<Value, &'static st
             14 => Some(*a.min(b)),
             15 => Some(*a.max(b)),
             16 => a.checked_abs(),
+            34 => Some(*a & *b),
+            35 => Some(*a | *b),
+            36 => Some(*a ^ *b),
+            37 => Some(!*a),
+            38 if shift < 64 => i64::try_from(i128::from(*a) << shift).ok(),
+            38 => None,
+            39 => Some(*a >> shift.min(63)),
+            40 => a.checked_div(*b),
             _ => return Err("Operation requires real operands"),
         };
         if let Some(value) = small {
@@ -1549,6 +1569,13 @@ fn calculate_integer(op: u16, a: &Value, b: &Value) -> Result<Value, &'static st
         14 => a.min(b),
         15 => a.max(b),
         16 => num_traits::Signed::abs(&a),
+        34 => a & b,
+        35 => a | b,
+        36 => a ^ b,
+        37 => !a,
+        38 => a << shift,
+        39 => a >> shift,
+        40 => a / b,
         _ => return Err("Operation requires real operands"),
     };
     if value.bits() > INTEGER_BITS {

@@ -50,7 +50,7 @@ const open=bytes=>Runtime.from_cartridge_with_aot(cart,bytes,undefined,undefined
 const compiled=open(aot), interpreted=open(new Uint8Array());
 const incompatible=aot.slice();incompatible[version.length]^=1;
 try{
-  assert.equal(interpreted.jit_executions(),0);
+  assert.equal(interpreted.jit_executions(),1,'Compile eligible regions at startup without an AOT companion');
   assert.equal(compiled.jit_executions(),1,'Use compiled code during game startup');
   interpreted.set_jit_enabled(false);
   for(let i=0;i<40;i++){
@@ -61,7 +61,7 @@ try{
   assert.deepEqual(decodeSave(compiled.save_game()),decodeSave(interpreted.save_game()));
   for(const invalid of [incompatible,aot.slice(0,headerLength+3)]){
     const fallback=open(invalid);
-    try{assert.equal(fallback.jit_executions(),0);fallback.advance_buttons(0,1);}
+    try{assert.equal(fallback.jit_executions(),1);fallback.advance_buttons(0,1);}
     finally{fallback.free();}
   }
 }finally{compiled.free();interpreted.free();}

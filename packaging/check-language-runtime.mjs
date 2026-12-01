@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {compileProject} from '../src/compiler.mjs';
+import {decodeCbor} from '../src/cartridge.mjs';
+import {decodeFrame} from '../src/frame.mjs';
+import {pack} from '../src/pack.mjs';
+import {formatScript,parseScript} from '../src/wafflescript.mjs';
+import {Runtime,compile_aot_scripts,initSync} from '../web-built/runtime/runtime.js';
+
+initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
+const project={name:'Language runtime',start:'one',rooms:{one:{cols:16,rows:12,entities:[],layers:[]}}};
+const compile=source=>compileProject('demo',{project,scripts:new Map([['game',parseScript(source)]])});
+const run=compiled=>Runtime.from_cartridge(pack(compiled));
+const globals=runtime=>decodeCbor(runtime.inspect_actor(0)).globals;
+const source=`enum State { Idle, Moving(integer, real, boolean) }
+bitflags Traits { Visible, Jumping, Moving }
+on tick
+  global.mask = Traits::Visible | Traits::Moving
+  global.has = global.mask & Traits::Moving
+  global.xor = 0x1f ^ 0b101
+  global.not = ~5
+  global.wide = (1 << 80) | 7
+  global.shift = global.wide >> 80
+  global.sign = -5 >> 5
+  global.quotient = -17 // 3
+  global.legacy = -17 / 3
+  let first = State::Moving(global.has, 3.25, true)
+  let state = first
+  wait(2)
+  match state {
+    State::Idle => { global.speed = 100 },
+    State::Moving(speed, acceleration, active) => {
+      if active
+        let result = speed + math.to_integer(acceleration)
+        global.speed = result
+      end
+    },
+  }
+end
+`;
+assert.deepEqual(parseScript(formatScript(parseScript(source))),parseScript(source));
+const compiled=await compile(source);
+assert.equal(compiled.runtimeAbi,32);
+const engine=run(compiled);
+engine.advance_buttons(0,1);
+const save=engine.save_game();
+engine.free();
+const restored=run(compiled);
+restored.load_game(save);
+restored.advance_buttons(0,2);
+assert.deepEqual(globals(restored),{
+  mask:'5',has:'4',xor:'26',not:'-6',wide:'1208925819614629174706183',shift:'1',sign:'-1',quotient:'-5',legacy:'-5',speed:'7',
+});
+restored.free();
+await assert.rejects(compile('on tick\n  global.x = 1.0 // 2\nend'),/requires integer operands/);
+await assert.rejects(compile('enum S { A(string) }'),/integer, real, or boolean/);
+await assert.rejects(compile('enum S { A(integer) }\non tick\n  let s = S::A()\nend'),/takes 1 payload/);
+await assert.rejects(compile('enum S { A(integer) }\non tick\n  match S::A(1) {\n    S::A(1) => {}\n  }\nend'),/name or _/);
+const masks=await compile('bitflags F { A, B }\non tick\n  global.x = F::B\nend');
+assert.ok(masks.runtimeAbi<32,'Named masks alone are compatible with older players');
+const unused=await compile('def ignore(value)\n  return 1\nend\non tick\n  global.x = ignore(6 // 2)\nend');
+assert.ok(unused.runtimeAbi<32,'Validating an unused argument does not raise the ABI');
+const strict=run(await compile('on tick\n  global.x = 1 // 0\nend'));
+strict.advance_buttons(0,1);
+assert.ok(decodeFrame(strict.snapshot()).events.some(event=>event.message?.includes('Integer division by zero')));
+strict.free();
+
+// Six independent real calculations in one region, with contiguous lanes.
+const numeric=await compile('on tick\n  global.answer = 1\nend');
+const bytes=[];
+for(let r=0;r<12;r++)bytes.push(17,r,r,0);
+for(let r=0;r<6;r++)bytes.push(13,12+r,0,r,6+r);
+for(let r=0;r<6;r++)bytes.push(12,10,r,0,12+r);
+numeric.sprites['@game'].program.tick={b:Buffer.from(bytes),k:[],
+  n:Array.from({length:6},(_,i)=>'real.result'+i),f:Array.from({length:12},(_,i)=>String(i+.5))};
+const numericCart=pack(numeric);
+const malformed=await compile('on tick\n  global.x = 1\nend');
+malformed.sprites['@game'].program.tick={b:Buffer.from([15,1,0]),n:[],k:[]};
+assert.throws(()=>run(malformed),error=>String(error).includes('instruction boundary'));
+const aot=Buffer.from(compile_aot_scripts(numericCart));
+assert.ok(aot.includes(Buffer.from([0xfd,0xf0,0x01])),'Wasm contains f64x2.add');
+const fast=Runtime.from_cartridge(numericCart), slow=Runtime.from_cartridge(numericCart);
+slow.set_jit_enabled(false);
+for(const runtime of [fast,slow])runtime.advance_buttons(0,1);
+assert.ok(fast.jit_executions()>0,'Use the compiled kernel on the first tick');
+assert.deepEqual(globals(fast),globals(slow),'SIMD matches interpreter results');
+assert.deepEqual(Object.values(globals(fast)),['7','9','11','13','15','17']);
+fast.free();slow.free();
+console.log('Passed bitwise integer arithmetic, bitflags, typed stack enum save/resume, ABI gating, startup compilation, and SIMD parity');
