@@ -690,6 +690,9 @@ on tick
   for each player
     set_health(each.entity, 5)
   end
+  for i from 1 to 3
+    let current = i
+  end
 end
 `;
     await page.locator('.cm-content').fill(typedCode);
@@ -703,6 +706,7 @@ end
     await page.locator('.blocklyBlockCanvas').getByText('Sprite scale',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('Current contact entity',{exact:true}).first().waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas').getByText('For each player',{exact:true}).waitFor({state:'attached'});
+    await page.locator('.blocklyBlockCanvas .waffle_for_range').waitFor({state:'attached'});
     assert.equal(await page.locator('.blocklyBlockCanvas').getByText('Current selected entity',{exact:true}).count(),2);
     await page.locator('summary[aria-label="Script actions"]').click();
     await page.getByRole('button',{name:'Auto-format blocks',exact:true}).click();
@@ -1111,14 +1115,15 @@ await until('Room script picker',async()=> await scriptFile.inputValue()==='room
 assert.equal(await authoring.locator('.map-pane').isVisible(),false);
 assert.equal(await views.getByRole('button',{name:'Code',exact:true}).getAttribute('aria-current'),'page');
 await authoring.locator('summary[aria-label="Script actions"]').click();
-await authoring.getByRole('button',{name:'Constants…',exact:true}).click();
-const constantsDialog=authoring.getByRole('dialog',{name:'Script Constants'});
-await constantsDialog.getByRole('button',{name:'Add constant'}).click();
-await constantsDialog.getByLabel('Name').fill('default_zoom');
-await constantsDialog.getByLabel('Type').selectOption('real');
-await constantsDialog.getByLabel('Value').fill('1.25');
-await constantsDialog.getByRole('button',{name:'Apply'}).click();
-await constantsDialog.waitFor({state:'hidden'});
+await authoring.getByRole('button',{name:'Add constant',exact:true}).click();
+const constantBlock=authoring.locator('.blocklyBlockCanvas .waffle_const_decl');
+await constantBlock.getByText('constant',{exact:true}).click();
+const constantEdit=authoring.locator('.blocklyHtmlInput');
+await constantEdit.fill('default_zoom');
+await constantEdit.press('Enter');
+await constantBlock.getByRole('button',{name:'Edit number: 0'}).click();
+await constantEdit.fill('1.25');
+await constantEdit.press('Enter');
 await until('Typed script constant',async()=> (await (await authoring.request.get(url+'/api/room-script/vault')).json()).constants?.default_zoom?.real===1.25);
 await authoring.getByRole('treeitem',{name:'Variables',exact:true}).click();
 await authoring.locator('.blocklyToolboxFlyout .waffle_constant').filter({hasText:/default_zoom/}).waitFor();
@@ -1240,7 +1245,7 @@ assert.ok(!roomCategories.includes('Display')&&!roomCategories.includes('Display
 await checkPalette(roomCode,roomWorkspace,'Background',{includes:['set_room_background','set_room_background_image','set_background_gradient']});
 await checkPalette(roomCode,roomWorkspace,'Events',{includes:['event_sender','event_entity','received_event','emit_event']});
 await checkPalette(roomCode,roomWorkspace,'Camera',{includes:['camera_zoom','follow_player','reporter_camera_touching_edge'],excludes:['set_room_background','release_camera']});
-await checkPalette(roomCode,roomWorkspace,'Room',{includes:['set_room_border','reporter_camera_touching_room_edge'],excludes:['camera_zoom']});
+await checkPalette(roomCode,roomWorkspace,'Room',{includes:['set_room_border','reporter_camera_touching_room_edge','go_to_last_checkpoint'],excludes:['camera_zoom','retry_checkpoint']});
 await checkPalette(roomCode,roomWorkspace,'Room shaders',{includes:['apply_shaders','shader_pass','set_room_shader','set_room_wind','reset_room_shader']});
 await checkPalette(roomCode,roomWorkspace,'Sound',{includes:['sound','set_room_music','set_room_ambience']});
 await checkPalette(roomCode,roomWorkspace,'Tiles',{includes:['reporter_tile_touching','reporter_tile_touching_kind'],excludes:['set_tile_playback','entity_on_tile_top']});
@@ -1357,6 +1362,7 @@ await checkPalette(entityCode,entityWorkspace,'Control',{includes:['return','bre
 await checkPalette(entityCode,entityWorkspace,'Combat',{includes:['fire_projectile','damage','damage_entity','set_health','damage_amount'],excludes:['fire','break_entity']});
 await checkPalette(entityCode,entityWorkspace,'Entities',{includes:['edit_entity_tag','set_entity_field','entity_is_player','for_entity_players'],
   excludes:['add_component','remove_component','set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string']});
+await checkPalette(entityCode,entityWorkspace,'Math & logic',{includes:['reporter_math_lerp','reporter_math_random_normal','reporter_math_random_normal_integer']});
 for(const [category,type,count] of [['Control','if',1],['Math & logic','arithmetic',3]]){
   const flyout=await openPalette(entityCode,entityWorkspace,category);
   assert.equal(await flyout.locator('.blocklyBlockCanvas > .waffle_'+type).count(),count);
@@ -1553,6 +1559,7 @@ await authoring.locator('.cm-content').fill(`on init
   set_gradient_focus(2, 0.8, 0.7, 0.5, "#f9e2af")
   apply_shaders
     shader("drifting_mist")
+    shader("preset:rain")
   end
 end
 `);
@@ -1563,6 +1570,12 @@ await until('Background gradient and authored shader saved to room',async()=>{
 await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
 await canvas.locator('.waffle_set_background_gradient').waitFor();
 assert.equal(await canvas.locator('.waffle_set_gradient_focus').count(),2);
+const rainPass=canvas.locator('.waffle_shader_pass').filter({hasText:'Rain'}).last();
+await rainPass.getByText('Strength (%)',{exact:true}).waitFor();
+await rainPass.getByText('Speed (×)',{exact:true}).waitFor();
+assert.equal(await rainPass.getByText('Tint red (0–1)',{exact:true}).count(),1);
+assert.equal(await rainPass.getByText('Auto ·',{exact:false}).count(),0);
+assert.deepEqual(await rainPass.locator('.waffle_integer .blocklyNumberField text').allTextContents(),['55','1','0.64','0.82','1']);
 await workspaceTabs.getByRole('button',{name:'Room',exact:true}).click();
 const projectSidebar=authoring.locator('.project');
 await projectSidebar.getByRole('button',{name:'Pump Hall',exact:true}).click();

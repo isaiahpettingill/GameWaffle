@@ -320,7 +320,7 @@ runtime.free();
 console.log('Passed Game and room initialization, typed collections, tile events, controller assignment, drawing, Wasm JIT parity, and save restoration');
 
 const placedRooms={name:'World layout',physicsUnits:'pixels',tileSize:16,start:'west',flags:{back_open:false},
-  sprites:{hero:{source:sample.sprites.pilot.source,collider:'box',physics:{mode:'kinematic'}}},
+  sprites:{hero:{source:sample.sprites.pilot.source,width:24,height:32,collider:'box',physics:{mode:'kinematic'}}},
   rooms:{
     west:{cols:20,rows:12,view:'top_down',mapPosition:[0,0],entities:[{sprite:'hero',name:'Hero',player:0,x:296,y:112}],layers:[]},
     east:{cols:14,rows:8,view:'top_down',mapPosition:[20,3],entities:[{sprite:'hero',name:'Hero',player:0,x:64,y:64}],layers:[]},
@@ -353,12 +353,17 @@ for(const returnRoute of [false,true]){
       assert.deepEqual(frame.events.filter(event=>event.kind==='script_error'),[]);
       return frame;
     };
-    assert.equal(tick(8).room,'west');
-    assert.equal(tick(8).room,'west');
+    let approach;
+    for(let i=0;i<7;i++){
+      approach=tick(8);
+      assert.equal(approach.room,'west','Keep a player in the source room before 75% crosses');
+    }
+    assert.ok(Math.abs(readPlayer(approach).x-324)<.05,'Two thirds of the 24 px collider is outside');
     let current=tick(8);
     assert.equal(current.room,'east');
     assert.equal(current.roomSettings.background,'#bafffe','Show the destination background on the arrival frame');
-    assert.equal(readPlayer(current).image,clip.frames[1].image,'Keep the player animation on the arrival frame');
+    const arrivalFrame=Math.floor(Math.floor(current.tick*1000/60)/32)%clip.frames.length;
+    assert.equal(readPlayer(current).image,clip.frames[arrivalFrame].image,'Keep the player animation on the arrival frame');
     assert.ok(Math.abs(readPlayer(current).y-64)<.05,'Player stays aligned across the offset seam');
     for(let i=0;i<24;i++)assert.equal(tick(4).room,'east');
     if(returnRoute){
@@ -375,6 +380,29 @@ const draft=await compileProject('demo',{project:unaligned,scripts:new Map([['ro
 assert.equal(draft.rooms.west.exits.right,undefined);
 assert.deepEqual(draft.roomAuthoring.west.exits.right.targets,['east']);
 console.log('Passed offset, one-way, and flag-gated world seams');
+
+const unpaired=structuredClone(placedRooms);
+unpaired.rooms.west.entities[0].x=160;
+const fall=parseScript(`on a
+  set_position(160, 199)
+end
+on b
+  set_position(160, 201)
+end
+`);
+const drop=updateRoomExit(parseScript(''), 'down',{...route('east','back_open'),adjacent:false});
+const dropCart=await compileProject('demo',{project:unpaired,scripts:new Map([
+  ['hero',fall],['room:west',drop],['room:east',parseScript(eastSource)],
+])});
+assert.equal(dropCart.rooms.west.exits.down.crossThrough,true);
+assert.ok(dropCart.rooms.west.solids.some(solid=>solid.seamGate?.[0]==='back_open'));
+for(const unlocked of [false,true]){
+  const game=Runtime.from_cartridge(pack({...dropCart,flags:{back_open:unlocked}}));
+  try{
+    assert.equal(decodeFrame(game.step_buttons(16)).room,'west','23 of 32 px have crossed the bottom edge');
+    assert.equal(decodeFrame(game.step_buttons(32)).room,unlocked?'east':'west');
+  }finally{game.free();}
+}
 
 const originalBounds={cols:5,rows:5,mapPosition:[-4,6],cameraBottomInset:4,
   layers:[{cells:[[0,2,'stone',0],[1,1,'stone',1],[4,3,'stone',0],[3,4,'stone',0]]}],

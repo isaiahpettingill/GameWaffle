@@ -1,5 +1,5 @@
 use super::{Context, Instruction, Machine, Value, entity_id, real_result};
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{FromPrimitive, ToPrimitive, Zero};
 use std::rc::Rc;
 
 const TEXT_LIMIT: usize = 4096;
@@ -127,6 +127,20 @@ fn random_integer(
     }
 }
 
+fn random_normal(rng: &mut u32, mean: f64, spread: f64) -> Result<f64, &'static str> {
+    if !mean.is_finite() || !spread.is_finite() || spread < 0.0 {
+        return Err("Normal random values require a finite mean and nonnegative standard deviation");
+    }
+    if spread == 0.0 {
+        return Ok(mean);
+    }
+    // Box–Muller with rolls strictly between zero and one and portable math for replay.
+    let mut roll = || (f64::from(crate::Runtime::next_random_u32(rng)) + 0.5) / 4294967296.0;
+    let radius = libm::sqrt(-2.0 * libm::log(roll()));
+    let angle = std::f64::consts::TAU * roll();
+    Ok(mean + spread * (radius * libm::cos(angle)))
+}
+
 pub(super) fn evaluate(
     i: &Instruction,
     m: &mut Machine,
@@ -212,6 +226,16 @@ pub(super) fn evaluate(
         35 => boolean(cx.runtime.run_room.is_some()),
         36 => boolean(crate::room_style::side_index(text(a)?).is_some_and(|side| cx.runtime.has_dungeon_door(side))),
         37 => Value::Small(cx.runtime.run_room.as_ref().map_or(0, |room| i64::from(room.seed))),
+        38 | 39 => {
+            let draw = random_normal(&mut cx.runtime.rng, a.float(), b.float())?;
+            if op == 38 {
+                real_result(draw)?
+            } else {
+                num_bigint::BigInt::from_f64(draw.round())
+                    .map(Value::from_integer)
+                    .ok_or("Normal random integer result is not finite")?
+            }
+        }
         _ => unreachable!(),
     };
     m.registers[usize::from(dest)] = value;

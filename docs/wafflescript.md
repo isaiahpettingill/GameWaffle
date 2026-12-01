@@ -81,7 +81,7 @@ In **World**, drag the room previews to line up their terrain. Rooms snap to the
 
 Select the source room and choose an edge below the map. Set its destination and enable **Align to shared edge**. Saving writes a `room_exit` statement to the Room script. The usable opening is the overlap between the facing edges, including when the rooms have different sizes. An exit with a gap needs alignment before it can be crossed.
 
-Reaching the opening switches rooms on the same tick. The player arrives at the matching position along the destination edge with their current movement and, for the same sprite, animation. The destination runs its startup scripts before the first frame is drawn. Only the active room's background, fluids, and entities are simulated.
+The room switches as soon as 75% of the player's collision bounds cross the edge. Left and right exits measure width, while top and bottom exits measure height. For aligned exits, the player arrives at the matching position along the destination edge with their current movement and, for the same sprite, animation. The destination runs its startup scripts before the first frame is drawn. Only the active room's background, fluids, and entities are simulated.
 
 Every exit is directional. To add a locked return, declare `flag return_open = false` in the Game script, then choose that flag on the destination room's return edge. World writes the equivalent of `room_exit("left", "meadow", "fixed", "return_open", true, true)`. In the event that unlocks it, write `flag.return_open = true`.
 
@@ -173,7 +173,7 @@ end
 
 ## Health and physics objects
 
-In **Combat**, use **Set health** for an exact amount, **Damage** to subtract health, and **Heal** to add it. Health stays between zero and **Set max health**. Reaching zero runs the entity’s destroy handler and its respawn rules. **Show health bar** draws the entity’s health above its sprite.
+In **Combat**, use **Set health** for an exact amount, **Damage** to subtract health, and **Heal** to add it. Health stays between zero and **Set max health**. Reaching zero runs the entity’s destroy handler. By default, a player stays where they are at zero health and can be healed by a script. **Show health bar** draws the entity’s health above its sprite.
 
 ```ruby
 on start
@@ -189,9 +189,19 @@ end
 
 **When I take damage** runs for a hit, with its exact amount in **Damage amount**. Use `set_health(entity.id, 0)` to go directly to the destroy handler. A **Breakable** body stays in place until its health reaches zero. Use **Motion → Push** to apply an impulse to a dynamic body.
 
+In **Room**, **Set checkpoint** saves the game state. **Go to last checkpoint** restores that state when your script calls it. For example, this damage handler restores the checkpoint only when the hit leaves the player at zero health.
+
+```ruby
+on take damage
+  if entity.health(entity.id) <= 0 then
+    go_to_last_checkpoint()
+  end
+end
+```
+
 ## Script constants
 
-Open **Constants…** in the script actions menu to give a value a name and choose its type. Drag the constant from **Variables** into any compatible input. Constants are local to the script and evaluate to the same value each time.
+Choose **Add constant** in **Variables** or **Script actions** to place an editable declaration in Blocks. Give it a name and attach a literal value. In Text view, the same action inserts a `const` declaration. Drag a constant reference from **Variables** into any compatible input.
 
 ```ruby
 const crate_push = 41472
@@ -221,6 +231,8 @@ end
 In **Room shaders**, use **Set wind direction … at … strength** to steer wind during play. Both inputs accept numeric expressions. `set_room_wind(135, 45)` sends gusts down and left at 45% strength. Angles wrap every 360°. Zero degrees points right and 90° points down. Set strength to `0` to hide the effect.
 
 In a shader pipeline, use `shader("preset:wind", direction: global_real.wind_angle, strength: global_real.wind_strength)` to pass scripted values to the wind shader. Run the pipeline block again after changing the values.
+
+Shader passes start with the selected preset's defaults. Strength is a percentage, speed `1` runs at the preset's normal rate, and tint channels run from `0` to `1`. Type a number or connect an expression to override a default.
 
 ## Named events
 
@@ -394,7 +406,15 @@ Use `_` to ignore a payload field. To combine enum patterns with `|`, omit bindi
 
 ### Early exits and loops
 
-Use **Return** in **Control** to exit the current event or procedure. When a procedure returns, its caller continues at the next statement. In a `repeat` or `while` loop, **Break** exits the nearest loop and **Continue** skips to its next iteration. In a counted loop, a skipped iteration still counts toward the total.
+Use **Return** in **Control** to exit the current event or procedure. When a procedure returns, its caller continues at the next statement. **Break** exits the nearest loop and **Continue** skips to its next iteration.
+
+The **For** block counts through integers, including the end value when the step reaches it. Use the named value block with the same name as the counter inside the loop. The start, end, and step are evaluated once. The step defaults to `1`, a negative step counts down, and a zero step skips the loop.
+
+```ruby
+for i from 5 to 1 step -2
+  change global.total by i
+end
+```
 
 ```ruby
 on tick
@@ -501,6 +521,9 @@ promotes a value for arithmetic. `math.to_integer` also accepts booleans.
 Use an integer count for `repeat` and `wait`.
 `math.random_integer(a, b)` and `math.random_real(a, b)` accept bounds in either order. Integer rolls include both bounds. Equal bounds return that value without advancing the random generator.
 Use `math.random_chance(25)` for a 25% chance, or `math.random_sign()` to choose `-1` or `1`. Both use the game's seeded random generator.
+`math.random_normal(mean, standard_deviation)` draws a real from a normal distribution. `math.random_normal_integer(mean, standard_deviation)` rounds a draw to the nearest integer, with halves away from zero. A standard deviation of `0` returns the mean before rounding. Draws have no fixed minimum or maximum, so use `math.clamp` when a game mechanic needs limits.
+
+`math.lerp(a, b, fraction)` uses linear interpolation. A fraction of `0` gives `a`, `0.5` gives the midpoint, and `1` gives `b`. Fractions outside that range extrapolate along the same line.
 
 The **Math & logic** palette includes absolute value, min/max, square root, power,
 natural log, exponential, sine, cosine, tangent, and inverse trig.

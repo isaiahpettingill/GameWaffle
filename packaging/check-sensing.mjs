@@ -194,6 +194,36 @@ assert.deepEqual(decodeFrame(adaptiveRuntime.snapshot()).viewport,cameraBeforeFu
 adaptiveRuntime.free();
 console.log('Passed viewport geometry, tile contact, Unicode text, numeric reporters, saved random state, and shared Blockly reporter conversion');
 
+const normalScript=parseScript(`on tick
+  global_real.sample = math.random_normal(7, 2)
+  global.rounded = math.random_normal_integer(40, 4)
+  global_real.fixed = math.random_normal(-1.25, 0)
+  global.fixed_integer = math.random_normal_integer(2.5, 0)
+end
+`);
+const normalCart=await compileProject('demo',{project,scripts:new Map([['hero',normalScript]])});
+assert.equal(normalCart.runtimeAbi,34);
+const normal=Runtime.from_cartridge(pack(normalCart));
+try{
+  const stepNormal=()=>{
+    normal.advance_buttons(0,1);
+    return decodeSave(normal.save_game()).globals;
+  };
+  const checkpoint=normal.save_game();
+  const first=stepNormal();
+  assert.equal(first['real.fixed'],'-1.25');
+  assert.equal(first.fixed_integer,'3');
+  assert.ok(Number.isInteger(Number(first.rounded)));
+  normal.load_game(checkpoint);
+  assert.deepEqual(stepNormal(),first,'Normal draws replay from the saved seed');
+  const samples=Array.from({length:1024},()=>Number(stepNormal()['real.sample']));
+  const mean=samples.reduce((sum,value)=>sum+value,0)/samples.length;
+  const deviation=Math.sqrt(samples.reduce((sum,value)=>sum+(value-mean)**2,0)/samples.length);
+  assert.ok(Math.abs(mean-7)<.25);
+  assert.ok(Math.abs(deviation-2)<.25);
+}finally{normal.free();}
+console.log('Passed seeded normal distributions for real and integer reporters');
+
 const pixelProject={name:'Pixel physics',start:'room',tileSize:24,physicsUnits:'pixels',
   sprites:{body:{source:'assets/sprites/key.png',width:8,height:8,physics:{mode:'dynamic',mass:64}}},
   rooms:{room:{cols:16,rows:12,gravity:384,entities:[{sprite:'body',name:'Mover',player:0,x:108,y:108}]}}};

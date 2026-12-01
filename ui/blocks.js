@@ -31,7 +31,7 @@ const groups = {
   combat: {name:'Combat',color:'#933c56',commands:['set_health','damage_entity','heal_entity','damage','fire_projectile',
     'set_entity_team','set_entity_max_health','set_health_bar']},
   tile: {name:'Tiles',color:'#784f89',commands:tileCommands},
-  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_gravity','set_air_drag','checkpoint','retry_checkpoint']},
+  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_gravity','set_air_drag','checkpoint','go_to_last_checkpoint']},
   camera: {name:'Camera',color:'#475d8a',commands:['camera_follow_entity','follow_player','group_camera','follow','camera',
     'camera_zoom','set_camera_bottom_inset','reset_room_camera','set_default_camera','set_split_screen']},
   background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','draw_background_sprite',...gradientCommands]},
@@ -50,7 +50,7 @@ const entityFieldTypes={integer:0,real:{real:0},boolean:false,string:''};
 const entityFieldCommand='waffle_set_entity_field',entityTagCommand='waffle_edit_entity_tag';
 const entityFieldKind=Object.fromEntries(Object.keys(entityFieldTypes).map(kind=>['set_entity_'+kind,kind]));
 const entityTagAction={add_component:'Add',remove_component:'Remove'};
-const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'combat',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
+const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'combat',retry_checkpoint:'world',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
   dungeon_grid:'events',dungeon_template:'events',scroll_course:'events',scroll_section:'events',
   ...Object.fromEntries(legacyInventory.map(id=>[id,'collections'])),
   ...Object.fromEntries([...Object.keys(entityFieldKind),...Object.keys(entityTagAction)].map(id=>[id,'entities'])),
@@ -141,6 +141,9 @@ Blockly.defineBlocksWithJsonArray([
   {type:'waffle_declare',message0:'Declare %1 %2 = %3',style:'variables',args0:[
     {type:'field_dropdown',name:'kind',options:[['global','globals'],['flag','flags'],['event','events'],['constant','constants']]},
     {type:'field_input',name:'name',text:'score'}, {type:'input_value',name:'value',check:'WaffleValue'},
+  ]},
+  {type:'waffle_const_decl',message0:'Constant %1 = %2',style:'variables',args0:[
+    {type:'field_input',name:'name',text:'constant'}, {type:'input_value',name:'value',check:'WaffleValue'},
   ]},
   {type:legacyResourceDeclaration,message0:'Declare text resource %1 = %2',style:'text',args0:[
     {type:'field_input',name:'name',text:'greeting'}, {type:'input_value',name:'value',check:'WaffleValue'},
@@ -529,7 +532,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       block(isTile?'tile_event':isRoom?'room_event':'world_event',{event:isTile?'begin_contact':'start'}),
       ...(!isRoom&&!isTile?[block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
     control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},block('match'),block('let',null,{value:0}),block('param',{name:'value'}),
-      block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait_seconds',null,{seconds:1}),block('wait',null,{ticks:1}),
+      block('for_range',{name:'i'},{first:1,last:10,step:1}),block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait_seconds',null,{seconds:1}),block('wait',null,{ticks:1}),
       ...controlTransfers.map(id=>block(id))],
     input:[...(isGame?[block('bind_input'),block('input_binding'),block('controller_event')]:[]),
       ...(!isModule?[block('input_event',{action:'a',edge:'pressed'})]:[]),
@@ -575,6 +578,13 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
 };
 
 export const blockCategories=(isRoom,isGame,isTile,isModule)=>toolbox(isRoom,isGame,isTile,isModule).map(category=>category.name);
+
+export function nextConstantName(names){
+  const used=new Set(names);
+  let name='constant';
+  for(let suffix=2;used.has(name);suffix++)name='constant_'+suffix;
+  return name;
+}
 
 function variableDefault(scope,value) {
   if(scope.endsWith('_real'))return {real:value};
@@ -632,7 +642,7 @@ class ResponsiveFlyout extends Blockly.VerticalFlyout {
 
 Blockly.registry.register(Blockly.registry.Type.FLYOUTS_VERTICAL_TOOLBOX,'responsive',ResponsiveFlyout);
 
-export function mountBlocks(node, onChange, sprites, items, actions, animations, keys, menus, references, onToolboxChange, onEditRoutine, onImports, isRoom=false, onEditConstants, createEvent, createField, isGame=false, isTile=false) {
+export function mountBlocks(node, onChange, sprites, items, actions, animations, keys, menus, references, onToolboxChange, onEditRoutine, onImports, isRoom=false, createEvent, createField, isGame=false, isTile=false) {
   const workspace = Blockly.inject(node,{
     theme, renderer:'gamewaffle', trashcan:true, media:'./blockly-media/',
     grid:{spacing:24,length:1,colour:'#4a485c',snap:false},
@@ -709,22 +719,38 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     }
     return list;
   });
-  workspace.registerButtonCallback('WAFFLE_MANAGE_CONSTANTS',onEditConstants);
+  workspace.registerButtonCallback('WAFFLE_ADD_CONSTANT',()=>addConstant());
   workspace.registerToolboxCategoryCallback('WAFFLE_VARIABLES',()=>[
-    ...(data.gameScript?['globals','flags','constants'].map((kind,index)=>block('declare',{kind,name:['score','ready','lives'][index]},
-      {value:[0,false,3][index]})):[]),
-    ...(data.gameScript?[]:[{kind:'button',text:'Manage constants…',callbackKey:'WAFFLE_MANAGE_CONSTANTS'}]),
+    {kind:'button',text:'Add constant',callbackKey:'WAFFLE_ADD_CONSTANT'},
+    ...(data.gameScript?['globals','flags'].map((kind,index)=>block('declare',{kind,name:['score','ready'][index]},
+      {value:[0,false][index]})):[]),
     ...Object.keys({...currentReferences.gameConstants,...constants}).map(name=>block('constant',{name})),
     block('set',null,{value:0}),block('change',null,{value:1}),block('get'),
     block('set',{scope:'flag'},{value:false}),
   ]);
-  function setConstants(next,notify=false){
+  const declaresConstant=block=>block.type==='waffle_const_decl'||data.gameScript&&block.type==='waffle_declare'&&block.getFieldValue('kind')==='constants';
+  function setConstants(next){
     constants=next??{};
     data.constantNames=Object.keys({...currentReferences.gameConstants,...constants});
-    if(notify){
-      if(blockToolbox.getSelectedItem()?.getName?.()==='Variables')blockToolbox.refreshSelection();
-      onChange();
+  }
+  function refreshConstants(){
+    setConstants(Object.fromEntries(workspace.getTopBlocks(false).filter(declaresConstant)
+      .map(block=>[block.getFieldValue('name'),true])));
+    for(const reference of workspace.getAllBlocks(false).filter(block=>block.type==='waffle_constant')){
+      const name=reference.getFieldValue('name');
+      if(name&&!data.constantNames.includes(name))data.constantNames.push(name);
     }
+  }
+  function constantDeclaration(name,value){
+    return {type:'waffle_const_decl',fields:{name},inputs:{value:typeof value==='number'?numericSlot(value):encodeValue(value)}};
+  }
+  function addConstant(){
+    const name=nextConstantName(Object.keys({...currentReferences.gameConstants,...constants}));
+    const below=workspace.getTopBlocks(false).map(block=>block.getRelativeToSurfaceXY().y+block.getHeightWidth().height);
+    const block=Blockly.serialization.blocks.append({...constantDeclaration(name,0),x:24,y:Math.max(0,...below)+24},workspace);
+    blockToolbox.clearSelection();
+    workspace.centerOnBlock(block.id);
+    block.select();
   }
 
   const registryData=data,extraTags=new Set();
@@ -769,7 +795,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
   }
   const blockToolbox=workspace.getToolbox();
   const roots=new Set([eventBlock,worldHat,roomHat,tileHat,timerHat,inputHat,receivedHat,'waffle_tick','waffle_init','waffle_game_startup','waffle_use','waffle_proc','waffle_fn']);
-  const activeRoot=block=>block.type==='waffle_type_decl'||block.type==='waffle_clone_start'&&!data.roomScript&&!data.tileScript||
+  const activeRoot=block=>declaresConstant(block)||block.type==='waffle_type_decl'||block.type==='waffle_clone_start'&&!data.roomScript&&!data.tileScript||
     data.gameScript&&(block.type==='waffle_declare'||block.type===legacyResourceDeclaration||collectionRoots.has(block.type)||configRoots.has(block.type)||block.type===controllerHat)||roots.has(block.type)&&(block.type!==receivedHat||block.getFieldValue('event'));
   let projectKeys=keys;
   const resourceNames=blocks=>blocks.filter(block=>block.type===legacyResourceDeclaration)
@@ -844,6 +870,9 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         refreshGameConfiguration(readGameConfiguration(roots));
         refreshResourceKeys(resourceNames(roots));
       }
+      const priorNames=data.constantNames.join('\0');
+      refreshConstants();
+      if(priorNames!==data.constantNames.join('\0')&&blockToolbox.getSelectedItem()?.getName?.()==='Variables')blockToolbox.refreshSelection();
       checkImports();
       updateDetachedAppearance();
       onChange();
@@ -968,13 +997,13 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           const entries=declarationStack(options.map(label=>({type:'waffle_menu_option',fields:{label}})));
           add('menu:'+name,{type:'waffle_define_menu',fields:{name,title,layout:fullScreen?'screen':'overlay'},inputs:entries?{entries:{block:entries}}:{}});
         }
-        for(const kind of ['globals','flags','events','constants','resources']){
-          const values=kind==='constants'?script.constants:script.declarations?.[kind];
-          for(const [name,value] of Object.entries(values??{})){
+        for(const kind of ['globals','flags','events','resources']){
+          for(const [name,value] of Object.entries(script.declarations?.[kind]??{})){
             add('declaration:'+kind+':'+name,{type:'waffle_declare',fields:{kind,name},inputs:{value:encodeValue(value)}});
           }
         }
       }
+      for(const [name,value] of Object.entries(script.constants??{}))add('declaration:constants:'+name,constantDeclaration(name,value));
       for(const [name,type] of Object.entries(script.types??{})){
         const declaration=formatScript({types:{[name]:type}}).replace(/\s*\n\s*/g,' ').trim();
         add('type:'+name,{type:'waffle_type_decl',fields:{declaration}});
@@ -1050,6 +1079,10 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         if (op==='wait_seconds') value('seconds',1);
         if (op==='while') { value('condition',false); stack('body'); }
         if (op==='repeat') { value('times',1); stack('body'); }
+        if(op==='for_range'){
+          fields.name=data.name;
+          value('first',1);value('last',10);value('step',1);stack('body');
+        }
         if (op==='for_contact') stack('body');
         if (op==='for_entity') {
           type='waffle_for_entity_'+data.by;
@@ -1123,6 +1156,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       else if (op==='wait_seconds') result.push({op,seconds:value('seconds',1)});
       else if (controlTransfers.includes(op)) result.push({op});
       else if (op==='repeat') result.push({op,times:value('times',1),body:stack('body')});
+      else if(op==='for_range')result.push({op,name:field('name'),first:value('first',1),last:value('last',10),step:value('step',1),body:stack('body')});
       else if(op==='match')result.push({op,subject:value('subject',0),arms:block.armIds.map(id=>({
         patterns:parseMatchPatterns(field(matchArmPattern(id))),body:stack(matchArmBody(id)),
       }))});
@@ -1169,8 +1203,8 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         types[id]=type;layout['type:'+id]=[position.x,position.y];continue;
       }
       if(hat.type==='waffle_use'){imports.push(name);layout['use:'+name]=[position.x,position.y];continue;}
-      if(data.gameScript&&(hat.type==='waffle_declare'||hat.type===legacyResourceDeclaration)){
-        const kind=hat.type===legacyResourceDeclaration?'resources':hat.getFieldValue('kind');
+      if(declaresConstant(hat)||data.gameScript&&(hat.type==='waffle_declare'||hat.type===legacyResourceDeclaration)){
+        const kind=declaresConstant(hat)?'constants':hat.type===legacyResourceDeclaration?'resources':hat.getFieldValue('kind');
         const value=readValue(hat.getInputTargetBlock('value'));
         const reason=['events','resources'].includes(kind)
           ? variableName(name)?null:'Use up to 64 letters, digits, or underscores, starting with a letter or underscore'
@@ -1202,7 +1236,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     }
     const declarations=data.gameScript?{globals:defined.globals,flags:defined.flags,events:defined.events,resources:defined.resources,
       ...readGameConfiguration(workspace.getTopBlocks(false),true)}:null;
-    const savedConstants=data.gameScript?defined.constants:constants;
+    const savedConstants=defined.constants;
     const collections=data.gameScript?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
     const hasCollections=collections&&(Object.keys(collections.types).length||Object.keys(collections.arrays).length||Object.keys(collections.inventories).length||collections.game||collections.players);
     return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
@@ -1297,24 +1331,35 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     }
     upgradeBlock(block.next?.block);
   }
-  return {load,save,fit,autoFormat,selectCategory,editRoutine,setRoutineModules,setRoomContext,setConstants:next=>setConstants(next,true),updateRegistry(sprites,items,actions,tags,keys,menus,references){
+  return {load,save,fit,autoFormat,selectCategory,editRoutine,setRoutineModules,setRoomContext,addConstant,updateRegistry(sprites,items,actions,tags,keys,menus,references){
       const shaderChanged=JSON.stringify(data.shaders)!==JSON.stringify(references.shaders);
       currentReferences=references;projectKeys=keys;
       Object.assign(data,{sprites,items,actions,menus,...references,animations:[...new Set([...tags,...extraTags])]});remember(null);
+      refreshConstants();
       refreshResourceKeys(data.gameScript?resourceNames(workspace.getTopBlocks(false)):[]);
       if(shaderChanged)for(const block of workspace.getAllBlocks(false)){
         if(block.type==='waffle_shader_pass')block.configureShader(block.getFieldValue('shader'));
       }
-    },draft:()=>({...Blockly.serialization.workspaces.save(workspace),scriptConstants:constants,collectionDefinitions:data.collectionDefinitions}),
+    },draft:()=>({...Blockly.serialization.workspaces.save(workspace),collectionDefinitions:data.collectionDefinitions}),
     restoreDraft(value){blockSelection.clear();Blockly.Events.disable();try{
       const draft=structuredClone(value);
-      if(draft.scriptConstants)setConstants(draft.scriptConstants);
+      const previousConstants=draft.scriptConstants??{};
+      setConstants(previousConstants);
       if(draft.collectionDefinitions)data.collectionDefinitions=draft.collectionDefinitions;
       delete draft.collectionDefinitions;
       delete draft.scriptConstants;
       remember(draft.blocks);
       for(const block of draft.blocks?.blocks??[])upgradeBlock(block);
       Blockly.serialization.workspaces.load(draft,workspace);
+      if(!data.gameScript){
+        const present=new Set(workspace.getTopBlocks(false).filter(declaresConstant).map(block=>block.getFieldValue('name')));
+        let y=Math.max(0,...workspace.getTopBlocks(false).map(block=>block.getRelativeToSurfaceXY().y+block.getHeightWidth().height));
+        for(const [name,value] of Object.entries(previousConstants))if(!present.has(name)){
+          const block=Blockly.serialization.blocks.append({...constantDeclaration(name,value),x:24,y:y+24},workspace);
+          y+=block.getHeightWidth().height+24;
+        }
+      }
+      refreshConstants();
       refreshCalls();
       checkImports();
       updateDetachedAppearance();

@@ -229,6 +229,11 @@ impl Actor {
         !self.dormant && !self.clone_pending
     }
 
+    fn uses_default_player_respawn(&self) -> bool {
+        self.clone_source.is_none() && self.player.is_some()
+            && self.origin.as_ref().is_none_or(|spawn| spawn.respawn.is_none())
+    }
+
     fn face(&mut self, v: Vec2, top_down: bool) {
         if v.x.abs() > 0.05 {
             self.facing = v.x.signum();
@@ -276,6 +281,7 @@ enum Action {
     Heal(u32, f32),
     SetHealth(u32, f64),
     SetMaxHealth(u32, f64),
+    Defeat(u32),
     Remove(u32),
     Used(u32, String),
     Fire(u32, Option<String>, String, f32, f32),
@@ -1893,7 +1899,13 @@ impl Runtime {
             }
         }
         self.world.step(&mut self.contacts);
-        let height = self.game.rooms[&self.room].height;
+        let room = &self.game.rooms[&self.room];
+        let height = room.height;
+        let down_exit = room.exits.get("down").filter(|exit| {
+            (exit.cross_through || exit.seam_span.is_some() || exit.adjacent && room.seams.contains_key("down"))
+                && !exit.targets.is_empty()
+                && exit.flag.as_ref().is_none_or(|flag| self.flag(flag) == exit.when)
+        });
         let auto_scroll = self.scroll_geometry().is_some();
         for actor in self.actors.values_mut().filter(|a| a.active()) {
             if let Some(body) = actor.body {
@@ -1903,13 +1915,9 @@ impl Runtime {
             } else if actor.bullet.is_none() {
                 actor.p += (PPM * STEP) * actor.v;
             }
-            if actor.p.y > height + PPM * 4.0 && !(auto_scroll && actor.player.is_some()) {
-                if actor.clone_source.is_none() && actor.player.is_some()
-                    && actor
-                        .origin
-                        .as_ref()
-                        .is_none_or(|spawn| spawn.respawn.is_none())
-                {
+            if actor.p.y > height + PPM * 4.0 && !(actor.player.is_some()
+                && (auto_scroll || down_exit.is_some_and(|exit| exit.includes(actor.p.x)))) {
+                if actor.uses_default_player_respawn() {
                     actor.teleport(&mut self.world, actor.spawn);
                 } else {
                     actions.push(Action::Remove(actor.id));
@@ -2870,16 +2878,19 @@ impl Runtime {
             budget -= 1;
             match action {
                 Action::Heal(id, amount) => {
-                    if let Some(actor) = self.actors.get_mut(&id).filter(|actor| actor.health > 0.0)
+                    if let Some(actor) = self.actors.get_mut(&id)
+                        .filter(|actor| actor.health > 0.0 || actor.uses_default_player_respawn())
                     {
                         actor.health = (actor.health + amount).min(actor.physics.health);
                     }
                 }
                 Action::SetHealth(id, health) => {
-                    if let Some(actor) = self.actors.get_mut(&id).filter(|actor| actor.health > 0.0) {
+                    if let Some(actor) = self.actors.get_mut(&id)
+                        .filter(|actor| actor.health > 0.0 || actor.uses_default_player_respawn()) {
+                        let was_alive = actor.health > 0.0;
                         actor.health = health.clamp(0.0, f64::from(actor.physics.health)) as f32;
-                        if actor.health == 0.0 {
-                            actions.push(Action::Remove(id));
+                        if was_alive && actor.health == 0.0 {
+                            actions.push(Action::Defeat(id));
                         }
                     }
                 }
@@ -2937,24 +2948,21 @@ impl Runtime {
                         ScriptPayload::Damage { source, amount },
                     );
                     if dead {
-                        actions.push(Action::Remove(id));
+                        actions.push(Action::Defeat(id));
                     }
                 }
-                Action::Remove(id) => {
+                Action::Defeat(id) if self.actors.get(&id).is_none_or(|actor| actor.health > 0.0) => {}
+                action @ (Action::Defeat(id) | Action::Remove(id)) => {
                     if self.menu.as_ref().is_some_and(|menu| menu.owner == id) {
                         self.menu = None;
                     }
                     self.run(id, "destroy", inputs, actions);
-                    if self.actors.get(&id).is_some_and(|actor| {
-                        actor.clone_source.is_none() && actor.player.is_some()
-                            && actor
-                                .origin
-                                .as_ref()
-                                .is_none_or(|spawn| spawn.respawn.is_none())
-                    }) {
-                        let actor = self.actors.get_mut(&id).unwrap();
-                        actor.health = actor.physics.health;
-                        actor.teleport(&mut self.world, actor.spawn);
+                    if self.actors.get(&id).is_some_and(Actor::uses_default_player_respawn) {
+                        if matches!(action, Action::Remove(_)) {
+                            let actor = self.actors.get_mut(&id).unwrap();
+                            actor.health = actor.physics.health;
+                            actor.teleport(&mut self.world, actor.spawn);
+                        }
                     } else if let Some(mut actor) = self.remove_entity_record(id) {
                         let room_key = self.room_key();
                         let rule = actor

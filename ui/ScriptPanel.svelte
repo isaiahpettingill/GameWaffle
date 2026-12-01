@@ -2,16 +2,15 @@
   import {initialScript} from '../src/schema.mjs';
   import {draftFile} from './recovery.js';
   import { onMount,tick } from 'svelte';
-  import { blockCategories, mountBlocks } from './blocks.js';
+  import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
   import {mountText,validateText} from './text-editor.js';
   import Modal from './Modal.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
-  import ScriptConstants from './ScriptConstants.svelte';
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
   import {validateCollections} from '../src/collections.mjs';
   import {movementPreset} from '../src/movement-preset.mjs';
   import {resourceName} from '../src/resource-name.mjs';
-  import {formatScript,locations,parseScript,replaceScriptConstants} from '../src/wafflescript.mjs';
+  import {formatScript,locations,parseScript} from '../src/wafflescript.mjs';
   let modules=$state([]),selected=$state(''),newModule=$state(''),dialog=$state('');
   let preset=$state('platformer'),dynamic=$state(false),replaceLegacy=$state(false),dialogError=$state('');
   const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':(isTile?'./api/tile-script/':isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
@@ -30,7 +29,6 @@
   }
   let host, blockEditor=$state.raw(), version=0;
   let compactToolbox=$state(false), selectedCategory=$state(-1), routineEditor=$state.raw(null);
-  let constantsEditor=$state.raw(null);
   let importsRequest=0;
   async function routineModules(imports){
     const current=++importsRequest;
@@ -52,7 +50,7 @@
   onMount(()=>{
     blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,references,(compact,index)=>{
       compactToolbox=compact;selectedCategory=index;
-    },definition=>routineEditor=definition,routineModules,isRoom||isGame,editConstants,isGame?undefined:onNewEvent,
+    },definition=>routineEditor=definition,routineModules,isRoom||isGame,isGame?undefined:onNewEvent,
     onNewField,isGame,isTile);
     fetch('./api/modules').then(r=>r.json()).then(data=>{if(Array.isArray(data))modules=data;}).catch(err=>error=err.message);
     open(sprite);
@@ -166,20 +164,16 @@
     dialog='';
     if(dirty)timer=setTimeout(flush,650);
   }
-  function editConstants(){
+  function addConstant(){
     try{
-      const source=mode==='text'?textEditor.source():null;
-      const unit=source===null?blockEditor.save():parseScript(source);
-      constantsEditor={source,unit};error='';
+      if(mode==='blocks')blockEditor.addConstant();
+      else{
+        const source=textEditor.source(),unit=parseScript(source);
+        const name=nextConstantName(Object.keys({...references.gameConstants,...unit.constants}));
+        textEditor.replace('const '+name+' = 0\n\n'+source);
+      }
+      error='';
     }catch(err){error=err.message;}
-  }
-  async function applyConstants(constants){
-    const {source,unit}=constantsEditor;
-    const next=source===null?formatScript({...unit,constants}):replaceScriptConstants(source,unit,constants);
-    await validateText(next,selected,registry());
-    if(source===null)blockEditor.setConstants(constants);
-    else textEditor.replace(next);
-    constantsEditor=null;
   }
   function chooseMovement(){
     preset=initialMovement;
@@ -316,7 +310,7 @@
           <div class="command-list card">
             {#if mode==='blocks'}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);blockEditor.autoFormat();}}>Auto-format blocks</button>{/if}
             <button onclick={()=>{closeScriptMenu(true);onNewEvent();}}>New event…</button>
-            <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);editConstants();}}>Constants…</button>
+            <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);addConstant();}}>Add constant</button>
             <button disabled={dirty||busy} onclick={()=>{closeScriptMenu(true);newModule='';dialogError='';dialog='module';}}>New module…</button>
             {#if !selected&&!isRoom&&!isGame&&!isTile}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);chooseMovement();}}>Movement preset…</button>{/if}
             {#if dirty}<button disabled={busy||saving} onclick={()=>{closeScriptMenu(true);clearTimeout(timer);dialog='discard';}}>Discard draft…</button>{/if}
@@ -359,9 +353,6 @@
   <RoutineEditor definition={routineEditor} onClose={()=>routineEditor=null} onApply={(name,parameters)=>{
     blockEditor.editRoutine(routineEditor.id,name,parameters);routineEditor=null;
   }}/>
-{/if}
-{#if constantsEditor}
-  <ScriptConstants constants={constantsEditor.unit.constants??{}} onClose={()=>constantsEditor=null} onApply={applyConstants}/>
 {/if}
 <style>
   .script-editor{display:flex;flex-direction:column;flex:1;min-height:0}

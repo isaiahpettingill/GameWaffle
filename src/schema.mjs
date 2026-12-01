@@ -120,7 +120,8 @@ export const Blocks = {
   item_icon:['Draw item %1 at X %2 Y %3',[['item','text','key'],['x','number',2],['y','number',2]]],
   bar:['Show bar %1 value %2 maximum %3',[['label','text','Health'],['value','number',1],['maximum','number',10]]],
   checkpoint:['Set checkpoint',[]],
-  retry_checkpoint:['Return to checkpoint',[]],
+  retry_checkpoint:['Go to last checkpoint',[]],
+  go_to_last_checkpoint:['Go to last checkpoint',[]],
   ask:['Ask yes or no %1',[['text','text','Open the door?']]],
   give_player:['Give %1 to player %2 count %3',[['item','text','coin'],['player','number',1],['count','number',1,'optional']]],
   take_player:['Take %1 from player %2 count %3',[['item','text','coin'],['player','number',1],['count','number',1,'optional']]],
@@ -222,6 +223,7 @@ export const Opcodes = Object.freeze({
   set_air_drag:162,
   draw_z:163,
   set_room_wind:164,
+  go_to_last_checkpoint:32,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
 export const collectionCommands=['inventory_append','inventory_remove','inventory_set','inventory_create_child','inventory_remove_child','array_append','array_set','array_remove'];
@@ -339,7 +341,7 @@ export const reporters={
   'string.from_real':['text','Real %1 as text','string',[['real',{real:0.5}]]],
   'math.mod':['operators','%1 modulo %2','numeric',[['numeric',-5],['numeric',3]]],
   'math.clamp':['operators','Clamp %1 from %2 to %3','numeric',[['numeric',7],['numeric',0],['numeric',10]]],
-  'math.lerp':['operators','Interpolate %1 to %2 by %3','real',[['real',{real:0}],['real',{real:10}],['real',{real:.5}]]],
+  'math.lerp':['operators','Lerp %1 to %2 at fraction %3','real',[['real',{real:0}],['real',{real:10}],['real',{real:.5}]]],
   'math.hypot':['operators','Hypotenuse of %1 and %2','real',[['real',{real:3}],['real',{real:4}]]],
   'math.random_integer':['operators','Random integer from %1 to %2','integer',[['integer',1],['integer',10]]],
   'math.random_real':['operators','Random real from %1 to %2','real',[['real',{real:0}],['real',{real:1}]]],
@@ -352,4 +354,6 @@ export const reporters={
   'room.generated':['world','In a generated room?','boolean',[]],
   'room.has_door':['world','Dungeon has a door on %1?','boolean',[[roomEdges,'right']]],
   'room.run_seed':['world','Generated room run seed','integer',[]],
+  'math.random_normal':['operators','Normal random number with mean %1 and spread (σ) %2','real',[['real',0],['real',1]]],
+  'math.random_normal_integer':['operators','Normal random integer with mean %1 and spread (σ) %2','integer',[['real',0],['real',1]]],
 };

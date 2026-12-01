@@ -370,7 +370,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
@@ -842,8 +842,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         const side=edge==='left'||edge==='right';
         const initial=border==='closed'||border==='sides'&&side;
         const length=side?height:width, extra=side?size*8:0;
-        const span=seamlessEdges.get(edge);
-        const route=mapRooms[sourceId].exits[edge];
+        const route=generated?undefined:mapRooms[id].exits[edge];
+        const span=seamlessEdges.has(edge)?seamlessEdges.get(edge):route&&[0,0,length];
         const ranges=span?[
           ...(span[1]>0?[[-extra,span[1]]]:[]),
           ...(span[2]<length?[[span[2],length+extra]]:[]),
@@ -877,6 +877,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     }
     roomAuthoring[id]={view,exits,collision,players:playerSlots,...(authored?.script.generation?{generation:authored.script.generation}:{})};
     const runtimeExits={...exits};
+    for(const [edge,exit] of Object.entries(runtimeExits)){
+      if(!seamlessEdges.has(edge))runtimeExits[edge]={...exit,crossThrough:true};
+    }
     for(const [edge,seamSpan] of seamlessEdges){
       if(seamSpan)runtimeExits[edge]={...exits[edge],seamSpan};
       else delete runtimeExits[edge];

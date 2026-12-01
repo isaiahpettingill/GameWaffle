@@ -65,6 +65,58 @@ strict.advance_buttons(0,1);
 assert.ok(decodeFrame(strict.snapshot()).events.some(event=>event.message?.includes('Integer division by zero')));
 strict.free();
 
+const loopSource=`on a
+  global.limit = 5
+  for i from 1 to global.limit
+    global.limit = 1
+    if i == 2 then
+      continue
+    end
+    if i == 3 then
+      wait(2)
+    end
+    change global.total by i
+    if i == 4 then
+      break
+    end
+  end
+  for outer from 1 to 2
+    for inner from 3 to 1 step -1
+      if inner == 2 then
+        continue
+      end
+      change global.nested by (outer * 10 + inner)
+    end
+  end
+  for each from 1 to 1
+    global.single = each
+  end
+  for skip from 1 to 10 step 0
+    global.unreachable = 1
+  end
+  for skip from 10 to 1
+    global.unreachable = 1
+  end
+end
+`;
+assert.deepEqual(parseScript(formatScript(parseScript(loopSource))),parseScript(loopSource));
+const loopCart=await compile(loopSource);
+assert.equal(loopCart.runtimeAbi,32);
+const loops=run(loopCart);
+try{
+  loops.advance_buttons(16,1);
+  assert.equal(globals(loops).total,'1');
+  loops.load_game(loops.save_game());
+  loops.advance_buttons(0,2);
+  const finished=globals(loops);
+  assert.equal(finished.total,'8');
+  assert.equal(finished.nested,'68');
+  assert.equal(finished.single,'1');
+  assert.equal(finished.unreachable,undefined);
+}finally{loops.free();}
+await assert.rejects(compile('on tick\n  for i from 1 to 2.5\n  end\nend'),/For end requires an integer/);
+await assert.rejects(compile('on tick\n  for i from 1 to 2\n  end\n  global.count = i\nend'),/Unknown parameter/);
+
 // Six independent real calculations in one region, with contiguous lanes.
 const numeric=await compile('on tick\n  global.answer = 1\nend');
 const bytes=[];

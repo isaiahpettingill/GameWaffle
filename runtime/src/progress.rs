@@ -931,27 +931,24 @@ impl Runtime {
         for actor in self.actors.values().filter(|a| a.player.is_some() && a.active()) {
             let input = inputs[actor.player.unwrap()];
             let [left, top, right, bottom] = actor.collider_bounds;
+            let (x, y) = (actor.p.x, actor.p.y);
+            let (width, height) = (right - left, bottom - top);
             let edges = [
-                ("left", input.left, actor.v.x < 0., actor.p.x + left <= 1., actor.p.x < 0.),
-                ("right", input.right, actor.v.x > 0., actor.p.x + right >= old_width - 1., actor.p.x >= old_width),
-                ("up", input.up, actor.v.y < 0., actor.p.y + top <= 1., actor.p.y < 0.),
-                ("down", input.down, actor.v.y > 0., actor.p.y + bottom >= old_height - 1., actor.p.y >= old_height),
+                ("left", y, -x - left, width, input.left),
+                ("right", y, x + right - old_width, width, input.right),
+                ("up", x, -y - top, height, input.up),
+                ("down", x, y + bottom - old_height, height, input.down),
             ];
-            for (edge, pressed, moving, touching, crossed) in edges {
+            for (edge, along, penetration, extent, pressed) in edges {
                 let Some(exit) = room.exits.get(edge) else { continue };
-                let horizontal = matches!(edge, "left" | "right");
-                let along = if horizontal { actor.p.y } else { actor.p.x };
                 let preview = exit.adjacent && room.seams.contains_key(edge);
-                let aligned = exit.adjacent && exit.seam_span.is_some();
-                let opening = exit.seam_span.is_none_or(|[_, start, end]| {
-                    (start as f32..end as f32).contains(&along)
-                });
-                let hit = if preview {
-                    crossed && opening
+                let hit = if preview || exit.cross_through || exit.seam_span.is_some() {
+                    penetration >= 0.75 * extent
                 } else {
-                    touching && opening && (pressed || (aligned && moving))
+                    // Older cartridges can have a solid border across an exit.
+                    pressed && penetration >= -1.
                 };
-                if !hit || exit.targets.is_empty()
+                if !hit || !exit.includes(along) || exit.targets.is_empty()
                     || exit.flag.as_ref().is_some_and(|flag| self.flag(flag) != exit.when)
                 {
                     continue;

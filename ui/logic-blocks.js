@@ -127,6 +127,7 @@ const definitions = {
   set:['variables','Set %1 %2 to %3',[options('scope',scopes,scopeLabels),text('name','score'),input('value')]],
   change:['variables','Change %1 %2 by %3',[options('scope',['local','global','local_real','global_real'],scopeLabels),text('name','score'),input('value')]],
   repeat:['control','Repeat %1 times %2',[input('times'),body('body')]],
+  for_range:['control','For %1 from %2 to %3 by %4 %5',[text('name','i'),input('first'),input('last'),input('step'),body('body')],null,'Count through an inclusive integer range. Use the counter with the named value block. A negative step counts down and a zero step skips the loop.'],
   for_contact:['entities','For each entity touching me %1',[body('body')],null,'Run this stack once for each contacting entity. Use Current contact entity inside the stack.'],
   for_entity_of_type:['entities','For each %1 of type %2 %3',[options('clones',cloneScopes,cloneScopeLabels),input('match'),body('body')]],
   for_entity_with_tag:['entities','For each %1 tagged %2 %3',[options('clones',cloneScopes,cloneScopeLabels),input('match'),body('body')]],
@@ -345,4 +346,4 @@ export function numericSlot(value,fallback,imports){
   return state;
 }
 
-export const logicStatements = new Set(['if','match','let','while','repeat','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);
+export const logicStatements = new Set(['if','match','let','while','repeat','for_range','for_contact','for_entity','set','change','wait','wait_seconds','call',...controlTransfers]);
