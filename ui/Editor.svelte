@@ -42,10 +42,13 @@
   import {growSeamNeighbors} from '../src/room-geometry.mjs';
   import {updateRoomExit} from '../src/room-exits.mjs';
   import RoomMap from './RoomMap.svelte';
+  import RoomGeneration from './RoomGeneration.svelte';
+  import EncounterTables from './EncounterTables.svelte';
+  import {roomStyles,starterRoom} from '../src/room-styles.mjs';
   import { instanceNames, newInstanceName, spriteDragType } from '../src/instances.mjs';
 
   let project=$state(null), assets=$state([]), art=$state({}), tab=$state('room'), roomId=$state(''), spriteId=$state(''),
-    scriptMode=$state('blocks'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
+    scriptMode=$state('text'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
     dirty=$state(false), busy=$state(false), error=$state(''), status=$state('Opening project…'), newId=$state(''),
     newSource=$state('');
   let importFile=$state.raw(null), filePicker=$state(), assetError=$state('');
@@ -781,7 +784,7 @@
     })().finally(()=>projectWrite=null);
     return projectWrite;
   }
-  function saveScript(id,isRoom,isGame,data,isTile,authoring){
+  function saveScript(id,isRoom,isGame,data,isTile,authoring,path){
     if(authoring)roomAuthoring=authoring;
     if(isTile){status='Script saved';return;}
     if(isRoom){
@@ -796,7 +799,7 @@
       gameScript={declarations:data.declarations,constants:data.constants,collections:data.collections};
       const baseline=JSON.parse(savedProject);
       for(const key of ['flags','events','variables','controls','menus','camera','minimap']){delete project[key];delete baseline[key];}
-      project.gameScript??='scripts/game.cbor';
+      project.gameScript=path;
       baseline.gameScript=project.gameScript;
       savedProject=JSON.stringify(baseline);
       updateDirty(undefined,false);
@@ -805,7 +808,6 @@
     }
     const collection=isRoom?'rooms':'sprites';
     if(!project[collection][id].script){
-      const path=`scripts/${collection}/${id}.cbor`;
       project[collection][id].script=path;
       const baseline=JSON.parse(savedProject);
       if(baseline[collection][id])baseline[collection][id].script=path;
@@ -910,16 +912,25 @@
     editRoom(next=>next.layers.push({name:`Layer ${next.layers.length+1}`,order,collidable:false,cells:[]}));
     layerIndex=room.layers.length-1;
   }
+  async function duplicateRoom(){
+    if(busy||!newRoomName.trim())return;
+    busy=true;error='';
+    try{
+      if(!await finishScript()||!await saveProject())return;
+      const {id,project:updated,edit,roomAuthoring:authoring}=await request('./api/room-copy/'+encodeURIComponent(roomId),'POST',{name:newRoomName});
+      savedProject=JSON.stringify(updated);
+      applyProject(savedProject,false);
+      roomAuthoring=authoring;
+      recordFile(edit,'duplicate room '+newRoomName.trim());
+      roomOperation='';
+      await selectRoom(id);
+    }catch(err){error=err.message;}finally{busy=false;}
+  }
   function addRoom(){
     const title=newRoomName.trim();
     if(!title)return;
     const id=resourceName(title,'room',[project.rooms]);
-    const topDown=newRoomView==='top_down';
-    project.rooms[id]={title,cols:28,rows:15,view:newRoomView,
-      layers:[
-        {name:topDown?'Ground':'Background',order:0,collidable:false,cells:[]},
-        {name:topDown?'Walls':'Terrain',order:2,collidable:true,cells:[]},
-      ],entities:[]};
+    project.rooms[id]={title,...starterRoom(newRoomView,project.tileSize??24,{rows:15})};
     roomOperation='';
     selectRoom(id);
     updateDirty('creation of '+title);
@@ -1298,6 +1309,12 @@
               <label><input type="checkbox" checked={project.shareable!==false}
                 onchange={event=>set(project,'shareable',event.currentTarget.checked)}> Let players download this cartridge when they join</label>
             </section>
+            <EncounterTables tables={project.encounters??{}} sprites={project.sprites??{}} onChange={(tables,removed)=>{
+              if(removed)for(const map of Object.values(project.rooms))for(const entity of map.entities??[]){
+                if(entity.encounter===removed)delete entity.encounter;
+              }
+              set(project,'encounters',tables);
+            }}/>
             <section aria-label="Tile grid">
               <h3>Tile grid</h3>
               <div class="row"><span>Tile size</span><strong>{project.tileSize??24} × {project.tileSize??24} px</strong>
@@ -1382,7 +1399,9 @@
             {:else}<button class="small-button" onclick={()=>set(project,'start',roomId)}>Set as starting room</button>{/if}
           </div>
           <label class="stack">Room name <input value={room.title??roomId} onchange={e=>setRoom('title',e.currentTarget.value)}></label>
-          <p class="muted">{roomView==='top_down'?'Top-down':'Platformer'}</p>
+          <div class="row"><small>{roomView==='top_down'?'Top-down':'Platformer'}</small>
+            <button class="small-button" disabled={busy} onclick={()=>{newRoomName=(room.title??roomId)+' copy';roomOperation='duplicate';}}>Duplicate room…</button>
+          </div>
           <div class="stack asset-source">
             <SearchSelect label="Background image" value={roomBackground??''} disabled={busy||importingBackground}
               options={[{value:'',label:'None'},...artFiles.filter(file=>!art[file]?.error).map(value=>({value,label:value.split('/').at(-1)}))]}
@@ -1392,6 +1411,8 @@
             <input hidden type="file" aria-label="Background image file" bind:this={backgroundPicker} accept=".png,.ase,.aseprite"
               onchange={e=>importBackground(e.currentTarget)}>
           </div>
+          {#key roomId}<RoomGeneration {room} {roomId} rooms={project.rooms} {roomAuthoring} view={roomView} size={project.tileSize??24} onScript={openRoomScript}
+            onChange={value=>setRoom('generation',value)}/>{/key}
         {:else if roomPanel==='layers'}
           <div class="heading row mini"><h3>Draw order</h3><button class="small-button" disabled={busy} onclick={addLayer}>Add layer</button></div>
           {#each sortedLayers as {layer:item,index}}
@@ -1437,6 +1458,16 @@
               <button class="small-button" onclick={()=>openDefinition(actor.sprite)}>Edit type</button>
             </div>
             <label class="stack">Name in this room <input maxlength="64" value={actor.name} onchange={e=>changeActor('name',e.currentTarget.value)}></label>
+            {#if (roomAuthoring[roomId]?.players?.[actor.name??actor.sprite]??actor.player)==null}
+              {#if Object.keys(project.encounters??{}).length||actor.encounter}
+                <label class="stack">Encounter table <select value={typeof actor.encounter==='string'?actor.encounter:actor.encounter?'custom':''}
+                  onchange={event=>changeActor('encounter',event.currentTarget.value||undefined)}>
+                  <option value="">Fixed entity</option>
+                  {#if Array.isArray(actor.encounter)}<option value="custom" disabled>Custom outcomes (source file)</option>{/if}
+                  {#each Object.entries(project.encounters??{}) as [id,table]}<option value={id}>{table.name}</option>{/each}
+                </select></label>
+              {:else if room.generation}<p class="muted">Create an encounter table in Game to randomize this placement.</p>{/if}
+            {/if}
             <div class="pair">
               <label class="stack">X position <input type="number" min="0" value={actor.x} onchange={e=>changeActor('x',e.currentTarget.valueAsNumber)}></label>
               <label class="stack">Y position <input type="number" min="0" value={actor.y} onchange={e=>changeActor('y',e.currentTarget.valueAsNumber)}></label>
@@ -1490,8 +1521,17 @@
     <Modal title="New Room" onClose={()=>roomOperation=''}>
       <form onsubmit={event=>{event.preventDefault();addRoom();}}>
         <label>Room name<input bind:value={newRoomName} maxlength="100" required></label>
-        <label>Room template<select bind:value={newRoomView}><option value="platformer">Platformer</option><option value="top_down">Top-down</option></select></label>
+        <label>Room template<select bind:value={newRoomView}>{#each roomStyles as [id,label]}<option value={id}>{label}</option>{/each}</select></label>
         <div class="dialog-actions"><button type="button" onclick={()=>roomOperation=''}>Cancel</button><button class="primary">Create room</button></div>
+      </form>
+    </Modal>
+  {:else if roomOperation==='duplicate'}
+    <Modal title="Duplicate Room" onClose={()=>roomOperation=''} {busy}>
+      <form onsubmit={event=>{event.preventDefault();duplicateRoom();}}>
+        <label>Room name<input bind:value={newRoomName} maxlength="100" required disabled={busy}></label>
+        <p class="muted">Copy the layout, entities, and script into a separate room you can use as a template.</p>
+        {#if error}<p role="alert">{error}</p>{/if}
+        <div class="dialog-actions"><button type="button" disabled={busy} onclick={()=>roomOperation=''}>Cancel</button><button class="primary" disabled={busy}>Duplicate</button></div>
       </form>
     </Modal>
   {:else if roomOperation==='removeLayer'}

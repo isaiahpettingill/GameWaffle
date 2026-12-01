@@ -1,0 +1,57 @@
+{
+  "name": "Climb, Ducky, Climb!",
+  "start": "everest",
+  "tileSize": 8,
+  "physicsUnits": "pixels",
+  "gameScript": "scripts/game.ws",
+  "coverImage": "assets/sprites/title.png",
+  "sprites": {
+    "duck": {"title": "Ducky", "source": "assets/sprites/duck.aseprite", "script": "scripts/sprites/duck.ws", "animation": "Hidden", "alwaysActive": true, "gravityMode": "room"},
+    "terrain": {"title": "Original Game Boy platforms", "source": "assets/sprites/platforms.aseprite", "animation": "hidden", "script": "scripts/sprites/terrain.ws", "alwaysActive": true, "gravityMode": "room"},
+    "title": {"source": "assets/sprites/title.png"},
+    "summit": {"source": "assets/sprites/summit.png"},
+    "sky_0": {"source": "assets/sprites/sky-0.png"},
+    "sky_1": {"source": "assets/sprites/sky-1.png"},
+    "sky_2": {"source": "assets/sprites/sky-2.png"},
+    "sky_3": {"source": "assets/sprites/sky-3.png"},
+    "sky_4": {"source": "assets/sprites/sky-4.png"},
+    "sky_5": {"source": "assets/sprites/sky-5.png"},
+    "sky_6": {"source": "assets/sprites/sky-6.png"},
+    "sky_7": {"source": "assets/sprites/sky-7.png"}
+  },
+  "audio": {
+    "music": {"source": "assets/audio/music.qoa"},
+    "music_hard": {"source": "assets/audio/music-hard.qoa"},
+    "music_high": {"source": "assets/audio/music-high.qoa"},
+    "jump": {"source": "assets/audio/jump.qoa"},
+    "flap": {"source": "assets/audio/flap.qoa"},
+    "tumble": {"source": "assets/audio/tumble.qoa"},
+    "camp": {"source": "assets/audio/camp.qoa"},
+    "summit": {"source": "assets/audio/summit.qoa"}
+  },
+  "tiles": {},
+  "rooms": {
+    "everest": {
+      "title": "Mount Everest",
+      "cols": 20, "rows": 18,
+      "view": "platformer",
+      "backgroundImage": "assets/sprites/title.png",
+      "script": "scripts/rooms/everest.json5",
+      "layers": [],
+      "entities": [
+        {"name": "Ducky", "sprite": "duck", "x": 24, "y": 112, "layer": 2},
+        {"name": "Platform 1", "sprite": "terrain", "x": 0, "y": 0},
+        {"name": "Platform 2", "sprite": "terrain", "x": 1, "y": 0},
+        {"name": "Platform 3", "sprite": "terrain", "x": 2, "y": 0},
+        {"name": "Platform 4", "sprite": "terrain", "x": 3, "y": 0},
+        {"name": "Platform 5", "sprite": "terrain", "x": 4, "y": 0},
+        {"name": "Platform 6", "sprite": "terrain", "x": 5, "y": 0},
+        {"name": "Platform 7", "sprite": "terrain", "x": 6, "y": 0},
+        {"name": "Platform 8", "sprite": "terrain", "x": 7, "y": 0},
+        {"name": "Platform 9", "sprite": "terrain", "x": 8, "y": 0},
+        {"name": "Platform 10", "sprite": "terrain", "x": 9, "y": 0},
+        {"name": "Platform 11", "sprite": "terrain", "x": 10, "y": 0}
+      ]
+    }
+  }
+}

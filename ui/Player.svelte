@@ -56,20 +56,22 @@
     const next = unpack(bytes);
     const room = Object.hasOwn(next.rooms, requestedRoom) ? requestedRoom : next.start;
     const version = ++loadVersion;
-    const firstAtlas = await loadAtlas(next.atlases[room]);
-    const loadedRuntime = await createRuntime(bytes, room, Math.min(connectedPads().length,4),cameraWindow(),aot);
+    const seed=crypto.getRandomValues(new Uint32Array(1))[0];
+    const loadedRuntime=await createRuntime(bytes,room,Math.min(connectedPads().length,4),cameraWindow(),aot,seed);
+    const first=decodeFrame(loadedRuntime.snapshot());
+    let firstAtlas;
+    try{firstAtlas=await loadAtlas(next.atlases[first.room]);}catch(error){loadedRuntime.free();throw error;}
     if (version !== loadVersion) { loadedRuntime.free(); return; }
     runtime?.free();
     runtime = loadedRuntime;
-    runtime.set_seed(crypto.getRandomValues(new Uint32Array(1))[0]);
     cart = next;
     currentBytes = bytes;
     currentAot = aot;
     startingRoom = room;
-    atlasImages = {[room]:firstAtlas};
+    atlasImages = {[first.room]:firstAtlas};
     audio.setCart(next);
     error = '';
-    show(decodeFrame(runtime.snapshot()));
+    show(first);
     status = 'Local game';
     if(window.__GAMEWAFFLE_PLAYTEST__&&muted&&!manuallyMuted)enableAudio();
   }
@@ -77,6 +79,7 @@
     if (snapshot?.room!==frame.room || snapshot?.tick>frame.tick) {
       const current=cart;
       for(const id of cart.rooms[frame.room].neighbors??[]){
+        if(atlasImages[id])continue;
         loadAtlas(cart.atlases[id]).then(image=>{if(current===cart)atlasImages[id]=image;}).catch(e=>{if(current===cart)error=e.message;});
       }
     }
@@ -359,7 +362,7 @@
     <small>Local players share this screen. Connect a gamepad for each additional player.</small>
     {#if players>1}<small>Player 2 uses IJKL, N, M, comma, and period.</small>{/if}
   </section>{/if}
-  <div class="feedback" role="status">{shaderStatus||status}{#if lanSlots.length} · P{lanSlots.map(n=>n+1).join(', P')}{/if}</div>
+  <div class="feedback" role="status">{shaderStatus||status}{#if snapshot?.roomSettings?.scrollDistance!=null} · {Math.floor(snapshot.roomSettings.scrollDistance)} px{/if}{#if lanSlots.length} · P{lanSlots.map(n=>n+1).join(', P')}{/if}</div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <div class="playfield">
     <div class="screen">
@@ -374,8 +377,8 @@
             <button data-button="right" aria-label="Right">▶</button>
             <button data-button="down" aria-label="Down">▼</button>
           </div>
-          <button class="start" data-button="menu">Start</button>
-          <div class="actions"><button data-button="x">X</button><button data-button="b">B</button><button data-button="a">A</button></div>
+          <div class="actions"><button data-button="a">A</button><button data-button="b">B</button><button data-button="x">X</button></div>
+          <button class="start" data-button="menu">START</button>
         </div>
       {/if}
   </div>
@@ -395,11 +398,10 @@
   canvas{width:100%;height:100%;position:absolute;left:0;top:0;object-fit:contain}
   canvas[hidden]{display:none}
   .shader-output{pointer-events:none}
-  .touch{position:absolute;inset:0;pointer-events:none;touch-action:none;display:grid;grid-template-columns:1fr auto 1fr;align-items:end;padding:clamp(.35rem,2vw,1rem);}
+  .touch{position:absolute;inset:0;pointer-events:none;touch-action:none;display:grid;grid-template-columns:1fr 1fr;align-items:end;padding:clamp(.35rem,2vw,1rem);}
   .touch button{pointer-events:auto;touch-action:none;user-select:none;background:#292537d9;border-color:#9d819ccc;color:#fff1d6;min-width:34px;min-height:34px;padding:.2rem;}
   @media (orientation:portrait){
-    .touch{position:relative;inset:auto;flex:none;align-items:center;min-height:min(24dvh,10rem);padding:.6rem .9rem calc(.6rem + env(safe-area-inset-bottom));background:#181825;border-top:1px solid #45475a}
-    .start{transform:translateY(.8rem)}
+    .touch{position:relative;inset:auto;flex:none;align-items:center;grid-template-rows:auto auto;min-height:min(26dvh,11rem);padding:.6rem .75rem calc(.6rem + env(safe-area-inset-bottom));background:#181825;border-top:1px solid #45475a}
   }
   .dpad{justify-self:start;display:grid;grid-template:repeat(3,clamp(25px,7vw,47px))/repeat(3,clamp(25px,7vw,47px));gap:1px;}
   .dpad button{font-size:.8rem;min-width:0;min-height:0;}
@@ -407,11 +409,12 @@
   .dpad button:nth-child(2){grid-area:2/1;}
   .dpad button:nth-child(3){grid-area:2/3;}
   .dpad button:nth-child(4){grid-area:3/2;}
-  .actions{--face-size:clamp(34px,8vw,50px);display:grid;grid-template:repeat(4,calc(var(--face-size)/2))/repeat(2,var(--face-size));gap:2px 4px;justify-self:end;align-items:center}
-  .actions [data-button=x]{grid-area:1/1/span 2}
-  .actions [data-button=b]{grid-area:3/1/span 2}
-  .actions [data-button=a]{grid-area:2/2/span 2}
-  .actions button{width:var(--face-size);height:var(--face-size);border-radius:50%;font-weight:750;}
-  .start{font-size:.73rem;}
+  .actions{--face-size:clamp(42px,13vw,58px);--drop:calc(var(--face-size)*.28);display:flex;align-self:center;gap:3px;justify-self:end}
+  .touch .actions button{width:var(--face-size);height:var(--face-size);border-radius:50%;font-size:1rem;font-weight:750;}
+  .actions [data-button=b]{margin-top:var(--drop)}
+  .actions [data-button=x]{margin-top:calc(var(--drop)*2)}
+  .touch .start{position:absolute;bottom:clamp(.35rem,2vw,1rem);left:50%;transform:translateX(-50%);min-width:4rem;min-height:2.6rem;font-size:.75rem;border-radius:999px}
+  @media (orientation:portrait){.touch .start{position:static;margin:-.35rem auto 0;grid-column:1/-1;transform:none}}
+  @media (orientation:landscape){.actions{align-self:end}}
   @media(pointer:coarse){.toolbar button,.options button,.toolbar select,.options select{height:2.75rem}.toolbar button.icon{width:2.75rem}}
 </style>

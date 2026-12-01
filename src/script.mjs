@@ -99,7 +99,7 @@ export function compileScript(script,modules={},trace,registry){
     collections:registry?.collections??validateCollections(script.collections),
     aliases:registry?.propertyAliases??propertyAliases(script.declarations?.globals,script.declarations?.flags,registry?.items),
   };
-  const {events,physics,definition,instances,layers,exits}=compileInitProperties(script.events,registry);
+  const {events,physics,definition,instances,layers,exits,generation}=compileInitProperties(script.events,registry);
   const result=compileEvents(script,events,modules,trace,registry,context);
   for(const [name,r] of routines){
     const args=r.params.map((_,index)=>defaults[paramType(r,index)]);
@@ -107,7 +107,7 @@ export function compileScript(script,modules={},trace,registry){
     try{compileEvents(script,{start:[block]},modules,undefined,registry,context);}
     catch(error){if(error.node===block || !error.node)error.node=r;throw error;}
   }
-  return {...result,...(physics?{initPhysics:physics}:{}),...(definition?{definition}:{}),...(instances?{instances}:{}),...(layers?{layers}:{}),...(exits?{exits}:{})};
+  return {...result,...(physics?{initPhysics:physics}:{}),...(definition?{definition}:{}),...(instances?{instances}:{}),...(layers?{layers}:{}),...(exits?{exits}:{}),...(generation?{generation}:{})};
 }
 function validateScriptDefinition(script,modules,routines,registry) {
   const constants=script.constants??{};
@@ -155,7 +155,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     return result;
   }
   try {
-  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,tileSensing=false,assignsPlayer=false;
+  let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -293,6 +293,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(value.call==='text.lookup')requiresAbi17=true;
           if(value.call==='physics.gravity')requiresAbi19=true;
           if(value.call==='math.random_chance'||value.call==='math.random_sign')requiresAbi21=true;
+          if(namespace==='room')requiresAbi28=true;
           if(namespace==='tile')tileSensing=true;
           return result==='numeric'?numeric:result;
         }
@@ -465,7 +466,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
         enter(depth);
         current=block;
         if(block.op==='init_properties')throw Error('Connect one Init properties block directly below On init or On game startup');
-        if(['init_property','instance_property','layer_property','room_exit','alternate_exit'].includes(block.op))throw Error('Put static properties inside Init properties');
+        if(['init_property','instance_property','layer_property','room_exit','alternate_exit','dungeon_grid','dungeon_template','scroll_course','scroll_section'].includes(block.op))throw Error('Put static properties inside Init properties');
         if (block.op===validation)expression(block.value,0,depth+1);
         else if (block.op==='call')call(block.name,block.args,false,r=>{
           const returns=[];
@@ -513,7 +514,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           emit(commands.store,scope(variableScope),...word(named(name,variableScope)),0);
         } else if(block.op==='apply_shaders'||block.op==='apply_background_shaders'){
           const background=block.op==='apply_background_shaders';
-          if(registry && !registry.gameScript && !registry.roomScript)throw Error('Apply shaders in a Room or Game script');
+          if(registry&&!registry.moduleScript&&!registry.gameScript&&!registry.roomScript)throw Error('Apply shaders in a Room or Game script');
           if(background&&registry?.gameScript)throw Error('Apply background shaders in a Room script');
           if(!Array.isArray(block.passes)||block.passes.length>8)throw Error('Use up to eight passes in a shader pipeline');
           requiresAbi13=true;
@@ -626,6 +627,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(block.op==='jump'||block.op==='jump_force')scriptJump=true;
           if(block.op==='apply_gravity')scriptGravity=true;
           if(block.op==='assign_entity_player')assignsPlayer=true;
+          if(Opcodes[block.op]>=158)requiresAbi28=true;
           if(Opcodes[block.op]>=87)requiresAbi10=true;
           if(Opcodes[block.op]>=92)requiresAbi12=true;
           if(Opcodes[block.op]>=139)requiresAbi13=true;
@@ -739,6 +741,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

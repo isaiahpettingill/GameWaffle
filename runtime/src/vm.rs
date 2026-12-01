@@ -256,6 +256,9 @@ impl Program {
                 154 => "No",
                 155 => "W",
                 157 => "orrrrr",
+                158 => "WW",
+                159 => "N",
+                160 | 161 => "W",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -322,7 +325,7 @@ impl Program {
                     b'u' => index <= crate::shader::MAX_SHADER_WORDS,
                     b'o' if opcode == 137 => index < 3,
                     b'o' if opcode == 138 => index < 3,
-                    b'o' if opcode == 143 => index < 33,
+                    b'o' if opcode == 143 => index < 38,
                     b'o' if opcode == 154 => index < 2,
                     b'o' if opcode == 50 => index < 27,
                     b'o' if opcode == 157 => index < 9,
@@ -623,7 +626,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 158] = [
+const HANDLERS: [Handler; 162] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -782,7 +785,34 @@ const HANDLERS: [Handler; 158] = [
     execute::<155>,
     execute::<156>,
     execute::<157>,
+    execute::<158>,
+    execute::<159>,
+    execute::<160>,
+    execute::<161>,
 ];
+fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
+    use crate::room_style::{RunTransition, side_index};
+    let [a,b,..]=i.args;
+    if op==160 { return cx.runtime.set_room_scroll_speed(m.registers[a as usize].float() as f32); }
+    if op==161 { return cx.runtime.set_dungeon_auto_doors(!m.registers[a as usize].zero()); }
+    let action = if op==158 {
+        let Value::Text(name)=&m.registers[a as usize] else {return Err("Choose a generated room by ID");};
+        let Value::Small(seed)=m.registers[b as usize] else {return Err("Use an integer seed from 0 to 4294967295");};
+        let seed=u32::try_from(seed).map_err(|_| "Use an integer seed from 0 to 4294967295")?;
+        if !cx.runtime.game.rooms.get(name.as_ref()).is_some_and(|room| room.generation.is_some()) {
+            return Err("Choose a room with dungeon or scroll generation");
+        }
+        RunTransition::Start { root: name.to_string(), seed }
+    } else {
+        let side=side_index(m.program.names[a as usize].as_ref()).ok_or("Choose a dungeon door side")?;
+        if !cx.runtime.has_dungeon_door(side) {return Ok(());}
+        RunTransition::Door(side)
+    };
+    cx.runtime.transition = None;
+    cx.runtime.run_transition = Some(action);
+    Ok(())
+}
+
 fn execute<const OP: u8>(
     i: &Instruction,
     program: &Program,
@@ -793,6 +823,7 @@ fn execute<const OP: u8>(
     m.pc += 1;
     cx.fuel -= 1;
     match OP {
+        158..=161 => generation_command(OP, i, m, cx),
         157 => next_entity(i, m, cx),
         152 => draw_layer_sprite(i, m, cx, false),
         153 => draw_layer_sprite(i, m, cx, true),

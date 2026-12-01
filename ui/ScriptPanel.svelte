@@ -16,10 +16,10 @@
   let preset=$state('platformer'),dynamic=$state(false),replaceLegacy=$state(false),dialogError=$state('');
   const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':(isTile?'./api/tile-script/':isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
   let textHost,textEditor,original;
-  let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
+  let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('text'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
   const baseFile=$derived(isGame?'game':(isTile?'tile:':isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
-  const registry=()=>({localization,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
+  const registry=()=>({localization,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,moduleScript:Boolean(selected),gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
   let timer,pendingSave,editNumber=0,saving=$state(false);
   let draft,recovered=$state(false);
   function changed(){
@@ -72,7 +72,10 @@
         unit.layout=original?.layout;original={...unit,source};blockEditor.load(unit);
         textEditor.dispose();textEditor=null;mode=next;
       }
-    }catch(err){error=err.message;}finally{busy=false;}
+    }catch(err){error=err.message;}finally{
+      busy=false;
+      if(dirty){clearTimeout(timer);timer=setTimeout(flush,650);}
+    }
   }
   async function open(id,discard=false){
     const current=++version;
@@ -148,8 +151,8 @@
       const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
       if(!result.ok)throw Error((await result.json()).error);
       const saved=await result.json();
-      onFileEdit(saved.edit,'script edit in '+(selected||sprite));original=data;
-      if(!selected)await onSave(sprite,isRoom,isGame,data,isTile,saved.roomAuthoring);
+      onFileEdit(saved.edit,'script edit in '+(selected||sprite));original={...data,source:saved.source};
+      if(!selected)await onSave(sprite,isRoom,isGame,data,isTile,saved.roomAuthoring,saved.path);
       error='';
       if(generation===editNumber){dirty=false;recovered=false;await draft.write(null);}
       return true;

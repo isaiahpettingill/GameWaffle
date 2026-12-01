@@ -207,6 +207,8 @@ pub struct PendingRespawn {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Spawn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encounter: Vec<crate::room_style::Encounter>,
     #[serde(default, rename = "tileMark", skip_serializing_if = "Option::is_none")]
     pub tile_mark: Option<TileMark>,
     #[serde(default, rename = "standardRespawn")]
@@ -294,6 +296,10 @@ pub struct Exit {
 }
 #[derive(Clone, Deserialize)]
 pub struct Room {
+    #[serde(default)]
+    pub generation: Option<crate::room_style::Generation>,
+    #[serde(default)]
+    pub portals: [Vec<[u32; 2]>; 4],
     #[serde(default, rename = "scriptHost")]
     pub script_host: Option<String>,
     #[serde(default, rename = "layoutKey")]
@@ -343,12 +349,16 @@ pub struct Item {
 }
 #[derive(Clone, Deserialize)]
 pub struct MenuDefinition {
+    #[serde(default, rename = "fullScreen")]
+    pub full_screen: bool,
     pub title: String,
     pub options: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Menu {
+    #[serde(default, rename = "fullScreen", skip_serializing_if = "std::ops::Not::not")]
+    pub full_screen: bool,
     pub id: String,
     pub controls: String,
     pub owner: u32,
@@ -361,6 +371,8 @@ pub struct Menu {
 pub struct Game {
     #[serde(default, rename = "pixelUnits")]
     pub pixel_units: bool,
+    #[serde(default, rename = "colliderMass")]
+    pub collider_mass: bool,
     #[serde(default, rename = "carryPlayers")]
     pub carry_players: bool,
     #[serde(default)]
@@ -377,6 +389,8 @@ pub struct Game {
     pub text: BTreeMap<String, String>,
     #[serde(default)]
     pub menus: BTreeMap<String, MenuDefinition>,
+    #[serde(default, rename = "startupMenu")]
+    pub startup_menu: String,
     #[serde(default)]
     pub controls: BTreeMap<String, u8>,
     #[serde(default)]
@@ -537,6 +551,8 @@ pub enum SoundCommand {
 #[serde(default, rename_all = "camelCase")]
 pub struct RoomSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_distance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shader: Option<crate::RoomShader>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pipeline: Option<Vec<crate::ShaderPass>>,
@@ -613,6 +629,7 @@ impl RoomSettings {
 
     pub(crate) fn valid(&self) -> bool {
         self.shader_pipeline.as_deref().is_none_or(crate::shader::valid_pipeline)
+            && self.scroll_distance.is_none_or(|distance| distance.is_finite() && distance >= 0.)
             && crate::shader::valid_pipeline(&self.background_shaders)
             && self.shader.is_none_or(|shader| shader.strength <= 100)
             && self.zoom.is_none_or(|zoom| (0.25..=4.0).contains(&zoom))
@@ -718,10 +735,12 @@ pub struct LayerSpriteView<'a> {
     pub parallax: f32,
 }
 
+fn shapes_empty(shapes: &[crate::drawing::Shape]) -> bool { shapes.is_empty() }
+
 #[derive(Serialize)]
 pub struct Snapshot<'a> {
-    #[serde(skip_serializing_if = "<[crate::drawing::Shape]>::is_empty")]
-    pub shapes: &'a [crate::drawing::Shape],
+    #[serde(skip_serializing_if = "shapes_empty")]
+    pub shapes: std::borrow::Cow<'a, [crate::drawing::Shape]>,
     #[serde(rename = "gameSettings", skip_serializing_if = "GameSettings::is_default")]
     pub game_settings: &'a GameSettings,
     #[serde(

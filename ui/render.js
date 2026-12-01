@@ -155,7 +155,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const player=snapshot.actors.find(actor=>actor.player===0);
   const focus=snapshot.focus??(player?[player.x,player.y]:[room.width/2,room.height/2]);
   const localView=cameraView(snapshot.gameSettings?.display??cart.camera??{},room,atlas,[box.width,box.height],focus,settings.zoom,settings.cameraHeight);
-  const [x,y,width,height]=presentation&&cart.runtimeAbi>=15&&snapshot.viewport
+  const [x,y,width,height]=(settings.scrollDistance!=null||presentation&&cart.runtimeAbi>=15)&&snapshot.viewport
     ? snapshot.viewport : [localView.x,localView.y,localView.width,localView.height];
   const {resolution}=localView;
   const roomPipeline=settings.shaderPipeline;
@@ -412,9 +412,12 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
         const clip=value=>[...value].slice(0,columns).join('');
         lines=[clip(title),...options.slice(start,start+rows).map((label,i)=>clip((i+start===selected?'> ':'  ')+label)), clip(controls)];
       }else lines=[...dialogue_lines(snapshot.dialog,columns).split('\n').slice(0,Math.max(1,visibleRows-1)),snapshot.dialogControls??'A: Continue'];
-      y=Math.max(0,height-lines.length*glyphHeight-10);
-      ctx.fillRect(1,y,width-2,height-y-1);
-      for(const line of lines){text(line,4,y+1);y+=glyphHeight;}
+      const screen=snapshot.menu?.fullScreen;
+      const inset=screen?Math.max(4,Math.floor((width-Math.max(...lines.map(line=>[...line].length))*glyphWidth)/2)):4;
+      y=Math.max(0,screen?Math.floor((height-lines.length*glyphHeight)/2):height-lines.length*glyphHeight-10);
+      if(screen){ctx.fillStyle='#101a23';ctx.fillRect(0,0,width,height);}
+      else ctx.fillRect(1,y,width-2,height-y-1);
+      for(const line of lines){text(line,inset,y+1);y+=glyphHeight;}
     }
   }
   if(frame!==canvas){

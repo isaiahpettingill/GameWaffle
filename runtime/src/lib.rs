@@ -13,6 +13,7 @@ mod particles;
 mod path;
 mod physics;
 mod progress;
+mod room_style;
 mod shader;
 mod sensing;
 #[cfg(target_arch = "wasm32")]
@@ -49,7 +50,9 @@ const SCRIPT_FUEL: usize = RESUME_FUEL + EVENT_FUEL + TICK_FUEL + LATE_FUEL + CO
 type SpritePrograms = BTreeMap<String, vm::Programs>;
 
 fn read_cartridge_game(bytes: &[u8]) -> Result<Game, String> {
-    let data = cartridge::Sections::read(verify_cartridge(bytes)?)?.simulation()?;
+    let sections = cartridge::Sections::read(verify_cartridge(bytes)?)?;
+    sections.require_compatible_player()?;
+    let data = sections.simulation()?;
     ciborium::from_reader(data.as_slice()).map_err(|error| error.to_string())
 }
 
@@ -273,6 +276,7 @@ pub struct Runtime {
     game: Game,
     room: String,
     room_entry: u32,
+    run_room: Option<room_style::RunRoom>,
     respawns: BTreeMap<String, Vec<PendingRespawn>>,
     visited: std::collections::BTreeSet<String>,
     world: World,
@@ -297,6 +301,7 @@ pub struct Runtime {
     sounds: Vec<SoundCommand>,
     events: Vec<RuntimeEvent>,
     transition: Option<String>,
+    run_transition: Option<room_style::RunTransition>,
     pending_start: Vec<u32>,
     broadcasts: std::collections::VecDeque<Broadcast>,
     event_deliveries: std::collections::VecDeque<EventDelivery>,
@@ -380,16 +385,23 @@ impl Runtime {
         Self::from_game_with_controllers(game, room, connected, gamepads, [width, height], seams, &[], 1)
     }
 
+    pub fn from_cartridge_seeded(
+        bytes: &[u8], room: Option<String>, connected: u8, gamepads: Option<u8>, width: u32, height: u32, seed: u32,
+    ) -> Result<Runtime, String> {
+        let game = read_cartridge_game(bytes)?;
+        Self::from_game_with_controllers(game, room, connected, gamepads, [width, height], false, &[], seed)
+    }
+
     /// Start an embedded web game with its trusted, export-generated companion module.
     #[cfg(target_arch = "wasm32")]
     pub fn from_cartridge_with_aot(
-        bytes: &[u8], aot: &[u8], room: Option<String>, gamepads: Option<u8>, width: u32, height: u32,
+        bytes: &[u8], aot: &[u8], room: Option<String>, gamepads: Option<u8>, width: u32, height: u32, seed: Option<u32>,
     ) -> Result<Runtime, String> {
         let game = read_cartridge_game(bytes)?;
         let module = aot.strip_prefix(AOT_VERSION)
             .and_then(|data| data.strip_prefix(&bytes[bytes.len() - 64..]))
             .unwrap_or_default();
-        Self::from_game_with_controllers(game, room, 1, gamepads, [width, height], false, module, 1)
+        Self::from_game_with_controllers(game, room, 1, gamepads, [width, height], false, module, seed.unwrap_or(1))
     }
 
     pub fn enable_debug(&mut self) {
@@ -438,13 +450,29 @@ impl Runtime {
     }
 
     pub fn reset(&mut self) -> Result<(), String> {
+        self.reset_to(&self.game.start.clone())
+    }
+
+    pub fn set_jit_enabled(&mut self, enabled: bool) {
+        self.jit_enabled = enabled && jit::SUPPORTED;
+    }
+
+    pub fn jit_executions(&self) -> u32 {
+        self.jit_runs
+    }
+}
+
+impl Runtime {
+    fn reset_to(&mut self, room: &str) -> Result<(), String> {
         self.inputs = [Input::default(); 4];
         self.tick = 0;
         self.room_entry = 0;
+        self.run_room = None;
         self.sounds.clear();
         self.clear_hud();
         self.shapes.clear();
         self.transition = None;
+        self.run_transition = None;
         self.game_properties.player_items = Default::default();
         self.checkpoint = None;
         self.checkpoint_requested = false;
@@ -463,18 +491,18 @@ impl Runtime {
         self.game_settings = GameSettings::default();
         self.reported_players = 1;
         self.reset_variables()?;
-        self.load(&self.game.start.clone())?;
-        self.game_startup()
+        self.load(room)?;
+        self.game_startup()?;
+        if room == self.game.start {
+            self.open_startup_menu();
+        }
+        Ok(())
     }
 
-    pub fn set_jit_enabled(&mut self, enabled: bool) {
-        self.jit_enabled = enabled && jit::SUPPORTED;
-    }
+}
 
-    pub fn jit_executions(&self) -> u32 {
-        self.jit_runs
-    }
-
+#[wasm_bindgen]
+impl Runtime {
     pub fn set_connected_players(&mut self, mask: u8) {
         self.gates_dirty |= self.connected_players != mask & 15;
         self.connected_players = mask & 15;
@@ -518,7 +546,10 @@ impl Runtime {
         let [w,h] = [size[0].min(limits[0]), size[1].min(limits[1])];
         let focus = focus.or_else(|| self.scene_actors().find(|actor| !actor.hidden && actor.player == Some(0)).map(|actor| [actor.p.x, actor.p.y]))
             .unwrap_or([full[0] as f32 / 2., full[1] as f32 / 2.]);
-        let margins = if self.camera_seams { room.seam_margins } else { [0; 4] };
+        let margins = if let Some((direction, extent)) = self.scroll_geometry() {
+            if direction.axis() == 0 { [extent as u32, extent as u32, 0, 0] }
+            else { [0, 0, extent as u32, extent as u32] }
+        } else if self.camera_seams { room.seam_margins } else { [0; 4] };
         let axis = |center: f32, size: u32, limit: u32, before: u32, after: u32| {
             let half = size / 2;
             ((f64::from(center) + 0.5).floor() as i32).saturating_sub(half as i32)
@@ -529,6 +560,13 @@ impl Runtime {
     }
 
     fn focus(&self) -> Option<[f32; 2]> {
+        if let Some(mut focus) = self.scroll_focus() {
+            let transverse = 1 - self.scroll_geometry().unwrap().0.axis();
+            if let Some(player) = self.scene_actors().find(|actor| actor.active() && actor.player == Some(0)) {
+                focus[transverse] = player.p[transverse];
+            }
+            return Some(focus);
+        }
         if self.group_camera {
             let mut players = self.scene_actors().filter(|actor| {
                 !actor.hidden && actor.player.is_some_and(|slot| self.connected_players & (1 << slot) != 0)
@@ -663,7 +701,7 @@ impl Runtime {
         Snapshot {
             room_settings: &self.room_settings,
             game_settings: &self.game_settings,
-            shapes: &self.shapes,
+            shapes: self.scene_shapes(),
             particles: self.particles.visible_batches(),
             room: &self.room,
             explored: (self.game_settings.minimap.as_deref().unwrap_or(&self.game.minimap) == "explored").then_some(&self.visited),
@@ -726,7 +764,8 @@ impl Runtime {
 
     fn script_mass(&self, actor: &Actor) -> f64 {
         actor.body.filter(|_| actor.physics.mode == Mode::Dynamic).map_or(0.0, |body| {
-            f64::from(self.world.body(body).mass()) * self.game.mass_scale()
+            let mass=if self.game.collider_mass {self.world.collider_mass(body)} else {self.world.body(body).mass()};
+            f64::from(mass) * self.game.mass_scale()
         })
     }
 
@@ -822,6 +861,7 @@ impl Runtime {
                 return Err("Invalid room dimensions or actor count".into());
             }
         }
+        room_style::validate(&game)?;
         let programs = decode_programs(&mut game)?;
         #[cfg(target_arch = "wasm32")]
         if !_aot.is_empty() {
@@ -847,6 +887,7 @@ impl Runtime {
             }).collect();
             (!timers.is_empty()).then(|| (name.clone(),timers))
         }).collect();
+        let show_startup_menu = room.is_none();
         let start = room.unwrap_or_else(|| game.start.clone());
         let world = World::new(0.0, game.pixel_units);
         let mut rt = Runtime {
@@ -854,6 +895,7 @@ impl Runtime {
             game,
             room: String::new(),
             room_entry: 0,
+            run_room: None,
             respawns: Default::default(),
             visited: Default::default(),
             world,
@@ -878,6 +920,7 @@ impl Runtime {
             sounds: Vec::new(),
             events: Vec::new(),
             transition: None,
+            run_transition: None,
             pending_start: Vec::new(),
             broadcasts: Default::default(),
             event_deliveries: Default::default(),
@@ -933,6 +976,9 @@ impl Runtime {
         rt.load(&start)?;
         rt.update_startup_controllers();
         rt.game_startup()?;
+        if show_startup_menu {
+            rt.open_startup_menu();
+        }
         rt.startup_gamepads = None;
         Ok(rt)
     }
@@ -959,10 +1005,30 @@ impl Runtime {
             }
         }
         self.apply(&mut actions, &inputs);
-        if let Some(room) = self.transition.take() {
-            self.load(&room)?;
+        if let Some(result) = self.apply_transition(None) {
+            result?;
         }
         Ok(())
+    }
+
+    fn open_startup_menu(&mut self) {
+        if self.menu.is_some() {
+            return;
+        }
+        let Some(menu) = self.game.menus.get(&self.game.startup_menu)
+            .filter(|menu| menu.full_screen && !menu.options.is_empty()) else {
+            return;
+        };
+        self.menu = Some(model::Menu {
+            full_screen: true,
+            id: self.game.startup_menu.clone(),
+            controls: self.game.text.get("menu_screen_controls").cloned().unwrap_or_else(|| "[A / START] Select".into()),
+            owner: 0,
+            title: menu.title.clone(),
+            options: menu.options.clone(),
+            selected: 0,
+            items: Vec::new(),
+        });
     }
 
     fn clear_hud(&mut self) {
@@ -975,16 +1041,31 @@ impl Runtime {
         self.room_settings.text_color = None;
     }
 
-    fn load(&mut self, id: &str) -> Result<(), String> {
+    fn load_instance(&mut self, id: &str, run: Option<room_style::RunRoom>) -> Result<(), String> {
+        self.load_room_layout(id, run, false)
+    }
+
+    fn load_fresh_instance(&mut self, id: &str, run: room_style::RunRoom) -> Result<(), String> {
+        let same_run = self.run_room.as_ref().is_some_and(|old| old.root == run.root);
+        self.load_room_layout(id, Some(run), same_run)
+    }
+
+    fn load_room_layout(&mut self, id: &str, run: Option<room_style::RunRoom>, discard_current: bool) -> Result<(), String> {
         let room = self.game.rooms.get(id).ok_or("Unknown room")?.clone();
+        let room_key = self.room_key();
+        let was_scroll = self.scroll_geometry().is_some();
         self.sounds.retain(|command| !matches!(command, SoundCommand::Play { .. }));
         if !self.room.is_empty() {
             self.sounds.push(SoundCommand::RoomChanged);
         }
         let game_actor = self.actors.remove(&0);
-        if !self.actors.is_empty() {
+        if was_scroll {
+            self.memory.remove(&room_key);
+            self.removed.remove(&room_key);
+            self.respawns.remove(&room_key);
+        } else if !discard_current && !self.actors.is_empty() {
             let state = self.room_memory();
-            self.memory.insert(self.room.clone(), state);
+            self.memory.insert(room_key, state);
         }
         self.actors.clear();
         self.resume_cursor = None;
@@ -999,8 +1080,13 @@ impl Runtime {
         self.world = World::new(room.gravity, self.game.pixel_units);
         self.contacts = Contacts::default();
         self.room = id.into();
+        self.run_room = run;
         self.room_entry = self.room_entry.wrapping_add(1);
-        self.visited.insert(self.room.clone());
+        self.visited.insert(self.run_room.as_ref().map_or_else(|| self.room.clone(), |run| run.root.clone()));
+        let scroll_distance = self.scroll_geometry().map(|(_, extent)| {
+            let run = self.run_room.as_ref().unwrap();
+            run.index as f64 * f64::from(extent) + f64::from(run.cursor)
+        });
         self.camera_actor = None;
         self.group_camera = room.group_camera_override.or(self.game_settings.group_camera).unwrap_or(room.group_camera);
         self.camera_slot = 0;
@@ -1009,6 +1095,7 @@ impl Runtime {
             zoom: room.camera_zoom,
             audio_restarts: self.room_settings.audio_restarts,
             text_color: self.room_settings.text_color,
+            scroll_distance,
             ..RoomSettings::default()
         };
         self.room_script_id = None;
@@ -1067,6 +1154,8 @@ impl Runtime {
         self.first_scene_actor = self.next;
         self.gates.clear();
         for spawn in room.entities {
+            if spawn.player.is_some() && self.run_room.as_ref().is_some_and(|run| run.index != 0) { continue; }
+            let Some(spawn) = room_style::resolve_encounter(spawn, id, self.run_room.as_ref(), self.seed) else { continue; };
             if spawn.is_gated() {
                 self.gates.push((spawn, None));
             } else if !self.was_removed(&spawn) && !self.waiting_respawn(&spawn) {
@@ -1117,7 +1206,7 @@ impl Runtime {
     }
 
     fn was_removed(&self, spawn: &Spawn) -> bool {
-        let Some(set) = self.removed.get(&self.room) else {
+        let Some(set) = self.removed.get(&self.room_key()) else {
             return false;
         };
         spawn
@@ -1132,7 +1221,7 @@ impl Runtime {
 
     fn waiting_respawn(&self, spawn: &Spawn) -> bool {
         spawn.name.as_ref().is_some_and(|name| {
-            self.respawns.get(&self.room).is_some_and(|queue| {
+            self.respawns.get(&self.room_key()).is_some_and(|queue| {
                 queue
                     .iter()
                     .any(|entry| entry.spawn.name.as_ref() == Some(name))
@@ -1141,7 +1230,8 @@ impl Runtime {
     }
 
     fn process_respawns(&mut self) -> Result<(), String> {
-        let Some(queue) = self.respawns.remove(&self.room) else {
+        let key = self.room_key();
+        let Some(queue) = self.respawns.remove(&key) else {
             return Ok(());
         };
         let size = self.game.rooms[&self.room].size;
@@ -1175,7 +1265,7 @@ impl Runtime {
             }
         }
         if !waiting.is_empty() {
-            self.respawns.insert(self.room.clone(), waiting);
+            self.respawns.insert(key, waiting);
         }
         Ok(())
     }
@@ -1255,6 +1345,7 @@ impl Runtime {
             size,
             (layer, spawn.player.filter(|slot| *slot < 4)),
         );
+        let room_key = self.room_key();
         let actor = self.actors.get_mut(&id).unwrap();
         if actor.sprite.is_none() && actor.physics.mode == Mode::Fluid && actor.tile.is_some() {
             // Fluid tiles use the game clock for synchronized animation.
@@ -1278,7 +1369,7 @@ impl Runtime {
         if let Some(state) = actor
             .persistence
             .as_ref()
-            .and_then(|key| self.memory.get(&self.room)?.get(key))
+            .and_then(|key| self.memory.get(&room_key)?.get(key))
         {
             actor.teleport(&mut self.world, Vec2::new(state.xy[0], state.xy[1]));
             actor.velocity(&mut self.world, Vec2::new(state.motion[0], state.motion[1]));
@@ -1498,6 +1589,7 @@ impl Runtime {
         self.prior_buttons = self.inputs.map(Input::bits);
         self.sounds.clear();
         self.events.clear();
+        if let Some(result) = self.scroll_controls(&inputs) { return result; }
         if let Some(menu) = self.menu.as_mut() {
             let mut choice = None;
             let owner_slot = self.actors.get(&menu.owner).and_then(|actor| actor.player);
@@ -1512,11 +1604,11 @@ impl Runtime {
                 if now.down && !before.down {
                     menu.selected = (menu.selected + 1) % count;
                 }
-                if now.a && !before.a {
+                if (now.a && !before.a) || (menu.full_screen && now.menu && !before.menu) {
                     choice = Some(menu.selected + 1);
                     break;
                 }
-                if now.b && !before.b {
+                if !menu.full_screen && now.b && !before.b {
                     choice = Some(0);
                     break;
                 }
@@ -1537,8 +1629,8 @@ impl Runtime {
                     self.control_fuel = 0;
                     self.run(menu.owner, "menu_selected", &inputs, &mut actions);
                     self.apply(&mut actions, &inputs);
-                    if let Some(room) = self.transition.take() {
-                        self.change_room(&room, &inputs)?;
+                    if let Some(result) = self.apply_transition(Some(&inputs)) {
+                        result?;
                     }
                 }
             }
@@ -1751,8 +1843,8 @@ impl Runtime {
         self.inputs = inputs;
         self.script_fuel += LATE_FUEL + std::mem::take(&mut self.control_fuel);
         self.apply(&mut actions, &inputs);
-        if let Some(room) = self.transition.take() {
-            return self.change_room(&room, &inputs);
+        if let Some(result) = self.apply_transition(Some(&inputs)) {
+            return result;
         }
 
         self.sync_gates()?;
@@ -1778,6 +1870,7 @@ impl Runtime {
         }
         self.world.step(&mut self.contacts);
         let height = self.game.rooms[&self.room].height;
+        let auto_scroll = self.scroll_geometry().is_some();
         for actor in self.actors.values_mut().filter(|a| a.active()) {
             if let Some(body) = actor.body {
                 let body = self.world.body(body);
@@ -1786,7 +1879,7 @@ impl Runtime {
             } else if actor.bullet.is_none() {
                 actor.p += (PPM * STEP) * actor.v;
             }
-            if actor.p.y > height + PPM * 4.0 {
+            if actor.p.y > height + PPM * 4.0 && !(auto_scroll && actor.player.is_some()) {
                 if actor.clone_source.is_none() && actor.player.is_some()
                     && actor
                         .origin
@@ -1846,9 +1939,10 @@ impl Runtime {
                 return self.load_game(&saved);
             }
         }
-        if let Some(room) = self.transition.take() {
-            return self.change_room(&room, &inputs);
+        if let Some(result) = self.apply_transition(Some(&inputs)) {
+            return result;
         }
+        if let Some(result) = self.step_scroll(&inputs).or_else(|| self.dungeon_exit(&inputs)) { return result; }
         self.cross_exit(&inputs)
     }
 
@@ -2211,8 +2305,13 @@ impl Runtime {
                     .filter(|menu| !menu.options.is_empty())
                 {
                     self.menu = Some(model::Menu {
+                        full_screen: menu.full_screen,
                         id: name.into(),
-                        controls: menu_controls(),
+                        controls: if menu.full_screen {
+                            self.game.text.get("menu_screen_controls").cloned().unwrap_or_else(|| "[A / START] Select".into())
+                        } else {
+                            menu_controls()
+                        },
                         owner: id,
                         title: menu.title.clone(),
                         options: menu.options.clone(),
@@ -2251,6 +2350,7 @@ impl Runtime {
                     self.dialog.push_back((text, None));
                 } else {
                     self.menu = Some(model::Menu {
+                        full_screen: false,
                         id: "inventory".into(),
                         controls: menu_controls(),
                         owner: id,
@@ -2632,6 +2732,7 @@ impl Runtime {
                 }
             }
             8 if self.game.rooms.contains_key(name) && name != self.room => {
+                self.run_transition = None;
                 self.transition = Some(name.into())
             }
             9 if self.game.sprites.contains_key(name) => {
@@ -2827,6 +2928,7 @@ impl Runtime {
                         actor.health = actor.physics.health;
                         actor.teleport(&mut self.world, actor.spawn);
                     } else if let Some(mut actor) = self.remove_entity_record(id) {
+                        let room_key = self.room_key();
                         let rule = actor
                             .origin
                             .as_ref()
@@ -2836,7 +2938,7 @@ impl Runtime {
                                 RespawnMode::Never => {
                                     if let Some(name) = &actor.name {
                                         self.removed
-                                            .entry(self.room.clone())
+                                            .entry(room_key.clone())
                                             .or_default()
                                             .insert(format!("entity/{name}"));
                                     }
@@ -2848,7 +2950,7 @@ impl Runtime {
                                         self.entry_removed.insert(name.clone());
                                     }
                                     if let Some(key) = &actor.persistence {
-                                        if let Some(records) = self.memory.get_mut(&self.room) {
+                                        if let Some(records) = self.memory.get_mut(&room_key) {
                                             records.remove(key);
                                         }
                                     }
@@ -2856,7 +2958,7 @@ impl Runtime {
                                         && let Some(spawn) = actor.origin.take()
                                     {
                                         let queue =
-                                            self.respawns.entry(self.room.clone()).or_default();
+                                            self.respawns.entry(room_key.clone()).or_default();
                                         if queue.len() < MAX_ACTORS {
                                             queue.push(PendingRespawn {
                                                 spawn,
@@ -2874,12 +2976,12 @@ impl Runtime {
                                 .as_ref()
                                 .and_then(|spawn| spawn.remember_removal)
                                 .unwrap_or(true);
-                            if let Some(records) = self.memory.get_mut(&self.room) {
+                            if let Some(records) = self.memory.get_mut(&room_key) {
                                 records.remove(&key);
                             }
                             if remember_removal {
                                 self.removed
-                                    .entry(self.room.clone())
+                                    .entry(room_key)
                                     .or_default()
                                     .insert(key);
                             }
@@ -2903,6 +3005,7 @@ impl Runtime {
             return;
         }
         let density_scale = if self.game.pixel_units { 1.0 } else { PPM * PPM };
+        let collider_mass = self.game.collider_mass;
         let zones: Vec<_> = self
             .actors
             .range(self.first_physics_actor..)
@@ -2938,9 +3041,11 @@ impl Runtime {
             let mut gravity = base_gravity;
             let mut fluid_drag = 0.0_f32;
             let mut submerged = 0.0;
-            let body_density = actor.physics.mass.map_or(actor.physics.density, |mass| {
-                mass * density_scale / (actor.width * actor.height)
-            });
+            let body_density = match (collider_mass,actor.physics.mass,actor.body) {
+                (true,Some(_),Some(body)) => self.world.collider_density(body).max(f32::MIN_POSITIVE),
+                (_,Some(mass),_) => mass * density_scale / (actor.width * actor.height),
+                _ => actor.physics.density,
+            };
             let mut ladder = false;
             let mut apply_zone = |region: &Zone| {
                 let zone = &region.physics;

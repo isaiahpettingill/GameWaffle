@@ -258,15 +258,15 @@ export function parseScript(source){
       else group[name]=id();
       eol();continue;
     }
-    if(['input','menu'].includes(peek())){
+    if(['input','menu','menu_screen'].includes(peek())){
       const kind=tokens[i++].s,name=id(),group=kind==='input'?game.controls:game.menus;
       if(Object.hasOwn(group,name))fail('Use a unique '+kind+' name');
       need('=');
       const read=kind==='input'?id:expr;
       const entries=[read()];while(eat(','))entries.push(read());
-      if(kind==='menu'&&(entries.length<2||entries.some(label=>typeof label!=='string')))
+      if(kind!=='input'&&(entries.length<2||entries.some(label=>typeof label!=='string')))
         fail('Give the menu a title and one or more text options');
-      group[name]=kind==='input'?entries:{title:entries[0],options:entries.slice(1)};
+      group[name]=kind==='input'?entries:{title:entries[0],options:entries.slice(1),...(kind==='menu_screen'?{fullScreen:true}:{})};
       eol();continue;
     }
     if(eat('resource')){
@@ -442,7 +442,7 @@ export function formatScript(script){
   for(const [name,literal] of Object.entries(script.declarations?.resources??{}))lines.push('resource '+name+' = '+value(literal));
   for(const [name,keys] of Object.entries(script.declarations?.controls??{}))lines.push('input '+name+' = '+keys.join(', '));
   for(const [name,menu] of Object.entries(script.declarations?.menus??{}))
-    lines.push('menu '+name+' = '+[menu.title,...menu.options].map(value).join(', '));
+    lines.push((menu.fullScreen?'menu_screen ':'menu ')+name+' = '+[menu.title,...menu.options].map(value).join(', '));
   for(const [name,fields] of Object.entries(script.collections?.types??{})){
     lines.push('object '+name);
     for(const [field,config] of Object.entries(fields))lines.push('  '+field+': '+config.type+(Object.hasOwn(config,'default')?' = '+value(config.default):''));

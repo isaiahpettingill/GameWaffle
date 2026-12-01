@@ -185,7 +185,12 @@ public final class LibraryActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == GAME_REQUEST) {
-            if (result == RESULT_FIRST_USER) message("Could not run this cartridge.");
+            if (result == RESULT_FIRST_USER) {
+                String error = data == null ? null : data.getStringExtra("error");
+                if (error == null) message("Could not run this cartridge.");
+                else new android.app.AlertDialog.Builder(this).setTitle("Could not open cartridge")
+                    .setMessage(error).setPositiveButton("OK", null).show();
+            }
             return;
         }
         if (result != RESULT_OK || data == null || data.getData() == null) return;

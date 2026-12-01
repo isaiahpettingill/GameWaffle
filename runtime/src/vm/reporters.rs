@@ -204,6 +204,11 @@ pub(super) fn evaluate(
             Value::from(i64::from(roll * 100. < chance))
         }
         32 => Value::from(2 * i64::from(crate::Runtime::next_random_u32(&mut cx.runtime.rng) & 1) - 1),
+        33 => Value::Small(cx.runtime.run_room.as_ref().map_or(0, |room| (room.index + 1) as i64)),
+        34 => Value::Small(cx.runtime.room_settings.scroll_distance.unwrap_or(0.) as i64),
+        35 => boolean(cx.runtime.run_room.is_some()),
+        36 => boolean(crate::room_style::side_index(text(a)?).is_some_and(|side| cx.runtime.has_dungeon_door(side))),
+        37 => Value::Small(cx.runtime.run_room.as_ref().map_or(0, |room| i64::from(room.seed))),
         _ => unreachable!(),
     };
     m.registers[usize::from(dest)] = value;

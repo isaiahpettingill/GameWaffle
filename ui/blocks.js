@@ -29,7 +29,7 @@ const groups = {
   combat: {name:'Combat',color:'#933c56',commands:['set_health','damage_entity','heal_entity','damage','fire_projectile',
     'set_entity_team','set_entity_max_health','set_health_bar']},
   tile: {name:'Tiles',color:'#784f89',commands:tileCommands},
-  world: {name:'Room',color:'#345d79',commands:['room','set_room_border','set_room_gravity','checkpoint','retry_checkpoint']},
+  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_gravity','checkpoint','retry_checkpoint']},
   camera: {name:'Camera',color:'#475d8a',commands:['camera_follow_entity','follow_player','group_camera','follow','camera',
     'camera_zoom','set_camera_bottom_inset','reset_room_camera','set_default_camera','set_split_screen']},
   background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','draw_background_sprite',...gradientCommands]},
@@ -49,6 +49,7 @@ const entityFieldCommand='waffle_set_entity_field',entityTagCommand='waffle_edit
 const entityFieldKind=Object.fromEntries(Object.keys(entityFieldTypes).map(kind=>['set_entity_'+kind,kind]));
 const entityTagAction={add_component:'Add',remove_component:'Remove'};
 const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'combat',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
+  dungeon_grid:'events',dungeon_template:'events',scroll_course:'events',scroll_section:'events',
   ...Object.fromEntries(legacyInventory.map(id=>[id,'collections'])),
   ...Object.fromEntries([...Object.keys(entityFieldKind),...Object.keys(entityTagAction)].map(id=>[id,'entities'])),
   ...Object.fromEntries(Object.entries(groups).flatMap(([style,group])=>(group.commands??[]).map(id=>[id,style])))};
@@ -151,10 +152,11 @@ Blockly.common.defineBlocksWithJsonArray([
   {type:'waffle_bind_input',message0:'Input action %1 %2',style:'input',
     args0:[declarationName('jump'),collectionStack('entries','waffle_input_binding')]},
   {type:'waffle_input_binding',message0:'Bind to %1',style:'input',
-    args0:[{type:'field_dropdown',name:'button',options:buttons.map(id=>[id,id])}],
+    args0:[{type:'field_dropdown',name:'button',options:buttons.map(id=>[id==='menu'?'START':id,id])}],
     previousStatement:'waffle_input_binding',nextStatement:'waffle_input_binding'},
-  {type:'waffle_define_menu',message0:'Menu %1 · title %2 %3',style:'text',
-    args0:[declarationName('pause'),{type:'field_input',name:'title',text:'Pause'},collectionStack('entries','waffle_menu_option')]},
+  {type:'waffle_define_menu',message0:'Menu %1 · title %2 · %3 %4',style:'text',
+    args0:[declarationName('pause'),{type:'field_input',name:'title',text:'Pause'},
+      {type:'field_dropdown',name:'layout',options:[['Overlay','overlay'],['Full screen','screen']]},collectionStack('entries','waffle_menu_option')]},
   {type:'waffle_menu_option',message0:'Menu option %1',style:'text',
     args0:[{type:'field_input',name:'label',text:'Resume'}],previousStatement:'waffle_menu_option',nextStatement:'waffle_menu_option'},
   {type:'waffle_object_decl',message0:'Object type %1 %2',style:'collections',
@@ -214,6 +216,9 @@ configureValue(name){
   }
   this.setTooltip(name==='gravity_mode'
     ? 'Room gravity applies automatically. With Script-controlled gravity, use apply_gravity on each tick you want gravity applied.'
+    : name==='mass'?'Use a fixed total mass on a Dynamic body. Remove the Density property when you use Fixed mass.'
+    : name==='density'?'Mass is density × collider area. For a Dynamic body, choose Density or Fixed mass, not both. On fluids, this sets fluid density.'
+    : name==='gravity'?'Multiply room gravity by this amount. Use 1 for normal gravity, 0 for none, or a negative number to reverse it.'
     : name==='scale'?'Multiply the sprite and its collider by this amount. Use 1 for the base size.'
     : 'Set this property before the game starts.');
 }};
@@ -356,7 +361,7 @@ function readGameConfiguration(blocks,strict=false){
     for(let entry=block.getInputTargetBlock('entries');entry;entry=entry.getNextBlock())
       entries.push(entry.getFieldValue(input?'button':'label'));
     if(strict&&!entries.length)throw Error(input?'Bind the input action to a button':'Add an option to the menu');
-    target[name]=input?entries:{title:block.getFieldValue('title'),options:entries};
+    target[name]=input?entries:{title:block.getFieldValue('title'),options:entries,...(block.getFieldValue('layout')==='screen'?{fullScreen:true}:{})};
   }
   return {controls,menus};
 }
@@ -373,10 +378,10 @@ for(const [id,[,fields]] of Object.entries(Blocks)){
   Blockly.Blocks['waffle_'+id]={init(){
     const spec=blockDefinition(id),data=registry(this);
     if(id==='spawn'&&data.roomScript)spec.message0='Create instance of %1 at X %2 Y %3';
-    fields.forEach(([key],i)=>{
+    fields.forEach(([key,type],i)=>{
       if(key==='event'){spec.args0[i]=eventMenu(data);return;}
       if(collectionFields.has(key)){spec.args0[i]=collectionField(this,data,key,id);return;}
-      if(!Object.hasOwn(dynamicFields,key))return;
+      if(valueInput(type)||!Object.hasOwn(dynamicFields,key))return;
       const [list,empty]=dynamicFields[key];
       const nullable=key==='image'||key==='font'||key==='flag'||(key==='room'&&id==='room_exit')||id==='set_room_music'||id==='set_room_ambience';
       spec.args0[i]=menu(key,()=>nullable?['',...data[list]]:data[list],empty,
@@ -506,10 +511,12 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
       init('init'),block('init_properties'),
       ...(!isRoom&&!isGame?[block('init_body',{mode:'static'}),block('init_property',{name:'density'},{value:1})]:[]),
       ...(!isRoom&&!isGame&&!isTile?[block('init_property',{name:'scale'},{value:1})]:[]),
-      ...(isGame?[block('init_property',{name:'default_font'},{value:'builtin'})]:[]),
+      ...(isGame?[block('init_property',{name:'default_font'},{value:'builtin'}),block('init_property',{name:'startup_menu'},{value:'title'})]:[]),
       ...(isRoom&&!isGame?[block('init_property',{name:'room_view',choice:'platformer'}),
         block('instance_property',{name:'layer'},{value:0}),block('layer_property',{name:'collidable'},{value:true}),
-        block('room_exit',{edge:'right',routing:'fixed'},{when:true,seamless:false}),block('alternate_exit',{edge:'right'})]:[]),
+        block('room_exit',{edge:'right',routing:'fixed'},{when:true,seamless:false}),block('alternate_exit',{edge:'right'}),
+        block('dungeon_grid',null,{columns:3,rows:3,branches:true}),block('dungeon_template',null,{weight:1,rotations:1}),
+        block('scroll_course',{direction:'right'},{speed:36}),block('scroll_section')]:[]),
       block('tick'),block('timer'),block('received_event'),
       block(isTile?'tile_event':isRoom?'room_event':'world_event',{event:isTile?'begin_contact':'start'}),
       ...(!isRoom&&!isTile?[block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
@@ -946,9 +953,9 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           const entries=declarationStack(keys.map(button=>({type:'waffle_input_binding',fields:{button}})));
           add('config:'+name,{type:'waffle_bind_input',fields:{name},inputs:entries?{entries:{block:entries}}:{}});
         }
-        for(const [name,{title,options}] of Object.entries(script.declarations?.menus??{})){
+        for(const [name,{title,options,fullScreen}] of Object.entries(script.declarations?.menus??{})){
           const entries=declarationStack(options.map(label=>({type:'waffle_menu_option',fields:{label}})));
-          add('menu:'+name,{type:'waffle_define_menu',fields:{name,title},inputs:entries?{entries:{block:entries}}:{}});
+          add('menu:'+name,{type:'waffle_define_menu',fields:{name,title,layout:fullScreen?'screen':'overlay'},inputs:entries?{entries:{block:entries}}:{}});
         }
         for(const kind of ['globals','flags','events','constants','resources']){
           const values=kind==='constants'?script.constants:script.declarations?.[kind];

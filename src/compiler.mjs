@@ -12,7 +12,10 @@ import {readGameScript} from './game-script.mjs';
 import {readTileScript,tileTagFlags} from './tile-script.mjs';
 import {resolveTileTag} from './tile-tag.mjs';
 import {pixelsPerMeter} from './physics-units.mjs';
-import {roomScriptPath} from './room-script.mjs';
+import {readRoomScriptFile} from './room-script.mjs';
+import {readScriptFile} from './script-source.mjs';
+import {encounterChoices,encounterTables,planRoomStyles,rotateRoom,stitchScroll} from './room-styles.mjs';
+import {roomPortals} from './room-portals.mjs';
 import {propertyAliases,validateCollections} from './collections.mjs';
 import {pack} from './pack.mjs';
 import {defaultFont,readBitfont} from './font.mjs';
@@ -25,9 +28,7 @@ import { decodePng, encodePng } from './png.mjs';
 import { COVER_SIZE, coverCropRect } from './cover.mjs';
 import {runCodec} from './asset-codec.mjs';
 import { readAseprite, tagFrames } from './ase.mjs';
-import { decodeCbor } from './cartridge.mjs';
 import {loadModules} from './modules.mjs';
-import {parseScript} from './wafflescript.mjs';
 import { compileScript, constantType, scriptNameError, tileSizes, variableName } from './script.mjs';
 import { instanceNames } from './instances.mjs';
 import {resourceTables,validResourceText} from './resource-tables.mjs';
@@ -111,6 +112,8 @@ function transformed(source, flags) {
   return { width, height, rgba };
 }
 
+const roomLayoutKey=({size,gravity,cols,rows,solids,entities,scriptHost})=>
+  createHash('sha256').update(JSON.stringify({size,gravity,cols,rows,solids,entities,scriptHost})).digest('hex');
 const atlasCache=byteCache(32*1024*1024);
 function atlas(images) {
   const list = [...images].sort((a,b) => b[1].height - a[1].height || b[1].width - a[1].width);
@@ -292,11 +295,13 @@ function respawnRule(config,flags) {
   return {mode:config.mode,ticks,flag:config.flag??null,when:config.when??true};
 }
 
-export async function compileProject(root, { project: draft, scripts = new Map(), store } = {}) {
+export async function compileProject(root, { project: draft, scripts = new Map(), store, changedModule } = {}) {
   if (!store && root.endsWith('.waffleproj')) store=await (await import('./project-store.mjs')).projectStore(root);
   const read = store?.read ?? ((name,encoding)=>readFile(projectPath(root,name),encoding));
   const project = draft ?? JSON.parse(await read('project.json','utf8'));
   const pixelUnits=project.physicsUnits==='pixels';
+  const colliderMass=project.physicsModel==='collider';
+  if(project.physicsModel!=null&&!['legacy','collider'].includes(project.physicsModel))throw Error('Choose a supported physics model');
   const gravityScale=pixelUnits?pixelsPerMeter:1;
   const gameUnit=scripts.get('game')??await readGameScript(project,read);
   const declarations=gameUnit?.declarations;
@@ -326,7 +331,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(label.startsWith('text.')&&!Object.hasOwn(localization.tables[localization.locale]??{},label.slice(5)))
         throw Error('Add text key '+label.slice(5)+' for menu '+id);
     }
-    return [id,{title:menu.title,options:menu.options}];
+    return [id,{title:menu.title,options:menu.options,...(menu.fullScreen===true?{fullScreen:true}:{})}];
   }));
   const events={...project.events,...declarations?.events};
   if(typeof events!=='object'||Array.isArray(events)||Object.keys(events).length>256
@@ -345,6 +350,10 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const registry={pixelUnits,shaders:allShaders,tiles:project.tiles??{},fonts:{...project.bitfonts,builtin:true},controls,menus,events,sounds:project.audio??{},roomScript:false,
     sprites:project.sprites??{},flags:flagValues,constants:gameUnit?.constants,collections,items:project.items??{},
     propertyAliases:propertyAliases({...project.variables,...declarations?.globals},flagValues,project.items),text:localization.tables[localization.locale]??{}};
+  if(changedModule){
+    const modules=await loadModules({imports:[changedModule]},read);
+    compileScript(modules[changedModule],modules,undefined,{...registry,moduleScript:true});
+  }
   const gameScript=gameUnit?compileScript(gameUnit,await loadModules(gameUnit,read),undefined,{...registry,gameScript:true,roomScript:true}):null;
   const frames = new Map(), sources = new Map();
   async function source(file) {
@@ -358,15 +367,32 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
-  let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0);
+  const scriptAbi=script=>script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
+  if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
+  let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
+  let usesColliderMass=false;
+  const explicitDensity=new WeakSet();
+  function compilePhysics(source, defaultMode, label, inherited){
+    const value={...inherited,...source};
+    const setsDensity=Object.hasOwn(source,'density')?source.density!=null:explicitDensity.has(inherited);
+    if(colliderMass&&value.mass!=null){
+      if(setsDensity)throw Error(`${label}: choose fixed mass or density, not both. Remove one property.`);
+      if((value.mode??defaultMode)!=='dynamic')throw Error(`${label}: fixed mass requires a Dynamic body.`);
+      usesColliderMass=true;
+      runtimeAbi=Math.max(runtimeAbi,28);
+    }
+    const physics=props(value,defaultMode,pixelUnits);
+    if(setsDensity)explicitDensity.add(physics);
+    return physics;
+  }
   let tileSensing=Boolean(gameScript?.tileSensing);
   let assignsPlayer=Boolean(gameScript?.assignsPlayer);
   for(const id of gameScript?.shaderUses??[])usedShaders.add(id);
   const sprites = Object.create(null), dependencies = new Map(), entityTypes=new Map();
   const hudSprites=new Set(gameScript?.hudSprites);
   const hudFonts=new Set(gameScript?.fontUses);
-  if(Object.keys(gameScript?.events??{}).length)sprites['@game']={clips:{},program:gameScript.events,
+  if(startupMenu || Object.keys(gameScript?.events??{}).length)sprites['@game']={clips:{},program:gameScript?.events??{},
     physics:props(undefined,'none'),width:1,height:1,layer:0,animation:'default',team:0};
   for (const [id, asset] of Object.entries(project.sprites ?? {})) {
     key(id, 'sprite');
@@ -376,15 +402,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const clip=(frames,repeat)=>({frames,repeat,durationMs:frames.reduce((ms,frame)=>ms+Math.max(1,frame.ms),0)});
     clips.default=clip(all,0);
     for (const tag of ase.tags) clips[tag.name]=clip(tagFrames(tag).map(i=>all[i]),tag.repeat);
-    let script = compileScript(initialScript(asset));
-    if (asset.script || scripts.has(id)) {
-      try {
-        const unit=scripts.get(id) ?? (asset.script.endsWith('.ws') ? parseScript(await read(asset.script,'utf8')) : decodeCbor(await read(asset.script)));
-        script=compileScript(unit,await loadModules(unit,read),undefined,registry);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
+    const unit=scripts.get(id)??(asset.script?(await readScriptFile(read,asset.script)).unit:null);
+    const script=unit?compileScript(unit,await loadModules(unit,read),undefined,registry):compileScript(initialScript(asset));
     const sprite=placementProperties(asset,script.definition);
     entityTypes.set(id,sprite);
     if(sprite.gravityMode!=null && !['room','script'].includes(sprite.gravityMode))throw Error('Invalid gravity control for '+id);
@@ -400,7 +419,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const scale=number(sprite.scale??1,Number.MIN_VALUE,8192,'sprite scale');
     const width=number(sprite.width??ase.width,1,8192,'sprite width');
     const height=number(sprite.height??ase.height,1,8192,'sprite height');
-    sprites[id] = { clips, components:components(sprite.components), respawn:respawnRule(sprite.respawn,flagValues), scriptJump:sprite.legacyBuiltInJump==null?script.scriptJump:!sprite.legacyBuiltInJump, scriptGravity:sprite.gravityMode!=null?sprite.gravityMode==='script':Boolean(sprite.scriptGravity||script.scriptGravity), program:script.events, physics: props({...sprite.physics,...script.initPhysics}, 'none',pixelUnits),
+    if(colliderMass&&sprite.gravityMode==='room'&&script.scriptGravity)
+      throw Error(`${id}: apply_gravity requires Script-controlled gravity. Change Gravity control or remove the call.`);
+    sprites[id] = { clips, components:components(sprite.components), respawn:respawnRule(sprite.respawn,flagValues), scriptJump:sprite.legacyBuiltInJump==null?script.scriptJump:!sprite.legacyBuiltInJump, scriptGravity:sprite.gravityMode!=null?sprite.gravityMode==='script':Boolean(sprite.scriptGravity||script.scriptGravity), program:script.events, physics: compilePhysics({...sprite.physics,...script.initPhysics},'none',id),
       width:number(width*scale,1,8192,'scaled sprite width'),height:number(height*scale,1,8192,'scaled sprite height'),
       layer: sprite.layer ?? 0, animation: sprite.animation ?? 'default',
       emitter:sprite.emitter?{effect:sprite.emitter.effect,rate:sprite.emitter.rate,offset:sprite.emitter.offset??[0,0]}:null, alwaysActive:sprite.alwaysActive??false, team: sprite.team ?? 0, projectile: sprite.projectile };
@@ -460,8 +481,13 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     };
     const compiled=tiles[id];
     const unit=scripts.get('tile:'+id)??await readTileScript(id,tile,compiled.variants.length,read);
-    if(!unit)continue;
+    if(!unit){
+      if(!inert)compiled.physics=compilePhysics(tile.physics??{},mode,id);
+      continue;
+    }
     const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true,inertTile:inert});
+    if(colliderMass&&script.scriptGravity)throw Error(`${id}: apply_gravity is not supported on tiles.`);
+    const variantPhysics=inert?undefined:compilePhysics({...tile.physics,...script.initPhysics},mode,id);
     assignsPlayer||=script.assignsPlayer;
     for(const target of script.hudSprites)hudSprites.add(target);
     for(const font of script.fontUses)hudFonts.add(font);
@@ -473,7 +499,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const sequences=variantGroups.map(group=>group.flat());
     for(let variant=0;variant<compiled.variants.length;variant++){
       if(script.definition)compiled.settings[variant]=placementProperties(tile,script.definition);
-      if(script.initPhysics&&!inert)compiled.variantPhysics[variant]=props({...compiled.physics,...script.initPhysics},compiled.physics.mode,pixelUnits);
+      if(script.initPhysics&&!inert)compiled.variantPhysics[variant]=variantPhysics;
       // A variant with only baked properties has no runtime script host.
       if(!hasEvents)continue;
       const name='@tile/'+id+'/'+variant;
@@ -538,12 +564,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const roomScripts=new Map(),roomExits=new Map();
   for (const [id, room] of Object.entries(project.rooms ?? {})) {
     key(id, 'room');
-    const scriptKey='room:'+id, file=room.script??roomScriptPath(id), isText=file.endsWith('.ws');
-    const data=scripts.has(scriptKey)?null:await read(file,isText?'utf8':undefined).catch(error=>{
-      if(error.code!=='ENOENT')throw error;
-      return null;
-    });
-    const unit=scripts.get(scriptKey)??(data==null?null:isText?parseScript(data):decodeCbor(data));
+    const unit=scripts.get('room:'+id)??(await readRoomScriptFile(id,room,read)).unit;
     if(unit){
       const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,roomScript:true});
       assignsPlayer||=script.assignsPlayer;
@@ -564,6 +585,15 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       rows:integer(room.rows,1,Math.floor(4096/size),'room rows'),mapPosition:room.mapPosition,exits:roomExits.get(id)}];
   }));
   const mapPositions=roomMapPositions(mapRooms,mapRooms,project.start);
+  const generationRooms=Object.fromEntries(Object.entries(project.rooms).map(([id,room])=>{
+    const generation=roomScripts.get(id)?.script.generation;
+    if(generation&&room.generation)throw Error(`${id}: define room generation in Settings or the Room script, not both`);
+    return [id,generation?{...room,generation}:room];
+  }));
+  const stylePlan=planRoomStyles({...project,rooms:generationRooms},id=>roomScripts.get(id)?.script.definition?.room_view??project.rooms[id].view??
+    (Math.abs(project.rooms[id].gravity??platformGravity)<.01?'top_down':'platformer'),size);
+  if(stylePlan.roots.size)runtimeAbi=Math.max(runtimeAbi,28);
+  const encounterPools=encounterTables(project.encounters,sprites);
   const playerSprites=new Set(assignsPlayer?Object.keys(project.sprites??{}):[]);
   if(!assignsPlayer)for(const [id,room] of Object.entries(project.rooms??{})){
     const names=instanceNames(room.entities??[]);
@@ -572,7 +602,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(placement.player!=null)playerSprites.add(placement.sprite);
     }
   }
-  const carryPlayers=Object.keys(mapRooms).length>1&&playerSprites.size>0;
+  const carryPlayers=(Object.keys(mapRooms).length>1||stylePlan.roots.size>0)&&playerSprites.size>0;
   if(carryPlayers)runtimeAbi=Math.max(runtimeAbi,23);
   function includeLayerSprites(images,ids){
     for(const id of ids){
@@ -584,14 +614,19 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const hudFrames=new Map();
   includeLayerSprites(hudFrames,hudSprites);
   const rooms = Object.create(null), atlases = Object.create(null), roomPreviewBackgrounds=Object.create(null), roomAuthoring=Object.create(null);
-  for (const [id, room] of Object.entries(project.rooms ?? {})) {
-    const authored=roomScripts.get(id);
+  const scrollArt=new Map();
+  const compiledRoomIds=[...Object.keys(mapRooms),...stylePlan.extra.keys()];
+  for (const id of compiledRoomIds) {
+    const generated=stylePlan.extra.get(id), sourceId=generated?.source??id;
+    const original=project.rooms[sourceId], turns=generated?.turns??0;
+    const room=turns?rotateRoom(original,size,turns):original;
+    const authored=roomScripts.get(sourceId);
     const settings=authored?{}:room;
     const cols = integer(room.cols, 1, Math.floor(4096 / size), 'room columns');
     const rows = integer(room.rows, 1, Math.floor(4096 / size), 'room rows');
     const width = cols * size, height = rows * size;
     const seamlessEdges=new Map();
-    for(const edge of Object.keys(mapRooms[id].exits)){
+    for(const edge of generated?[]:Object.keys(mapRooms[id].exits)){
       const target=seamlessNeighbor(mapRooms,id,edge);
       if(!target)continue;
       const span=sharedRoomEdge(mapRooms,mapPositions,id,edge,target);
@@ -617,6 +652,17 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       const parallax=number(settings.backgroundParallax??1,0,1,'background scroll');
       baked.push({image:'room/background',layer:-10001,x:0,y:0,width,height,...(parallax===1?{}:{parallax})});
     }
+    const rotatedFrames=new Map();
+    const rotateFrame=frame=>{
+      if(!turns)return frame;
+      if(!rotatedFrames.has(frame.image)){
+        const image=`${frame.image}/rotate${turns}`;
+        const flags=turns===1?['rot-90']:turns===2?['mirror-x','mirror-y']:['rot-90','mirror-x','mirror-y'];
+        frames.set(image,transformed(frames.get(frame.image),flags));
+        rotatedFrames.set(frame.image,{...frame,image});
+      }
+      return rotatedFrames.get(frame.image);
+    };
     const usedSprites = new Set();
     function includeSprite(sprite) {
       if (usedSprites.has(sprite)) return;
@@ -685,13 +731,22 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         if(entry.player==null)throw Error('Assign a player slot to '+name+' before using spawn_when_connected');
         runtimeAbi=Math.max(runtimeAbi,23);
       }
-      const physics = entry.physics ? props({ ...definition.physics, ...entry.physics }, definition.physics.mode,pixelUnits) : undefined;
+      const physics = entry.physics ? compilePhysics(entry.physics,definition.physics.mode,`${id}: ${name}`,definition.physics) : undefined;
+      const {encounter:outcomes,...base}=entry;
+      const encounter=outcomes==null?null:typeof outcomes==='string'&&Object.hasOwn(encounterPools,outcomes)?encounterPools[outcomes]:
+        encounterChoices(outcomes,sprites,`${sourceId}: ${name}`);
+      if(encounter){
+        if(entry.player!=null)throw Error('Do not randomize a player placement: '+name);
+        for(const {sprite} of encounter)if(sprite)includeSprite(sprite);
+        runtimeAbi=Math.max(runtimeAbi,28);
+      }
       const type=entityTypes.get(entry.sprite);
       const rememberState=entry.rememberState??(entry.persistRemoval===true?true:type.rememberState??false);
       const rememberRemoval=entry.persistRemoval===true && entry.rememberState==null;
-      entities.push({ ...entry, components:components(entry.components), standardRespawn:entry.respawn?.mode==='default',
+      entities.push({ ...base, components:components(entry.components), standardRespawn:entry.respawn?.mode==='default',
         respawn:respawnRule(entry.respawn??type.respawn,flags), persistence:rememberState?'sprite/'+name:null,
-        ...(rememberState&&!rememberRemoval?{rememberRemoval:false}:{}), conditions:conditions(type,entry), name, animation, physics });
+        ...(rememberState&&!rememberRemoval?{rememberRemoval:false}:{}), conditions:conditions(type,entry), name, animation, physics,
+        ...(encounter?{encounter}:{}) });
     }
     for (const sound of [settings.music, settings.ambience].filter(Boolean)) {
       if (!Object.hasOwn(audio, sound)) throw Error(`Unknown room audio: ${sound}`);
@@ -704,21 +759,32 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       const chunks = new Map();
       const chunkSize = Math.floor(256/size);
       for (const cell of layer.cells ?? []) {
-        const [x,y,tileId,variant] = cell;
+        const [x,y,tileId,variant]=cell;
+        const [originalX,originalY]=turns?cell.slice(4):[x,y];
         integer(x, 0, cols-1, 'tile x');
         integer(y, 0, rows-1, 'tile y');
         const tile = tiles[tileId];
         if (!tile) throw Error(`Unknown tile: ${tileId}`);
         if (cells.has(y * cols + x)) throw Error(`Duplicate tile in room ${id} at ${x}, ${y}`);
         cells.set(y * cols + x, cell);
-        const selected=variant ?? ((x * 37 + y * 17) % tile.authoredVariants);
-        const clip = tile.variants[selected];
-        if (!clip) throw Error(`Unknown variant for ${tileId}`);
+        const selected=variant ?? ((originalX * 37 + originalY * 17) % tile.authoredVariants);
+        if(!tile.variants[selected])throw Error(`Unknown variant for ${tileId}`);
+        const clip=tile.variants[selected].map(rotateFrame);
         const definition=tile.variantPhysics[selected]??tile.physics;
         const physics = layer.collidable ? definition : { ...definition, mode: 'none' };
         const settings=tile.settings[selected]??project.tiles[tileId];
         const gates=conditions(layer,settings);
-        const host=tile.hosts[selected];
+        let host=tile.hosts[selected];
+        if(host&&turns){
+          const turned=host+'/rotate'+turns;
+          if(!sprites[turned]){
+            const definition=sprites[host];
+            sprites[turned]={...definition,clips:Object.fromEntries(Object.entries(definition.clips)
+              .map(([name,clip])=>[name,{...clip,frames:clip.frames.map(rotateFrame)}]))};
+            dependencies.set(turned,dependencies.get(host));
+          }
+          host=turned;
+        }
         const dynamic = host || gates.length>0 || !['static','none'].includes(physics.mode);
         const bakedCell=!dynamic&&clip.length===1;
         const tileMark=roomTileSensing?{tile:tileId,mode:physics.mode}:null;
@@ -774,7 +840,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         const initial=border==='closed'||border==='sides'&&side;
         const length=side?height:width, extra=side?size*8:0;
         const span=seamlessEdges.get(edge);
-        const route=mapRooms[id].exits[edge];
+        const route=mapRooms[sourceId].exits[edge];
         const ranges=span?[
           ...(span[1]>0?[[-extra,span[1]]]:[]),
           ...(span[2]<length?[[span[2],length+extra]]:[]),
@@ -800,20 +866,20 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     for(const id of hudFonts)images.set('ui/font/'+id,await loadFont(id));
     for(const [id,image] of itemIcons)images.set(id,image);
     const exits={};
-    for(const [edge,exit] of Object.entries(roomExits.get(id))){
+    for(const [edge,exit] of Object.entries(generated?{}:roomExits.get(id))){
       if(!['left','right','up','down'].includes(edge)||!['fixed','save','crossing'].includes(exit.mode)
         || !exit.targets?.length || exit.targets.some(t=>!Object.hasOwn(project.rooms,t)))throw Error('Invalid exit in '+id);
       if(exit.flag && !Object.hasOwn(flags,exit.flag))throw Error('Unknown exit flag in '+id);
       exits[edge]={mode:exit.mode,targets:exit.targets,flag:exit.flag||null,when:exit.when??true,adjacent:exit.adjacent??false};
     }
-    roomAuthoring[id]={view,exits,collision,players:playerSlots};
+    roomAuthoring[id]={view,exits,collision,players:playerSlots,...(authored?.script.generation?{generation:authored.script.generation}:{})};
     const runtimeExits={...exits};
     for(const [edge,seamSpan] of seamlessEdges){
       if(seamSpan)runtimeExits[edge]={...exits[edge],seamSpan};
       else delete runtimeExits[edge];
     }
-    atlases[id] = atlas(images);
-    const layoutKey=createHash('sha256').update(JSON.stringify({size,gravity,cols,rows,solids,entities,scriptHost})).digest('hex');
+    if(generated?.scroll)scrollArt.set(id,images);else atlases[id]=atlas(images);
+    const layoutKey=roomLayoutKey({size,gravity,cols,rows,solids,entities,scriptHost});
     const neighbors=[...new Set(Object.values(runtimeExits).filter(exit=>exit.seamSpan).map(exit=>exit.targets[0]))];
     rooms[id] = { layoutKey, scriptHost, title: room.title ?? id, ripple, shader, hd:settings.shader?.kind==='hd'?(settings.shader.strength??35):0, exits:runtimeExits, cols, rows, width, height, size, baked, solids, entities, neighbors, seams:{},
       ...(tileCells.size?{tileCells}:{}),
@@ -822,10 +888,30 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       groupCameraOverride:settings.groupCamera,
       ...(cameraZoom===1?{}:{cameraZoom}), ...(bottomInset?{cameraHeight:height-bottomInset*size}:{}), gravity, view, ySort };
   }
-  const start = project.start ?? Object.keys(rooms)[0];
+  for(const [id,generation] of stylePlan.roots){
+    rooms[id].generation=generation;
+    if(generation.kind==='roguelike'){
+      const templates=new Set([id,...generation.candidates.flatMap(entry=>entry.rooms)]);
+      for(const template of templates)rooms[template].portals??=roomPortals(rooms[template],sprites);
+      roomAuthoring[id].portals=rooms[id].portals;
+      continue;
+    }
+    const originals=generation.sections.map(section=>rooms[section]);
+    const previews=originals.map(room=>({...room,baked:[...room.baked]}));
+    const art=generation.sections.map(section=>new Map(scrollArt.get(section)));
+    for(const [index,section] of generation.sections.entries()){
+      const previous=(index+previews.length-1)%previews.length,next=(index+1)%previews.length;
+      const room=originals[index],images=scrollArt.get(section);
+      stitchScroll(room,previews[previous],previews[next],images,art[previous],art[next],generation.direction,frames);
+      room.neighbors=[...new Set([generation.sections[previous],generation.sections[next]])].filter(id=>id!==section);
+      room.layoutKey=roomLayoutKey(room);
+      atlases[section]=atlas(images);
+    }
+  }
+  const start = project.start ?? Object.keys(mapRooms)[0];
   if (!Object.hasOwn(rooms, start)) throw Error('Choose a valid starting room');
   const minimapMode=gameUnit?'off':project.minimap??'off';
-  const minimap=generateMinimap(rooms,start,gameUnit&&minimapMode==='off'?'world':minimapMode);
+  const minimap=generateMinimap(Object.fromEntries(Object.keys(mapRooms).map(id=>[id,rooms[id]])),start,gameUnit&&minimapMode==='off'?'world':minimapMode);
   if(minimap)minimap.mode=minimapMode;
   function thumbnail(frame) {
     const { width, height, rgba: data } = frames.get(frame.image);
@@ -839,7 +925,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const coverArt=await compileCover(project.coverImage,project.coverCrop,read);
   const presetProgram=[...usedShaders].some(id=>id.startsWith('preset:'))
     ?await compileShader(await readFile(new URL('./shaders/presets.spv',import.meta.url))):null;
-  return { runtimeAbi, pixelUnits, carryPlayers, controls,items,menus,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
+  return { runtimeAbi, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
     gameProgram:gameScript?.events,initialGlobals,collections,roomPreviewBackgrounds,roomAuthoring,
     shaders:Object.fromEntries([...usedShaders].map(id=>[id,id.startsWith('preset:')?{...presetProgram,...allShaders[id]}:allShaders[id]])),
     shaderDefinitions:Object.fromEntries(Object.entries(allShaders).map(([id,{title,uniformSize,parameters}])=>[id,{title,uniformSize,parameters}])) ,

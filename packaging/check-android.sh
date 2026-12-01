@@ -3,6 +3,11 @@ set -euo pipefail
 app=org.gamewaffle.player
 apk=${1:-GameWaffle-Player.apk}
 fixture=web-built/demo.waffle
+future=${2:-web-built/future-abi.waffle}
+if [[ ! -s "$future" ]]; then
+  echo 'Missing the future-ABI fixture. Generate it with node packaging/future-abi-fixture.mjs web-built/demo.waffle web-built/future-abi.waffle.' >&2
+  exit 1
+fi
 if [[ $(adb shell getprop ro.kernel.qemu | tr -d '\r') != 1 ]]; then
   echo 'Run this check on the Android emulator.' >&2
   exit 1
@@ -16,6 +21,8 @@ adb shell pm clear "$app"
 adb logcat -c
 adb shell mkdir -p /sdcard/Download/GameWaffleTest/Fixtures
 adb push "$fixture" /sdcard/Download/GameWaffleTest/Fixtures/Smoke.waffle
+adb push "$future" /sdcard/Download/GameWaffleTest/Fixtures/Future.waffle
+adb push examples/climb-ducky-climb/download/Climb-Ducky-Climb.waffle /sdcard/Download/GameWaffleTest/Fixtures/Ducky.waffle
 adb shell am start -W -n "$app/.LibraryActivity"
 python3 - <<'PYLIBRARY'
 import re
@@ -55,10 +62,22 @@ for _ in range(6):
 wait('GameWaffleTest', click=True)
 wait('Use this folder', click=True)
 wait('Allow', click=True)
+wait('Future ABI Test', click=True)
+wait('Update GameWaffle Player to open this cartridge.')
+wait('OK', click=True)
+pid = adb('shell', 'pidof', 'org.gamewaffle.player').strip()
 wait('Basalt Works', click=True)
 display = wait('Game display')
 gamepad = wait('Touch gamepad')
 assert display[3] <= gamepad[1], 'The portrait gamepad overlaps gameplay'
+assert adb('shell', 'pidof', 'org.gamewaffle.player').strip() == pid, 'The player quit after rejecting a future ABI'
+for _ in range(2):
+    wait('Game menu', click=True)
+    wait('Game library', click=True)
+    wait('Climb, Ducky, Climb!', click=True)
+    wait('Game display')
+    assert adb('shell', 'pidof', 'org.gamewaffle.player').strip() == pid, 'Reopening SDL quit the Android app'
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
 PYLIBRARY
 adb shell pidof "$app" >/dev/null
 adb shell input keyevent KEYCODE_F5

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 pub const MAX_CARTRIDGE: usize = 256 * 1024 * 1024;
 pub const SIGNATURE_SIZE: usize = 96;
+pub const RUNTIME_ABI: u32 = 29;
 const MAX_SIMULATION: usize = 32 * 1024 * 1024;
 const MAX_CARD: usize = 2 * 1024 * 1024 + 8192;
 
@@ -53,6 +54,22 @@ impl<'a> Sections<'a> {
             media: &payload[media_start..],
             media_size,
         })
+    }
+
+    /// Reject a newer cartridge before decoding an instruction an old player cannot run.
+    pub fn require_compatible_player(&self) -> Result<(), String> {
+        #[derive(serde::Deserialize)]
+        struct Card {
+            #[serde(default, rename = "runtimeAbi")]
+            abi: Option<u32>,
+        }
+        if let Some(data) = self.card {
+            let card: Card = ciborium::from_reader(data).map_err(|error| error.to_string())?;
+            if let Some(needed) = card.abi.filter(|&abi| abi > RUNTIME_ABI) {
+                return Err(format!("Update GameWaffle Player: this cartridge requires runtime ABI {needed}, but this player supports {RUNTIME_ABI}."));
+            }
+        }
+        Ok(())
     }
 
     pub fn simulation(&self) -> Result<Vec<u8>, &'static str> {
