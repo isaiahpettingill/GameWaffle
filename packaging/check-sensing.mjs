@@ -53,7 +53,7 @@ const actor=parseScript(`on tick
   global.real_floor = math.floor(2.5)
   global.whole_division = 5 / 2
   global.zero_division = 5 / global.zero_divisor + 1
-  global.big_zero_division = 1208925819614629174706176 / global.zero_divisor + 1
+  global.big_zero_division = (10000000000 * 10000000000) / global.zero_divisor + 1
   global.exact = (9007199254740991 + 100) - 9007199254740991
   global_real.sum = 1 + 0.25
   change global_real.sum by 2
