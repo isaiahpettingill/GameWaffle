@@ -119,9 +119,8 @@ for(const width of [1280,800,390,320]){
       if(width===1280){
         await settings.getByRole('button',{name:'Open game script'}).click();
         const game=page.getByRole('region',{name:'Game code'});
-        await game.getByRole('textbox',{name:'WaffleScript source'}).waitFor();
-        await game.getByRole('button',{name:'Blocks',exact:true}).click();
         await game.locator('.blocklySvg:visible').waitFor();
+        assert.equal(await game.getByRole('button',{name:'Blocks',exact:true}).getAttribute('aria-pressed'),'true');
         assert.equal(await game.getByLabel('Script file').inputValue(),'game');
         const workspace=game.locator('.block-workspace');
         await checkPalette(game,workspace,'Input',{includes:['bind_input','controller_event','entity_controller_connected','set_first_controller']});
@@ -134,8 +133,8 @@ for(const width of [1280,800,390,320]){
     if(tab==='Resources')await page.getByRole('region',{name:'Resources'}).getByRole('button',{name:'Add text…',exact:true}).waitFor();
     if(tab==='Code'){
       assert.equal(await page.locator('.project').getByRole('button',{name:/^Open script for /}).count(),0);
-      await page.getByRole('button',{name:'Blocks',exact:true}).click();
       await page.locator('.blocklySvg:visible').first().waitFor();
+      assert.equal(await page.getByRole('button',{name:'Blocks',exact:true}).getAttribute('aria-pressed'),'true');
       await page.getByRole('button',{name:'Text',exact:true}).click();
       const source=page.locator('.cm-content');
       const original=await source.innerText();

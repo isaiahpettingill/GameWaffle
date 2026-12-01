@@ -25,6 +25,9 @@ const {once}=require('node:events');
     const code=async()=>{await page.goto(url);await page.getByRole('navigation',{name:'Editor views'}).getByRole('button',{name:'Code',exact:true}).click();};
     await code();
     await picker.selectOption('room:everest');
+    await page.locator('.blocklySvg:visible').waitFor();
+    assert.equal(await view('Blocks').getAttribute('aria-pressed'),'true');
+    await view('Text').click();
     await text.waitFor();
     assert.match(await text.innerText(),/set_room_border\("open"\)/);
     await view('Blocks').click();
@@ -40,6 +43,7 @@ const {once}=require('node:events');
     await page.setViewportSize({width:800,height:760});
     await code();
     await picker.selectOption('room:everest');
+    await view('Text').click();
     await text.locator('.cm-line').filter({hasText:/set_room_border\("closed"\)/}).waitFor();
     await picker.selectOption('module:ledges');
     await text.locator('.cm-line').filter({hasText:/proc load_timed/}).waitFor();
@@ -56,7 +60,7 @@ const {once}=require('node:events');
     await view('Text').click();
     assert.match(await text.innerText(),/^# Edited in Studio/);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-    console.log('Passed default Text view, JSON5 edit in Blockly and reopen, and WaffleScript module edit in both views');
+    console.log('Passed default Blocks view, JSON5 edit in Blockly and reopen, and WaffleScript module edit in both views');
   }finally{
     await browser?.close();
     if(server&&server.exitCode===null&&!server.signalCode){const exited=once(server,'exit');server.kill();await exited;}
