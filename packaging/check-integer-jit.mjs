@@ -71,7 +71,7 @@ guarded.advance_buttons(0,1);
 assert.equal(guarded.jit_executions(),1,'Compile the fallthrough branch');
 assert.equal(decodeSave(guarded.save_game()).globals.branch,'1');
 guarded.advance_buttons(16,1);
-assert.equal(guarded.jit_executions(),1,'A taken jump rejects the trace');
+assert.equal(guarded.jit_executions(),2,'The taken terminal branch also commits');
 assert.equal(decodeSave(guarded.save_game()).globals.branch,'2');
 guarded.free();
 
@@ -90,4 +90,33 @@ for(const [base,expression,expected] of [
   assert.equal(decodeSave(runtime.save_game()).globals.result,expected);
   runtime.free();
 }
-console.log('Passed integer JIT/AOT, guarded branch parity, exact overflow fallback, and fuel-limited save/resume');
+// Each calculation reads actor state, input, and shared state inside one
+// compiled region; the integer ops alone between those reads are too short.
+const demo=JSON.parse(await readFile('demo/project.json','utf8'));
+const actorScripts=new Map(Object.keys(demo.sprites).map(id=>[id,{events:{}}]));
+actorScripts.set('maker',parseScript(`on start
+  local.limit = 20
+end
+on tick
+  if (pressed.a or released.a) and (entity.id + global.bonus - local.limit + local.limit + global.bonus) > 0
+    change global.edges by 1
+  end
+  if (entity.id + local.limit - global.bonus + global.bonus - local.limit) > 0 and action.a
+    change global.held by 1
+  end
+end`));
+actorScripts.set('game',parseScript(`global bonus = 4`));
+const actorCart=pack(await compileProject('demo',{project:demo,scripts:actorScripts}));
+const actorJit=open(actorCart,compile_aot_scripts(actorCart)), actorVM=Runtime.from_cartridge(actorCart);
+actorVM.set_jit_enabled(false);
+for(const input of [0,16,16,0,0,16,0]){
+  actorJit.advance_buttons(input,1);
+  actorVM.advance_buttons(input,1);
+  assert.deepEqual(actorJit.save_game(),actorVM.save_game());
+}
+const actorSave=decodeSave(actorJit.save_game());
+assert.equal(actorSave.globals.edges,'4');
+assert.equal(actorSave.globals.held,'3');
+assert.ok(actorJit.jit_executions()>=7,'Compile regions that use input, actor ID, and variables');
+actorJit.free();actorVM.free();
+console.log('Passed integer JIT/AOT, native branch and reporter parity, exact overflow fallback, and fuel-limited save/resume');

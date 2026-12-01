@@ -6,6 +6,9 @@ import {compileProject} from '../src/compiler.mjs';
 import {pack} from '../src/pack.mjs';
 import {parseScript} from '../src/wafflescript.mjs';
 
+const args=process.argv.slice(2);
+const reporters=args.includes('--reporters');
+const paths=args.filter(arg=>arg!=='--reporters');
 const project=JSON.parse(await readFile('demo/project.json','utf8'));
 project.sprites.busy={...project.sprites.maker,physics:{mode:'none'}};
 project.rooms[project.start].entities.push(...Array.from({length:96},(_,i)=>({
@@ -15,9 +18,13 @@ const scripts=new Map(Object.keys(project.sprites).map(id=>[id,{events:{}}]));
 // A bounded integer recurrence with state carried across ticks. The branch
 // and update run with physics disabled for these actors; rendering is excluded.
 const expression=Array.from({length:8},(_,i)=>i+7)
-  .reduce((value,i)=>`(((${value} + ${i}) * 3) ^ ${i*13}) & 32767`,'local.phase');
+  .reduce((value,i)=>reporters
+    ? `(((${value} + entity.id) ^ local.offset) + global.bonus) & 32767`
+    : `(((${value} + ${i}) * 3) ^ ${i*13}) & 32767`,'local.phase');
+if(reporters)scripts.set('game',parseScript('global bonus = 7'));
 scripts.set('busy',parseScript(`on start
   set_entity_always_active(entity.id, true)
+  ${reporters?'local.offset = entity.id * 3':''}
 end
 on tick
   repeat 10
@@ -29,7 +36,7 @@ end`));
 const bytes=pack(await compileProject('demo',{project,scripts}));
 const percentile=(values,p)=>values.slice().sort((a,b)=>a-b)[Math.ceil(values.length*p)-1];
 let reference;
-for(const path of process.argv.length>2?process.argv.slice(2):['web-built/runtime']){
+for(const path of paths.length?paths:['web-built/runtime']){
   const folder=resolve(path);
   const {Runtime,initSync}=await import(pathToFileURL(resolve(folder,'runtime.js')));
   initSync({module:await readFile(resolve(folder,'runtime_bg.wasm'))});
@@ -54,6 +61,6 @@ for(const path of process.argv.length>2?process.argv.slice(2):['web-built/runtim
   }
   for(const [index,values] of timings.entries()){
     const [startup,median,tail,count]=values[0].map((_,i)=>percentile(values.map(row=>row[i]),.5));
-    console.log(`${folder} · JIT ${index?'on':'off'}: startup ${startup.toFixed(2)} ms, tick p50/p99 ${median.toFixed(3)}/${tail.toFixed(3)} ms, ${count} compiled regions`);
+    console.log(`${folder} · ${reporters?'reporter-heavy':'arithmetic'} · JIT ${index?'on':'off'}: startup ${startup.toFixed(2)} ms, tick p50/p99 ${median.toFixed(3)}/${tail.toFixed(3)} ms, ${count} compiled regions`);
   }
 }

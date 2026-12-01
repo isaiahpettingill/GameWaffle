@@ -31,7 +31,7 @@ end`)],
 const cart=pack(await compileProject('demo',{project,scripts}));
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
 const aot=compile_aot_scripts(cart);
-const version='GW-AOT\x02';
+const version='GW-AOT\x03';
 const headerLength=version.length+64;
 assert.equal(new TextDecoder().decode(aot.slice(0,version.length)),version);
 assert.equal(WebAssembly.Module.exports(new WebAssembly.Module(aot.slice(headerLength))).length,2,
@@ -49,7 +49,7 @@ assert.equal(embedded(player,'gamewaffle-aot').length,0);
 const open=bytes=>Runtime.from_cartridge_with_aot(cart,bytes,undefined,undefined,640,480);
 const compiled=open(aot), interpreted=open(new Uint8Array());
 const incompatible=aot.slice();incompatible[version.length]^=1;
-const oldVersion=aot.slice();oldVersion[version.length-1]=1;
+const oldVersion=aot.slice();oldVersion[version.length-1]=2;
 try{
   assert.equal(interpreted.jit_executions(),1,'Compile eligible regions at startup without an AOT companion');
   assert.equal(compiled.jit_executions(),1,'Use compiled code during game startup');

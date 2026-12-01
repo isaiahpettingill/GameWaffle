@@ -119,12 +119,12 @@ pub struct Program {
     constants: Vec<i64>,
     registers: usize,
     reals: Vec<f64>,
-    regions: Vec<(jit::Region, Handler)>,
+    regions: Vec<NumericRegion>,
 }
 
 impl Program {
     pub(crate) fn numeric_regions(&self) -> impl Iterator<Item = &jit::Region> + Clone {
-        self.regions.iter().map(|(region, _)| region)
+        self.regions.iter().map(|entry| &entry.kernel)
     }
 }
 
@@ -423,7 +423,17 @@ impl Program {
     }
 }
 
-fn find_numeric_regions(code: &mut [Instruction], opcodes: &[u8], reals: &[f64], integers: &[i64]) -> Vec<(jit::Region, Handler)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VariableInput { scope: u16, name: u16, slot: u16 }
+
+struct NumericRegion {
+    kernel: jit::Region,
+    fallback: Handler,
+    variables: Box<[VariableInput]>,
+    jump: Option<u16>,
+}
+
+fn find_numeric_regions(code: &mut [Instruction], opcodes: &[u8], reals: &[f64], integers: &[i64]) -> Vec<NumericRegion> {
     let mut regions = Vec::new();
     let mut real_ranges = Vec::new();
     let mut start = 0;
@@ -462,7 +472,7 @@ fn find_numeric_regions(code: &mut [Instruction], opcodes: &[u8], reals: &[f64],
         let length = steps.len();
         if math >= 6 && has_real {
             real_ranges.push(start..start + length);
-            install_region(&mut code[start], &mut regions, jit::Region::new(steps, inputs, outputs));
+            install_region(&mut code[start], &mut regions, jit::Region::new(steps, inputs, outputs), Vec::new(), None);
         }
         start += length.max(1);
     }
@@ -475,20 +485,22 @@ fn find_numeric_regions(code: &mut [Instruction], opcodes: &[u8], reals: &[f64],
     regions
 }
 
-fn install_region(instruction: &mut Instruction, regions: &mut Vec<(jit::Region, Handler)>, region: jit::Region) {
-    regions.push((region, instruction.handler));
+fn install_region(instruction: &mut Instruction, regions: &mut Vec<NumericRegion>, kernel: jit::Region,
+    variables: Vec<VariableInput>, jump: Option<u16>) {
+    regions.push(NumericRegion { kernel, fallback: instruction.handler, variables: variables.into_boxed_slice(), jump });
     instruction.args[5] = (regions.len() - 1) as u16;
     instruction.handler = run_numeric_region;
 }
 
 fn find_integer_regions(
     code: &mut [Instruction], opcodes: &[u8], integers: &[i64], range: std::ops::Range<usize>,
-    regions: &mut Vec<(jit::Region, Handler)>, limit: usize,
+    regions: &mut Vec<NumericRegion>, limit: usize,
 ) {
     let mut start = range.start;
     while start < range.end && regions.len() < limit {
-        if !matches!(opcodes[start], 10 | 13) { start += 1; continue; }
+        if !matches!(opcodes[start], 10 | 11 | 13) { start += 1; continue; }
         let mut steps = Vec::new();
+        let mut variables = Vec::new();
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
         let mut seen = [false; REGISTERS];
@@ -505,15 +517,42 @@ fn find_integer_regions(
                     has_integer = true;
                     jit::Step::Integer { dst, value: integers[arg as usize] }
                 }
+                11 if matches!(arg, 3 | 6..=8) => {
+                    has_integer = true;
+                    let mask = if arg == 3 { 1 << lhs } else { rhs as u8 };
+                    let mode = match arg { 7 => jit::InputMode::Pressed, 8 => jit::InputMode::Released, _ => jit::InputMode::Held };
+                    jit::Step::Input { dst, mask, mode }
+                }
+                11 if arg == 5 && lhs == 0 => {
+                    has_integer = true;
+                    jit::Step::External { dst, slot: jit::ACTOR_SLOT }
+                }
+                11 if matches!(arg, 0..=2 | 11 | 12) => {
+                    // Slot reads are stable until a store or engine opcode,
+                    // neither of which can be part of this region.
+                    let scope = match arg { 11 => 0, 12 => 1, _ => arg };
+                    let input = VariableInput { scope, name: lhs, slot: code[pc].args[4] };
+                    let index = if let Some(index) = variables.iter().position(|v| *v == input) {
+                        index
+                    } else {
+                        if variables.len() == jit::VARIABLE_SLOTS { break; }
+                        variables.push(input);
+                        variables.len() - 1
+                    };
+                    // An integer scope is not a type proof for legacy values.
+                    // run_numeric_region checks the value before entering.
+                    has_integer = true;
+                    jit::Step::External { dst, slot: jit::VARIABLE_BASE + index as u16 }
+                }
                 13 => {
                     let Some(op) = jit::IntOp::from_bytecode(arg) else { break };
                     read(lhs);
-                    // Unlike Copy, Not still checks the source types in the VM.
+                    // Unlike Copy, unary operators still check both types in the VM.
                     if !matches!(op, jit::IntOp::Copy) { read(rhs); }
                     math += usize::from(!matches!(op, jit::IntOp::Copy));
                     jit::Step::IntMath { dst, lhs, rhs: if op.unary() { lhs } else { rhs }, op }
                 }
-                14 if usize::from(arg) > pc => {
+                14 => {
                     read(dst);
                     steps.push(jit::Step::Guard { test: dst });
                     continue;
@@ -526,7 +565,14 @@ fn find_integer_regions(
         }
         let length = steps.len();
         if math >= 4 && has_integer {
-            install_region(&mut code[start], regions, jit::Region::new(steps, inputs, outputs));
+            // When the final instruction is a branch, either direction can
+            // commit. Earlier taken branches must still deopt before writes.
+            let jump = if let Some(last @ jit::Step::Guard { .. }) = steps.last_mut() {
+                let jit::Step::Guard { test } = *last else { unreachable!() };
+                *last = jit::Step::Branch { test };
+                Some(code[start + length - 1].args[1])
+            } else { None };
+            install_region(&mut code[start], regions, jit::Region::new(steps, inputs, outputs), variables, jump);
         }
         start += length.max(1);
     }
@@ -535,15 +581,33 @@ fn find_integer_regions(
 fn run_numeric_region(
     instruction: &Instruction, program: &Program, machine: &mut Machine, context: &mut Context<'_>, count: usize,
 ) -> Result<(), &'static str> {
-    let (region, fallback) = &program.regions[instruction.args[5] as usize];
+    let entry = &program.regions[instruction.args[5] as usize];
+    let region = &entry.kernel;
     let interpret = |machine: &mut Machine, context: &mut Context<'_>| {
-        fallback(instruction, program, machine, context, count)
+        (entry.fallback)(instruction, program, machine, context, count)
     };
     if count == 1 || !context.runtime.jit_enabled || context.fuel < region.steps.len() {
         return interpret(machine, context);
     }
     let integer = region.integer();
-    let mut scratch = [0; REGISTERS];
+    let mut scratch = [0; jit::SCRATCH_SLOTS];
+    if integer {
+        scratch[jit::ACTOR_SLOT as usize] = u64::from(context.id);
+        scratch[jit::BUTTONS_SLOT as usize] = u64::from(context.buttons) | u64::from(context.previous_buttons) << 8;
+        let mut locals = None;
+        for (index, input) in entry.variables.iter().enumerate() {
+            let table = match input.scope {
+                0 => *locals.get_or_insert_with(|| &context.runtime.actors[&context.id].variables),
+                1 => &context.runtime.game_properties.globals,
+                _ => &context.runtime.game_properties.flags,
+            };
+            scratch[jit::VARIABLE_BASE as usize + index] = match table.read(input.slot, &program.names[input.name as usize]) {
+                Some(Value::Small(value)) => *value as u64,
+                None => 0,
+                _ => return interpret(machine, context),
+            };
+        }
+    }
     for &reg in &region.inputs {
         scratch[reg as usize] = match machine.registers[reg as usize] {
             Value::Small(value) if integer => value as u64,
@@ -553,16 +617,21 @@ fn run_numeric_region(
     }
     // No registers, instructions, or effects are committed before every guard
     // succeeds. Failed traces replay from their original instruction.
-    if !region.run(&mut scratch, &mut context.runtime.jit_cache) {
-        return interpret(machine, context);
-    }
+    let next = match region.run(&mut scratch, &mut context.runtime.jit_cache) {
+        jit::Exit::Next => machine.pc + region.steps.len(),
+        jit::Exit::Jump => match entry.jump {
+            Some(target) => usize::from(target),
+            None => return interpret(machine, context),
+        },
+        jit::Exit::Fallback => return interpret(machine, context),
+    };
     for &reg in &region.outputs {
         let bits = scratch[reg as usize];
         machine.registers[reg as usize] = if integer { Value::Small(bits as i64) } else { Value::Real(f64::from_bits(bits)) };
     }
     context.runtime.jit_runs = context.runtime.jit_runs.wrapping_add(1);
     context.fuel -= region.steps.len();
-    machine.pc += region.steps.len();
+    machine.pc = next;
     Ok(())
 }
 
