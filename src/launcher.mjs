@@ -6,10 +6,8 @@ import {homedir} from 'node:os';
 import {zipSync} from 'fflate';
 import {projectStore} from './project-store.mjs';
 import {projectBasename} from './resource-name.mjs';
-import {encodeScriptSource,gameScriptPath,roomScriptPath} from './script-source.mjs';
-import {initialGameScript} from './game-script.mjs';
-import {initialRoomScript} from './room-script.mjs';
-import {roomStyles,starterRoom} from './room-styles.mjs';
+import {roomStyles} from './room-styles.mjs';
+import {starterProject} from './starter-project.mjs';
 
 export async function launch(port,open){
   const home=join(homedir(),'GameWaffle');
@@ -90,15 +88,11 @@ export async function launch(port,open){
         if(!isAbsolute(destination)||!(await stat(destination)).isDirectory())throw Error('Select a project location.');
         title=name;
         const style=roomStyles.some(([id])=>id===form.get('view'))?form.get('view'):'platformer';
-        const room={title:'First room',...starterRoom(style,16,{cols:24,rows:16})};
-        const settings={name,start:'room',tileSize:16,physicsUnits:'pixels',physicsModel:'collider',sprites:{},tiles:{},audio:{},rooms:{room},gameScript:gameScriptPath};
-        const manifest=JSON.stringify(settings,null,2);
-        const script=Buffer.from(encodeScriptSource(gameScriptPath,initialGameScript(settings,{examples:true})));
-        const roomScript=Buffer.from(encodeScriptSource(roomScriptPath('room'),initialRoomScript(room)));
+        const files=Object.entries(starterProject(name,style)).map(([path,text])=>[path,Buffer.from(text)]);
         const archive=form.get('storage')==='archive';
         const base=projectBasename(name);
         const occupied=new Set((await readdir(destination)).map(entry=>entry.toLowerCase()));
-        const data=archive?zipSync({'project.json':Buffer.from(manifest),[gameScriptPath]:script,[roomScriptPath('room')]:roomScript}):null;
+        const data=archive?zipSync(Object.fromEntries(files)):null;
         for(let suffix=1;;suffix++){
           const filename=base+(suffix>1?'-'+suffix:'')+(archive?'.waffleproj':'');
           if(occupied.has(filename))continue;
@@ -113,11 +107,11 @@ export async function launch(port,open){
         }
         if(!archive){
           await mkdir(join(project,'assets'));
-          await mkdir(join(project,'scripts'));
-          await writeFile(join(project,gameScriptPath),script,{flag:'wx'});
-          await mkdir(join(project,'scripts','rooms'));
-          await writeFile(join(project,roomScriptPath('room')),roomScript,{flag:'wx'});
-          await writeFile(join(project,'project.json'),manifest,{flag:'wx'});
+          for(const [path,data] of files){
+            const file=join(project,path);
+            await mkdir(dirname(file),{recursive:true});
+            await writeFile(file,data,{flag:'wx'});
+          }
         }
       }else throw Error('Unknown project action');
       if(!sessions.has(project))sessions.set(project,new Promise((ok,fail)=>{
