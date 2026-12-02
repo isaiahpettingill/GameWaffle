@@ -1,0 +1,9 @@
+[package]
+name = "gamewaffle-compiler"
+version = "0.1.0"
+edition = "2024"
+license = "0BSD"
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
+miniz_oxide = "0.8"

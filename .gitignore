@@ -10,3 +10,5 @@ studio/gen/
 /player/false/
 /runtime/false/
 /studio/false/
+
+compiler/target/
