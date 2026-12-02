@@ -1,14 +1,14 @@
 <script>
-  import {Upload, Search, Image, AudioLines, File, Code, Type, Plus, Ellipsis, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ExternalLink} from '@lucide/svelte';
+  import {Upload, Search, Image, AudioLines, File, Folder, Code, Type, Plus, Ellipsis, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ExternalLink} from '@lucide/svelte';
   import Modal from './Modal.svelte';
   import GlyphGrid from './GlyphGrid.svelte';
   import SearchSelect from './SearchSelect.svelte';
   import CoverCrop from './CoverCrop.svelte';
   import TagInput from './TagInput.svelte';
   import {DEFAULT_COVER_CROP} from '../src/cover.mjs';
-  import {assetCatalog,assetKinds,assetLabels,editableArtFile,tagList} from '../src/asset-types.mjs';
+  import {assetCatalog,assetKinds,assetLabels,tagList} from '../src/asset-types.mjs';
 
-  let {project,files,shaderDefinitions,onUpload,onEdit,onOpen,onEditSource,onShader,previewFor=()=>'',fontTools,selectedPath='',initialKind='',shadersOnly=false}=$props();
+  let {project,files,shaderDefinitions,onUpload,onEdit,onOpen,onEditSource,onShader,onCreateFolder,previewFor=()=>'',fontTools,selectedPath='',initialKind='',shadersOnly=false}=$props();
   let query=$state(''), type=$state(''), tag=$state(''), selected=$state('');
   let sortBy=$state('name'), descending=$state(false), page=$state(0), details=$state.raw(null), destinations=$state.raw(null);
   let picker=$state(), dragging=$state(false), queue=$state.raw([]), file=$state.raw(null);
@@ -17,7 +17,13 @@
   let detailsError=$state(''),detailsSaving=$state(false);
   let suggestedKind='',chooseMidi=false;
   let name=$state(''), tags=$state([]), kind=$state(''), error=$state(''), saving=$state(false);
-  let editName=$state(''), editTags=$state([]);
+  let editName=$state(''), editTags=$state([]), editFolder=$state('');
+  let folder=$state(''), folderName=$state(''), creatingFolder=$state(false), folderError=$state('');
+  const folders=$derived(project.assetFolders??[]);
+  const currentFolder=$derived(folders.includes(folder)?folder:'');
+  const parentFolder=$derived(currentFolder.split('/').slice(0,-1).join('/'));
+  const childFolders=$derived(folders.filter(path=>path.split('/').slice(0,-1).join('/')===currentFolder).toSorted());
+  let sliceGrid=$state(false), frameWidth=$state(24), frameHeight=$state(24), rowNames=$state('');
   let soundFont=$state(''), compress=$state(true), tileCollision=$state(true);
   let width=$state(6), height=$state(8), assignments=$state({}), preview=$state('');
   let coverCrop=$state({...DEFAULT_COVER_CROP}), coverUpload=$state.raw(null);
@@ -25,6 +31,7 @@
   const tagChoices=$derived([...new Set(catalog.flatMap(asset=>asset.tags))].sort((a,b)=>a.localeCompare(b)));
   const match=$derived(query.trim().toLowerCase());
   const filtered=$derived(catalog.filter(asset=>(!type||asset.kind===type)&&(!tag||asset.tags.includes(tag))
+    &&(!currentFolder||asset.folder===currentFolder)
     &&(!match||[asset.name,asset.path,...asset.tags].some(value=>value.toLowerCase().includes(match)))));
   const pageSize=24;
   const order=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
@@ -35,7 +42,7 @@
   const visible=$derived(sorted.slice(pageIndex*pageSize,(pageIndex+1)*pageSize));
   const shader=$derived(shaderDefinitions[details?.linked.find(link=>link.kind==='shader')?.id]);
   function uploadKinds(name){
-    const kinds=/\.(jpe?g|webp)$/i.test(name)?['cover']:assetKinds(name);
+    const kinds=/\.webp$/i.test(name)?['cover']:assetKinds(name);
     return shadersOnly?kinds.filter(kind=>kind==='shader'):kinds;
   }
   const choices=$derived(file?uploadKinds(file.name):[]);
@@ -44,12 +51,13 @@
   const detailsAudio=$derived(details?.linked.find(link=>link.kind==='sound'&&project.audio?.[link.id]));
   const detailsMidi=$derived(/\.midi?$/i.test(details?.path??'')&&Boolean(detailsAudio));
   const sheet=$derived(kind==='font'&&/\.png$/i.test(file?.name??''));
+  const gridAvailable=$derived(['sprite','tile'].includes(kind)&&/\.png$/i.test(file?.name??''));
   const accept=$derived(shadersOnly?'.spv,.spirv':undefined);
   const searchLabel=$derived(shadersOnly?'Search shaders':'Search assets');
   const loadLabel=$derived(shadersOnly?'Load shader':'Load asset');
 
-  $effect(()=>{type=initialKind;});
-  $effect(()=>{query;type;tag;sortBy;descending;page=0;});
+  $effect(()=>{type=initialKind;folder='';});
+  $effect(()=>{query;type;tag;currentFolder;sortBy;descending;page=0;});
   $effect(()=>{
     if(!sheet||!file){preview='';return;}
     const url=URL.createObjectURL(file);
@@ -64,6 +72,7 @@
     name=next.name.replace(/\.[^.]+$/,'');
     tags=[];soundFont=soundFonts.length===1?soundFonts[0].value:'';soundFontFile=null;compress=true;tileCollision=true;
     width=6;height=8;assignments={};error='';
+    sliceGrid=false;frameWidth=frameHeight=project.tileSize??24;rowNames='';
     coverCrop={...DEFAULT_COVER_CROP};coverUpload=null;
   }
 
@@ -98,7 +107,12 @@
         soundFontFile=null;
       }
       const path=await onUpload({filename:source.name,data:new Uint8Array(await source.arrayBuffer()),kind,
-        name:name.trim(),tags:tagList(tags),soundFont,compress,tileCollision,
+        name:name.trim(),tags:tagList(tags),soundFont,compress,tileCollision,folder:currentFolder,
+        ...(gridAvailable&&sliceGrid?{sheet:{
+          frameWidth:kind==='tile'?project.tileSize??24:frameWidth,
+          frameHeight:kind==='tile'?project.tileSize??24:frameHeight,
+          rows:rowNames.trim().split(/\r?\n/),
+        }}:{}),
         ...(kind==='cover'?{coverCrop:$state.snapshot(coverCrop)}:{}),
         ...(sheet?{font:{glyphWidth:width,glyphHeight:height,assignments:$state.snapshot(assignments)}}:{})});
       selected=path;
@@ -141,10 +155,10 @@
     detailsError='';editSoundFontFile=selected;
   }
   export function select(path) {
-    query='';tag='';selected=path;
+    query='';tag='';folder='';selected=path;
   }
   function edit(asset){
-    editName=asset.name;editTags=[...asset.tags];details=asset;
+    editName=asset.name;editTags=[...asset.tags];editFolder=asset.folder;details=asset;
     const audio=asset.linked.find(link=>link.kind==='sound'&&project.audio?.[link.id]);
     const config=audio?project.audio[audio.id]:undefined;
     editSoundFont=typeof config?.soundFont==='string'?config.soundFont:'';
@@ -165,7 +179,7 @@
           editSoundFontFile=null;
         }
       }
-      await onEdit(details,{name:editName.trim(),tags:tagList(editTags),...(detailsMidi?{soundFont}:{})});
+      await onEdit(details,{name:editName.trim(),tags:tagList(editTags),folder:editFolder,...(detailsMidi?{soundFont}:{})});
       details=null;
     }catch(err){detailsError=err.message;}finally{detailsSaving=false;}
   }
@@ -196,7 +210,7 @@
   </span>
 {/snippet}
 {#snippet actions(asset)}
-  {#if onEditSource&&editableArtFile.test(asset.path)}
+  {#if onEditSource}
     <button type="button" class="icon-button asset-actions" aria-label={'Open '+asset.name+' in default editor'} title="Open in default editor"
       onclick={()=>onEditSource(asset.path)}><ExternalLink size={16}/></button>
   {/if}
@@ -223,6 +237,33 @@
       <button type="button" class="primary" onclick={()=>onShader()}><Plus size={15}/>New shader…</button>
     {/if}
   </header>
+  {#if !shadersOnly}
+    <nav class="row folder-bar" aria-label="Asset folders">
+      <button type="button" aria-current={!type&&!currentFolder?'location':undefined} onclick={()=>{type='';folder='';}}>All assets</button>
+      {#if !currentFolder}
+        <button type="button" aria-current={type==='sprite'?'location':undefined} onclick={()=>type='sprite'}><Folder size={14}/>Entities</button>
+        <button type="button" aria-current={type==='tile'?'location':undefined} onclick={()=>type='tile'}><Folder size={14}/>Tilesets</button>
+      {:else}
+        <button type="button" onclick={()=>folder=parentFolder}>Up</button>
+        <span aria-current="location">{currentFolder}</span>
+      {/if}
+      {#each childFolders as path (path)}
+        <button type="button" onclick={()=>{folder=path;type='';}}><Folder size={14}/>{path.split('/').at(-1)}</button>
+      {/each}
+      <button type="button" onclick={()=>{creatingFolder=!creatingFolder;folderError='';}}><Plus size={14}/>New folder</button>
+    </nav>
+    {#if creatingFolder}
+      <form class="row folder-bar" onsubmit={event=>{
+        event.preventDefault();
+        try{folder=onCreateFolder(currentFolder,folderName);type='';folderName='';creatingFolder=false;folderError='';}
+        catch(error){folderError=error.message;}
+      }}>
+        <label>Folder name <input bind:value={folderName} required maxlength="80"></label>
+        <button>Create</button>
+      </form>
+      {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
+    {/if}
+  {/if}
   <div role="region" aria-label={shadersOnly?'Shader drop zone':'Asset drop zone'} class="dropzone" class:dragging>
     {#if !shadersOnly}<Upload size={18} aria-hidden="true"/><span>Drop files to import</span>{/if}
     <div class="import-actions">
@@ -310,6 +351,12 @@
       </div>
       <label>Name<input aria-label="Asset name" bind:value={editName} maxlength="100" required disabled={detailsSaving}></label>
       <TagInput value={editTags} onChange={value=>editTags=value} disabled={detailsSaving}/>
+      {#if !shadersOnly&&folders.length}
+        <label>Move to folder<select bind:value={editFolder} disabled={detailsSaving}>
+          <option value="">Asset root</option>
+          {#each folders.toSorted() as path}<option value={path}>{path}</option>{/each}
+        </select></label>
+      {/if}
       {#if detailsMidi}
         <h3>MIDI SoundFont</h3>
         {#if soundFonts.length}
@@ -362,6 +409,21 @@
       {/if}
       <label>Name<input bind:value={name} required maxlength="100" disabled={saving}></label>
       <TagInput value={tags} onChange={value=>tags=value} disabled={saving}/>
+      {#if gridAvailable}
+        <label class="check"><input type="checkbox" bind:checked={sliceGrid} disabled={saving}>Import PNG as a grid of frames</label>
+        {#if sliceGrid}
+          {#if kind==='sprite'}
+            <div class="pair">
+              <label>Frame width (px)<input type="number" min="1" bind:value={frameWidth} required disabled={saving}></label>
+              <label>Frame height (px)<input type="number" min="1" bind:value={frameHeight} required disabled={saving}></label>
+            </div>
+          {/if}
+          <label>{kind==='tile'?'Tile names':'Animation names'} (one per row, from top to bottom)
+            <textarea bind:value={rowNames} required disabled={saving}></textarea>
+          </label>
+          <small>{kind==='tile'?'Columns are tile variants.':'Columns are animation frames (100 ms each).'}</small>
+        {/if}
+      {/if}
       {#if kind==='tile'}
         <small>Tile size is {project.tileSize??24} × {project.tileSize??24} px.</small>
         <label class="check"><input type="checkbox" bind:checked={tileCollision}>Enable collision</label>
@@ -398,6 +460,8 @@
 <style>
   .library{display:grid;gap:.65rem;padding:.7rem;min-width:0;align-content:start}
   .heading{justify-content:space-between}
+  .folder-bar{flex-wrap:wrap;gap:.4rem}
+  .folder-bar [aria-current]{color:var(--accent)}
   h2{font-size:1rem;margin:0}
   .dropzone{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;
     padding:.45rem .6rem;border:1px dashed var(--line);background:var(--well);color:var(--muted)}

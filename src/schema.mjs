@@ -144,6 +144,7 @@ export const Blocks = {
   set_room_scroll_speed:['Set scroll speed to %1 px/s (0 pauses)',[['speed','number',36]]],
   set_dungeon_auto_doors:['Enable automatic dungeon doors %1',[['enabled','boolean',true]]],
   set_room_background_image: ['Set background image to %1\nat %2 scroll (0–1)', [['image','text',''],['scroll','number',1]]],
+  set_background_image_transform: ['Position background image at X %1 Y %2 and scale to %3×', [['x','number',0],['y','number',0],['scale','number',1]]],
   set_entity_layer: ['Set draw layer of %1 to %2', [['entity','integer',0],['layer','integer',0]]],
   set_entity_team: ['Set team of %1 to %2', [['entity','integer',0],['team','integer',0]]],
   set_entity_max_health: ['Set max health of %1 to %2', [['entity','integer',0],['health','number',1]]],
@@ -225,6 +226,7 @@ export const Opcodes = Object.freeze({
   draw_z:163,
   set_room_wind:164,
   set_room_weather:165,
+  set_background_image_transform:166,
   go_to_last_checkpoint:32,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });
@@ -235,7 +237,7 @@ export const tileCommands=['set_tile_playback','set_tile_frame','advance_tile_fr
 export const gameCommands=['set_display_resolution','set_adaptive_display','set_default_camera','set_minimap','set_first_controller','set_split_screen'];
 export const gradientCommands=['set_background_gradient','set_gradient_axis','set_gradient_stop','set_gradient_focus','set_gradient_palette_color','clear_gradient_slot'];
 export const roomCommands = ['camera_follow_entity','camera_zoom','reset_room_camera','set_room_gravity','set_air_drag',
-  'set_room_background','set_room_background_image','draw_background_sprite','set_camera_bottom_inset','set_room_border','set_room_depth_sort','set_room_music','set_room_ambience','set_room_shader','set_room_wind','set_room_weather','reset_room_shader',...gradientCommands];
+  'set_room_background','set_room_background_image','set_background_image_transform','draw_background_sprite','set_camera_bottom_inset','set_room_border','set_room_depth_sort','set_room_music','set_room_ambience','set_room_shader','set_room_wind','set_room_weather','reset_room_shader',...gradientCommands];
 export const roomGenerationDeclarations=['dungeon_grid','dungeon_template','scroll_course','scroll_section'];
 export const roomGenerationCommands=['start_room_run','use_dungeon_door','set_room_scroll_speed','set_dungeon_auto_doors'];
 export const roomTrackCommands = ['set_room_music','set_room_ambience'];

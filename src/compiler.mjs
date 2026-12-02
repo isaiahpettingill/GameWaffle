@@ -28,6 +28,7 @@ import { decodePng, encodePng } from './png.mjs';
 import { COVER_SIZE, coverCropRect } from './cover.mjs';
 import {runCodec} from './asset-codec.mjs';
 import { readAseprite, tagFrames } from './ase.mjs';
+import jpeg from 'jpeg-js';
 import {loadModules} from './modules.mjs';
 import { compileScript, constantType, scriptNameError, tileSizes, variableName } from './script.mjs';
 import { instanceNames } from './instances.mjs';
@@ -155,21 +156,42 @@ function wavToQoa(bytes) {
   return wavCache.put(key,audio,audio.byteLength);
 }
 
-const artFile = /\.(ase|aseprite|png)$/i;
-const assetFile = /\.(ase|aseprite|png|yaff|wav|opus|ogg|oga|qoa|mid|midi|sf2|spv|spirv)$/i;
+const artFile = /\.(ase|aseprite|png|jpe?g)$/i;
+const assetFile = /\.(ase|aseprite|png|jpe?g|yaff|wav|opus|ogg|oga|qoa|mid|midi|sf2|spv|spirv)$/i;
 const artCache=byteCache(64*1024*1024);
-async function readArt(file,read) {
+async function readArt(file,read,sheet) {
   const data=await read(file);
   const png=file.toLowerCase().endsWith('.png');
-  const key=createHash('sha256').update(png?'png':'ase').update(data).digest('hex');
+  const jpg=/\.jpe?g$/i.test(file);
+  const key=createHash('sha256').update(JSON.stringify([png?'png':jpg?'jpeg':'ase',sheet])).update(data).digest('hex');
   const cached=artCache.get(key);
   if(cached)return cached;
   let art;
-  if(png){
-    const {width,height,data:rgba}=decodePng(data);
-    art={width,height,tags:[],frames:[{duration:100,rgba}]};
+  if(png||jpg){
+    const {width,height,data:rgba}=png?decodePng(data):jpeg.decode(data,{maxResolutionInMP:17,maxMemoryUsageInMB:128});
+    art=png&&sheet?sliceSheet(width,height,rgba,sheet):{width,height,tags:[],frames:[{duration:100,rgba}]};
   }else art=readAseprite(data);
   return artCache.put(key,{...art,revision:key},art.frames.reduce((bytes,frame)=>bytes+frame.rgba.length,0));
+}
+function sliceSheet(width,height,rgba,{frameWidth,frameHeight,rows}) {
+  const w=integer(frameWidth,1,width,'frame width'), h=integer(frameHeight,1,height,'frame height');
+  const columns=width/w, count=height/h;
+  if(!Number.isInteger(columns)||!Number.isInteger(count)||columns*count>1024)
+    throw Error('Use a grid that divides the PNG exactly and contains at most 1024 frames');
+  if(!Array.isArray(rows)||rows.length!==count||new Set(rows).size!==count||
+    rows.some(name=>typeof name!=='string'||!name.trim()||name.length>96||/[\x00-\x1f\x7f]/.test(name)))
+    throw Error('Enter one unique name per row');
+  const frames=Array.from({length:columns*count},(_,index)=>{
+    const x=index%columns*w, y=Math.floor(index/columns)*h;
+    const pixels=Buffer.alloc(w*h*4);
+    for(let line=0;line<h;line++){
+      const start=((y+line)*width+x)*4;
+      pixels.set(rgba.subarray(start,start+w*4),line*w*4);
+    }
+    return {duration:100,rgba:pixels};
+  });
+  const tags=rows.map((name,row)=>({name,from:row*columns,to:(row+1)*columns-1,direction:0,repeat:0}));
+  return {width:w,height:h,frames,tags};
 }
 export async function discoverAssets(root,store) {
   if(store)return (await store.list('assets')).filter(file=>assetFile.test(file)).sort();
@@ -185,9 +207,9 @@ export async function discoverAssets(root,store) {
   return result.sort();
 }
 
-export async function previewRoomArt(file, read, frame=0) {
+export async function previewRoomArt(file, read, frame=0, sheet) {
   if (!file?.startsWith('assets/') || file.split('/').includes('..') || !artFile.test(file)) throw Error('Choose a project image');
-  const {width,height,frames}=await readArt(file,read);
+  const {width,height,frames}=await readArt(file,read,sheet);
   if(!Number.isInteger(frame)||frame<0||!frames[frame])throw Error('Choose an available image frame');
   return encodePng(width, height, frames[frame].rgba);
 }
@@ -225,11 +247,11 @@ export async function inspectBitfont(config, read) {
   return {...layout,glyphCount:Object.keys(glyphs).length};
 }
 
-export async function describeArt(root,store) {
+export async function describeArt(root,store,assetInfo) {
   const files = (await discoverAssets(root,store)).filter(file => artFile.test(file));
   const descriptions = await Promise.all(files.map(async file => {
     try {
-      const ase = await readArt(file,store?.read ?? (name=>readFile(projectPath(root,name))));
+      const ase = await readArt(file,store?.read ?? (name=>readFile(projectPath(root,name))),assetInfo?.[file]?.sheet);
       return [file, { tags: ase.tags.map(tag => tag.name), width: ase.width, height: ase.height, frames:ase.frames.length, revision:ase.revision }];
     } catch (error) {
       return [file, { error: error.message, tags: [] }];
@@ -266,11 +288,11 @@ function tileClips(id,tile,ase,size) {
   return {groups,clips,inert,mode:inert?'none':fluid?'fluid':'static'};
 }
 
-export async function previewTiles(tiles,size,read) {
+export async function previewTiles(tiles,size,read,assetInfo) {
   const sources=new Map(), result=Object.create(null);
   for(const [id,tile] of Object.entries(tiles)){
     key(id,'tile');
-    if(!sources.has(tile.source))sources.set(tile.source,await readArt(tile.source,read));
+    if(!sources.has(tile.source))sources.set(tile.source,await readArt(tile.source,read,assetInfo?.[tile.source]?.sheet));
     const ase=sources.get(tile.source);
     const {groups,clips,inert,mode}=tileClips(id,tile,ase,size);
     result[id]={mode:inert?mode:tile.physics?.mode??mode,authoredVariants:clips.length,variants:groups.flatMap(flags=>clips.map(([index])=>{
@@ -359,9 +381,11 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   }
   const gameScript=gameUnit?compileScript(gameUnit,await loadModules(gameUnit,read),undefined,{...registry,gameScript:true,roomScript:true}):null;
   const frames = new Map(), sources = new Map();
-  async function source(file) {
-    if (!sources.has(file)) sources.set(file, await readArt(file,read));
-    return sources.get(file);
+  async function source(file, asSheet=false) {
+    const sheet=asSheet?project.assetInfo?.[file]?.sheet:undefined;
+    const key=JSON.stringify([file,Boolean(sheet)]);
+    if (!sources.has(key)) sources.set(key, await readArt(file,read,sheet));
+    return sources.get(key);
   }
   function register(id, ase, index, flags = []) {
     const frame = ase.frames[index];
@@ -370,7 +394,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
@@ -399,11 +423,12 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     physics:props(undefined,'none'),width:1,height:1,layer:0,animation:'default',team:0};
   for (const [id, asset] of Object.entries(project.sprites ?? {})) {
     key(id, 'sprite');
-    const ase = await source(asset.source);
+    const ase = await source(asset.source,true);
     const all = ase.frames.map((_, i) => register(`sprite/${id}/${i}`, ase, i));
     const clips = Object.create(null);
     const clip=(frames,repeat)=>({frames,repeat,durationMs:frames.reduce((ms,frame)=>ms+Math.max(1,frame.ms),0)});
-    clips.default=clip(all,0);
+    const firstRow=project.assetInfo?.[asset.source]?.sheet&&ase.tags[0];
+    clips.default=clip(firstRow?all.slice(0,firstRow.to+1):all,0);
     for (const tag of ase.tags) clips[tag.name]=clip(tagFrames(tag).map(i=>all[i]),tag.repeat);
     const unit=scripts.get(id)??(asset.script?(await readScriptFile(read,asset.script)).unit:null);
     const script=unit?compileScript(unit,await loadModules(unit,read),undefined,registry):compileScript(initialScript(asset));
@@ -473,7 +498,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const tiles = Object.create(null);
   for (const [id, tile] of Object.entries(project.tiles ?? {})) {
     key(id, 'tile');
-    const ase = await source(tile.source);
+    const ase = await source(tile.source,true);
     const {groups,clips,inert,mode}=tileClips(id,tile,ase,size);
     const variantGroups=groups.map((flags,group)=>clips.map((indices,v)=>indices.map((i,f)=>
       register(`tile/${id}/${group*clips.length+v}/${f}`,ase,i,flags))));

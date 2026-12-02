@@ -5,7 +5,9 @@ import {PNG} from 'pngjs';
 import {encode as encodeQoa} from 'qoa-format';
 import {runCodec} from '../src/asset-codec.mjs';
 import {readAseprite} from '../src/ase.mjs';
-import {compileProject,previewTiles} from '../src/compiler.mjs';
+import {compileProject,previewRoomArt,previewTiles} from '../src/compiler.mjs';
+import {prepareAssetUpload} from '../src/asset-upload.mjs';
+import jpeg from 'jpeg-js';
 import {resolveTileTag} from '../src/tile-tag.mjs';
 import {encodeCbor,unpack} from '../src/cartridge.mjs';
 import {initialTileScript} from '../src/tile-script.mjs';
@@ -13,6 +15,42 @@ import {parseScript} from '../src/wafflescript.mjs';
 import {pack,preparePack} from '../src/pack.mjs';
 import {decodePng} from '../src/png.mjs';
 import {setMidiSoundFont} from '../src/asset-types.mjs';
+
+const sheetImage=new PNG({width:16,height:16});
+for(let y=0;y<16;y++)for(let x=0;x<16;x++)
+  sheetImage.data.set([x<8?32:160,y<8?48:192,0,255],(y*16+x)*4);
+const sheetBytes=PNG.sync.write(sheetImage);
+const sheetStore={list:async()=>[],read:async path=>{
+  throw Object.assign(Error('Missing test file: '+path),{code:'ENOENT'});
+}};
+const importProject={name:'Sheet import',tileSize:8,assetFolders:['Visuals','Visuals/Characters'],
+  rooms:{test:{cols:4,rows:4,entities:[],layers:[]}}};
+const grid={frameWidth:8,frameHeight:8,rows:['First','Second']};
+const spriteSheet=await prepareAssetUpload(importProject,sheetStore,{kind:'sprite',filename:'sheet.png',
+  name:'Character',folder:'Visuals/Characters',sheet:grid,data:sheetBytes});
+const tileSheet=await prepareAssetUpload(importProject,sheetStore,{kind:'tile',filename:'sheet.png',
+  name:'Terrain',sheet:grid,data:sheetBytes});
+const jpg=jpeg.encode({width:16,height:16,data:sheetImage.data},90).data;
+const background=await prepareAssetUpload(importProject,sheetStore,{kind:'background',filename:'scene.jpeg',name:'Scene',data:jpg});
+const rawFiles=new Map([...spriteSheet.pending,...tileSheet.pending,...background.pending]);
+const read=async (path,encoding)=>{
+  const bytes=rawFiles.get(path);
+  return bytes?(encoding?bytes.toString(encoding):bytes):sheetStore.read(path);
+};
+assert.equal(importProject.assetInfo[spriteSheet.path].folder,'Visuals/Characters');
+const sheetFrame=decodePng(await previewRoomArt(spriteSheet.path,read,3,grid));
+assert.deepEqual([...sheetFrame.data.subarray(0,4)],[160,192,0,255]);
+const importedTiles=Object.values(await previewTiles(importProject.tiles,8,read,importProject.assetInfo));
+assert.deepEqual(importedTiles.map(tile=>tile.authoredVariants),[2,2]);
+assert.equal(decodePng(await previewRoomArt(background.path,read)).width,16);
+importProject.rooms.test.backgroundImage=background.path;
+const importedCart=await compileProject('demo',{project:importProject,store:{read}});
+const character=Object.values(importedCart.sprites)[0];
+assert.deepEqual(Object.fromEntries(Object.entries(character.clips).map(([name,clip])=>[name,clip.frames.length])),
+  {default:2,First:2,Second:2});
+assert.ok(importedCart.atlases.test.entries['room/background']);
+await assert.rejects(prepareAssetUpload(structuredClone(importProject),sheetStore,{kind:'sprite',filename:'bad.png',
+  name:'Bad grid',sheet:{...grid,rows:['Only one']},data:sheetBytes}),/one unique name per row/);
 
 function pngChunk(type,data) {
   const bytes=Buffer.alloc(12+data.length);

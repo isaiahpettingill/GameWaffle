@@ -1,6 +1,6 @@
 import {decodeWireFrame} from './frame.mjs';
 import {prepareAssetUpload} from './asset-upload.mjs';
-import {editableArtFile} from './asset-types.mjs';
+import {assetKinds} from './asset-types.mjs';
 import {openAsset} from './open-asset.mjs';
 import {compileShaderGraph} from './compile-shader-graph.mjs';
 import {propertyAliases,validateCollections} from './collections.mjs';
@@ -143,13 +143,14 @@ async function recompile(project, scripts, save, sourceStore=store, changedModul
 let archiveArtDirectory;
 const archiveArt = new Map();
 async function editableAsset(path) {
-  if(typeof path!=='string'||!editableArtFile.test(path)||!(await discoverAssets(root,store)).includes(path))
-    throw Error('Choose an Aseprite or LibreSprite source file from the project');
+  if(typeof path!=='string'||!(await discoverAssets(root,store)).includes(path))
+    throw Error('Choose an asset from the project');
   if(!store.archive){
     const folder=await realpath(root);
     const file=await realpath(projectPath(folder,path));
     projectPath(folder,file);
-    if(!editableArtFile.test(file))throw Error('Choose an Aseprite or LibreSprite source file');
+    if(!assetKinds(file).length||extname(file).toLowerCase()!==extname(path).toLowerCase())
+      throw Error('Choose a project asset with a matching file extension');
     return file;
   }
   if(archiveArt.has(path))return archiveArt.get(path);
@@ -281,7 +282,7 @@ const server = createServer(async (req, res) => {
           shaders[key]={source:path,title,graph};
           pending.set('project.json',Buffer.from(JSON.stringify(project,null,2)+'\n'));
           const edit=await history.saveMany(pending,()=>recompile(project,undefined,()=>store.save([...pending])));
-          return {id:key,path,edit,project,assets:await discoverAssets(root,store),art:await describeArt(root,store),
+          return {id:key,path,edit,project,assets:await discoverAssets(root,store),art:await describeArt(root,store,project.assetInfo),
             shaderDefinitions:cartridge.shaderDefinitions,revision,previewKey};
         });
         return send(res,200,edited);
@@ -297,7 +298,7 @@ const server = createServer(async (req, res) => {
           const project=JSON.parse(await store.read('project.json','utf8'));
           const {path,pending,sourceStore}=await prepareAssetUpload(project,store,upload);
           const edit=await history.saveMany(pending,()=>recompile(project,undefined,()=>store.save([...pending]),sourceStore));
-          return {path,edit,project,assets:await discoverAssets(root,store),art:await describeArt(root,store),
+          return {path,edit,project,assets:await discoverAssets(root,store),art:await describeArt(root,store,project.assetInfo),
             shaderDefinitions:cartridge.shaderDefinitions,revision,previewKey};
         });
         return send(res,200,imported);
@@ -307,8 +308,8 @@ const server = createServer(async (req, res) => {
         const kind=url.searchParams.get('kind');
         const bitfont=kind==='font', background=kind==='background', cover=kind==='cover';
         const allowed=bitfont? /^[^\\/\x00-\x1f]+\.(yaff|ase|aseprite|png)$/i
-          : background||cover? /^[^\\/\x00-\x1f]+\.(ase|aseprite|png)$/i : /^[^\\/\x00-\x1f]+\.(png|ase|aseprite|wav|ogg|oga|opus|qoa|mid|midi|sf2)$/i;
-        if(!allowed.test(name??''))throw Error(background||cover?'Select a PNG or Aseprite image':'Select an image or sound file');
+          : background||cover? /^[^\\/\x00-\x1f]+\.(ase|aseprite|png|jpe?g)$/i : /^[^\\/\x00-\x1f]+\.(png|ase|aseprite|wav|ogg|oga|opus|qoa|mid|midi|sf2)$/i;
+        if(!allowed.test(name??''))throw Error(background||cover?'Select a PNG, JPEG, or Aseprite image':'Select an image or sound file');
         const chunks=[];let size=0;
         const midiAsset=/\.(mid|midi|sf2)$/i.test(name);
         const limit=/\.sf2$/i.test(name)?64:32;
@@ -346,14 +347,17 @@ const server = createServer(async (req, res) => {
         return send(res,200,result);
       }
       if(url.pathname==='/api/tile-previews' && req.method==='POST'){
-        const {tiles,size}=await jsonBody(req);
-        return send(res,200,encodeCbor(await previewTiles(tiles,size,store.read)),'application/octet-stream');
+        const {tiles,size,assetInfo}=await jsonBody(req);
+        return send(res,200,encodeCbor(await previewTiles(tiles,size,store.read,assetInfo)),'application/octet-stream');
       }
       if (url.pathname === '/api/bitfont' && req.method === 'POST') {
         return send(res,200,await inspectBitfont(await jsonBody(req),store.read));
       }
-      if (url.pathname === '/api/room-art' && req.method === 'GET')
-        return send(res,200,await previewRoomArt(url.searchParams.get('path'),store.read,Number(url.searchParams.get('frame')??0)),'image/png');
+      if (url.pathname === '/api/room-art' && req.method === 'GET'){
+        const path=url.searchParams.get('path'), frame=url.searchParams.get('frame');
+        const project=frame===null?null:JSON.parse(await store.read('project.json','utf8'));
+        return send(res,200,await previewRoomArt(path,store.read,Number(frame??0),project?.assetInfo?.[path]?.sheet),'image/png');
+      }
       if (url.pathname === '/api/thumbnails' && req.method === 'GET') return send(res,200,thumbnails,'application/octet-stream');
       if (url.pathname === '/api/preview' && req.method === 'GET') return send(res,200,editorBytes??=packProject(true),'application/octet-stream');
       if (url.pathname === '/api/status' && req.method === 'GET') return send(res, 200, {revision, sourceError});
@@ -367,7 +371,7 @@ const server = createServer(async (req, res) => {
         explicitBehavior(project);
         const gameScript=await readGameScript(project,store.read);
         return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
-          shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store), revision, previewKey});
+          shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store,project.assetInfo), revision, previewKey});
       }
       const roomCopy=url.pathname.match(/^\/api\/room-copy\/([a-zA-Z0-9_-]+)$/);
       if(roomCopy&&req.method==='POST'){

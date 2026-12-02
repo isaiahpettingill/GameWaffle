@@ -202,6 +202,30 @@ assert.equal(cartridge.runtimeAbi,13);
 assert.equal(cartridge.controls.pause_game,cartridge.controls.menu);
 assert.deepEqual(cartridge.menus.pause,{title:'Pause',options:['Resume']});
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
+const animatedBackground=parseScript(`on init
+  set_room_background_image("assets/sprites/key.png", 0.5)
+  set_background_image_transform(-8, 12, 0.75)
+end
+on tick
+  if action.right then
+    set_background_image_transform(20, -6, 1.5)
+  end
+end`);
+const backgroundCart=await compileProject('demo',{project,scripts:new Map([['room:yard',animatedBackground]])});
+assert.equal(backgroundCart.runtimeAbi,37);
+const backgroundRuntime=Runtime.from_cartridge(pack(backgroundCart));
+try {
+  const backgroundFrame=()=>decodeFrame(backgroundRuntime.snapshot()).roomSettings;
+  backgroundRuntime.step_buttons(0);
+  assert.deepEqual(backgroundFrame().backgroundTransform,[-8,12,0.75]);
+  assert.equal(backgroundFrame().backgroundScroll,0.5);
+  backgroundRuntime.step_buttons(8);
+  assert.deepEqual(backgroundFrame().backgroundTransform,[20,-6,1.5]);
+  const saved=backgroundRuntime.save_game();
+  backgroundRuntime.reset();
+  backgroundRuntime.load_game(saved);
+  assert.deepEqual(backgroundFrame().backgroundTransform,[20,-6,1.5]);
+}finally{backgroundRuntime.free();}
 const scaledRuntime=Runtime.from_cartridge(pack(scaled));
 try{
   const actor=decodeFrame(scaledRuntime.step_buttons(0)).actors.find(actor=>actor.name==='Hero');

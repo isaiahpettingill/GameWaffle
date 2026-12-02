@@ -33,13 +33,23 @@ export async function prepareAssetUpload(project, store, upload) {
   };
   project.assetInfo??={};
   project.assetInfo[path]={kind,name:title,tags:tagList(upload.tags)};
+  if(project.assetFolders?.includes(upload.folder)&&upload.folder)
+    project.assetInfo[path].folder=upload.folder;
 
+  const sheet=ext==='.png'&&['sprite','tile'].includes(kind)?upload.sheet:undefined;
+  if(sheet){
+    const {frameWidth,frameHeight,rows}=sheet;
+    if(!Array.isArray(rows))throw Error('Enter one name per row');
+    project.assetInfo[path].sheet={frameWidth,frameHeight,rows:rows.map(row=>typeof row==='string'?row.trim():row)};
+    await previewRoomArt(path,read,0,project.assetInfo[path].sheet);
+  }
   if(kind==='sprite'){
     const sprites=project.sprites??={};
-    sprites[resourceName(title,'sprite',[sprites])]={title,source:path,physics:{},gravityMode:'room'};
+    sprites[resourceName(title,'sprite',[sprites])]={title,source:path,physics:{},gravityMode:'room',
+      ...(sheet?{animation:project.assetInfo[path].sheet.rows[0]}:{})};
   }else if(kind==='tile'){
     const tiles=project.tiles??={}, prefix=resourceName(title,'tiles',[tiles]).slice(0,34);
-    const names=/\.png$/i.test(filename)?[]:readAseprite(pending.get(path)).tags.map(tag=>tag.name);
+    const names=sheet?project.assetInfo[path].sheet.rows:ext==='.png'?[]:readAseprite(pending.get(path)).tags.map(tag=>tag.name);
     const imports=Object.create(null);
     for(const [index,tag] of (names.length?names:['']).entries()){
       const key=tag?prefix+'_'+resourceName(tag.split(':')[0],'tile_'+(index+1)).slice(0,23):prefix;
@@ -50,7 +60,7 @@ export async function prepareAssetUpload(project, store, upload) {
       if(flags.includes('inert'))tiles[id].physics={mode:'none'};
       else if(flags.includes('fluid')&&upload.tileCollision!==false)tiles[id].physics={};
     }
-    await previewTiles(imports,project.tileSize??24,read);
+    await previewTiles(imports,project.tileSize??24,read,project.assetInfo);
     for(const [id,config] of Object.entries(imports))if(tileStartsAnimated(config)){
       const file=tileScriptPath(id);
       pending.set(file,Buffer.from(encodeScriptSource(file,initialTileScript(config))));

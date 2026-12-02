@@ -7,6 +7,7 @@ export const editableArtFile = /\.(ase|aseprite)$/i;
 
 export function assetKinds(filename){
   if(/\.(ase|aseprite|png)$/i.test(filename))return ['sprite','tile','font','background','cover','source'];
+  if(/\.jpe?g$/i.test(filename))return ['background','source','cover'];
   if(/\.yaff$/i.test(filename))return ['font'];
   if(/\.(mid|midi)$/i.test(filename))return ['music'];
   if(/\.sf2$/i.test(filename))return ['soundfont'];
@@ -71,7 +72,7 @@ export function assetCatalog(project, files) {
     const fallback=assetKinds(path)[0]??'source';
     const kind=metadata?.kind??(/^assets\/audio\/.*\.(midi?|sf2)$/i.test(path)?fallback:
       linked[0]?.kind??Object.keys(assetGroups).find(kind=>assetGroups[kind]===folder)??fallback);
-    return {path,kind,name:metadata?.name??linked.find(item=>item.kind===kind&&kind!=='tile')?.label??base(path),
+    return {path,kind,folder:metadata?.folder??'',name:metadata?.name??linked.find(item=>item.kind===kind&&kind!=='tile')?.label??base(path),
       tags:tagList(metadata?.tags),linked};
   }).sort((a,b)=>(assetLabels[a.kind]??a.kind).localeCompare(assetLabels[b.kind]??b.kind)||a.name.localeCompare(b.name));
 }

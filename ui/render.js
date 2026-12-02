@@ -193,8 +193,9 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       width:room.width,height:room.height,parallax:settings.backgroundScroll} : null;
   if(backdrop){
     const rect=atlas.entries[backdrop.image], scroll=backdrop.parallax??1;
-    if(rect)ctx.drawImage(image,...rect,(backdrop.x??0)-x*scroll,(backdrop.y??0)-y*scroll,
-      backdrop.width*scroll+width*(1-scroll),backdrop.height*scroll+height*(1-scroll));
+    const [left,top,zoom]=settings.backgroundTransform??[0,0,1];
+    if(rect)ctx.drawImage(image,...rect,(backdrop.x??0)+left-x*scroll,(backdrop.y??0)+top-y*scroll,
+      (backdrop.width*scroll+width*(1-scroll))*zoom,(backdrop.height*scroll+height*(1-scroll))*zoom);
   }
   for(const sprite of Object.values(snapshot.backgroundSprites??{})){
     const rect=atlas.entries[sprite.image];

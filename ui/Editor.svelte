@@ -78,6 +78,7 @@
   let room=$derived(project?.rooms[roomId]), roomBackground=$derived(roomBackgrounds[roomId]??room?.backgroundImage), layer=$derived(room?.layers?.[layerIndex]);
   let sprite=$derived(project?.sprites?.[spriteId]), tile=$derived(project?.tiles?.[tileId]);
   let artFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png)$/i.test(file)));
+  let backgroundFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png|jpe?g)$/i.test(file)&&!art[file]?.error));
   let nameDialog=$state.raw(null),newName=$state(''),resourceDialog=$state.raw(null);
   let nameError=$state(''),creatingName=$state(false);
   let codeOpened=$state(false),mobilePane=$state('Editor'),sidebarSelection=$state(null);
@@ -135,8 +136,8 @@
     tileLabels:Object.fromEntries(Object.entries(project?.tiles??{}).map(([id,tile])=>[id,tile.title??tile.tag??id])),
     sounds:Object.keys(project?.audio??{}),
     shaders:shaderDefinitions,
-    backgrounds:artFiles.filter(file=>!art[file]?.error),
-    backgroundsLabels:Object.fromEntries(artFiles.map(file=>[file,file.split('/').at(-1)])),
+    backgrounds:backgroundFiles,
+    backgroundsLabels:Object.fromEntries(backgroundFiles.map(file=>[file,file.split('/').at(-1)])),
     collections:gameScript?.collections,
     propertyAliases:propertyAliases(gameGlobals,gameFlags,project?.items),
     events:Object.keys(gameEvents),eventsLabels:gameEvents,gameConstants:gameScript?.constants??{},
@@ -284,7 +285,7 @@
     const next=decodeCbor(new Uint8Array(await response.arrayBuffer()));
     let tiles=next.tilePreviews??{};
     if(project && JSON.stringify(project.tiles??{})!==JSON.stringify(JSON.parse(savedProject).tiles??{})){
-      const r=await fetch('./api/tile-previews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tiles:project.tiles??{},size:project.tileSize??24})});
+      const r=await fetch('./api/tile-previews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tiles:project.tiles??{},size:project.tileSize??24,assetInfo:project.assetInfo})});
       if(!r.ok)throw Error((await r.json()).error);
       tiles=decodeCbor(new Uint8Array(await r.arrayBuffer()));
     }
@@ -1083,12 +1084,23 @@
     status=message;
     return result;
   }
-  function editLibraryAsset(asset,{name,tags,soundFont}){
+  function createAssetFolder(parent,name){
+    name=name.trim();
+    if(!name||name==='.'||name==='..'||/[\\/\x00-\x1f\x7f]/.test(name))throw Error('Enter a folder name without slashes');
+    const path=parent?parent+'/'+name:name;
+    const folders=project.assetFolders??[];
+    if(folders.some(folder=>folder.toLowerCase()===path.toLowerCase()))throw Error('A folder with that name already exists');
+    project.assetFolders=[...folders,path];
+    mark('new asset folder');
+    return path;
+  }
+  function editLibraryAsset(asset,{name,tags,folder=asset.folder,soundFont}){
     const renamed=name!==asset.name,retagged=JSON.stringify(tags)!==JSON.stringify(asset.tags);
     const remixed=soundFont!==undefined&&setMidiSoundFont(project,asset.path,soundFont);
-    if(!renamed&&!retagged&&!remixed)return;
-    const info=(project.assetInfo??={})[asset.path]??={kind:asset.kind};
-    Object.assign(info,{name,tags});
+    if(!renamed&&!retagged&&!remixed&&folder===asset.folder)return;
+    const info={kind:asset.kind,...project.assetInfo?.[asset.path],name,tags};
+    if(folder)info.folder=folder;else delete info.folder;
+    project.assetInfo={...project.assetInfo,[asset.path]:info};
     if(renamed)for(const link of asset.linked){
       const collection={shader:'shaders',sprite:'sprites',tile:'tiles',font:'bitfonts',sound:'audio'}[link.kind];
       if(!collection)continue;
@@ -1238,18 +1250,19 @@
           <GameIcon size={14}/><span>Game</span>
         </button>
       {/if}
-      <div class="category">
-        <div class="heading row"><h3>Rooms</h3><button class="small-button icon-button" title="New room" aria-label="New room" disabled={busy}
-          onclick={()=>{newRoomName='';newRoomView='platformer';roomOperation='create';}}><Plus size={14}/></button></div>
+      <details class="category" open>
+        <summary>Rooms</summary>
+        <button class="small-button icon-button" title="New room" aria-label="New room" disabled={busy}
+          onclick={()=>{newRoomName='';newRoomView='platformer';roomOperation='create';}}><Plus size={14}/></button>
         <PagedList items={Object.entries(project.rooms)} label="rooms" query={filter} text={entry=>entry[0]+' '+(entry[1].title??'')}>{#snippet children([id,item])}
           {@const selected=sidebarSelection?sidebarSelection.kind==='room'&&sidebarSelection.id===id:roomId===id}
           <button class="item" class:selected aria-pressed={selected} onclick={()=>selectRoom(id,'sidebar')}>
             <RoomIcon size={14}/><span>{item.title??id}</span>
           </button>
         {/snippet}</PagedList>
-      </div>
-      {#if tab!=='actors'}<div class="category">
-        <div class="heading row"><h3>Entities</h3></div>
+      </details>
+      <details class="category" open>
+        <summary>Entities</summary>
         <PagedList items={Object.keys(project.sprites??{})} label="entities" query={filter} text={id=>project.sprites[id].title??id}>{#snippet children(id)}
           {@const selected=sidebarSelection?.kind==='entity'&&sidebarSelection.id===id}
           <button class="item" class:selected
@@ -1260,9 +1273,9 @@
             {#if spriteArt[id]}<img src={spriteArt[id]} alt="" draggable="false">{:else}<SquareUserRound size={14}/>{/if}<span>{project.sprites[id].title??id}</span>
           </button>
         {/snippet}</PagedList>
-      </div>{/if}
-      <div class="category compact">
-        <div class="heading row"><h3>Tile sets</h3></div>
+      </details>
+      <details class="category compact" open>
+        <summary>Tilesets</summary>
         <PagedList items={Object.keys(tileSets)} label="tile sets" query={filter} text={path=>setName(path)+' '+path}>{#snippet children(path)}
           {@const first=tileSets[path][0]}
           <button class="item" title={path} class:selected={sidebarSelection?.kind==='tileset'&&sidebarSelection.id===path}
@@ -1270,7 +1283,7 @@
             {#if tileArt[first]?.[0]}<img src={tileArt[first][0]} alt="">{:else}<Layers3 size={14}/>{/if}<span>{setName(path)}</span>
           </button>
         {/snippet}</PagedList>
-      </div>
+      </details>
     </aside>
     <div class="work">
       <nav class="row" aria-label="Editor views">
@@ -1360,7 +1373,7 @@
           onTemplate={useShaderTemplate} onSaveShader={saveLibraryShader}/>
       {:else if tab==='assets'}
         <AssetLibrary bind:this={assetLibrary} {project} files={assets} {shaderDefinitions} initialKind={assetKind==='tile'?'tile':''}
-          previewFor={libraryPreview} onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onEditSource={editSourceFile} onShader={openShaderWorkspace}>
+          previewFor={libraryPreview} onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onEditSource={editSourceFile} onShader={openShaderWorkspace} onCreateFolder={createAssetFolder}>
           {#snippet fontTools(visible)}
             <Bitfonts bind:this={bitfontsPanel} controlsVisible={visible} fonts={project.bitfonts??{}}
               sources={assets}
@@ -1419,11 +1432,11 @@
           </div>
           <div class="stack asset-source">
             <SearchSelect label="Background image" value={roomBackground??''} disabled={busy||importingBackground}
-              options={[{value:'',label:'None'},...artFiles.filter(file=>!art[file]?.error).map(value=>({value,label:value.split('/').at(-1)}))]}
+              options={[{value:'',label:'None'},...backgroundFiles.map(value=>({value,label:value.split('/').at(-1)}))]}
               onChange={async value=>{try{await setRoomBackground(roomId,value);}catch(err){error=err.message;}}}/>
             <button aria-label="Browse for background image" disabled={busy||importingBackground}
               onclick={()=>backgroundPicker.click()}>Browse…</button>
-            <input hidden type="file" aria-label="Background image file" bind:this={backgroundPicker} accept=".png,.ase,.aseprite"
+            <input hidden type="file" aria-label="Background image file" bind:this={backgroundPicker} accept=".png,.jpg,.jpeg,.ase,.aseprite"
               onchange={e=>importBackground(e.currentTarget)}>
           </div>
           {#key roomId}<RoomGeneration {room} {roomId} rooms={project.rooms} {roomAuthoring} view={roomView} size={project.tileSize??24} onScript={openRoomScript}
@@ -1589,7 +1602,7 @@
   h2{font-size:.94rem;}
   h3{font-size:.72rem;font-weight:700;color:var(--muted);}
   .category{border-top:1px solid var(--line);padding-top:.58rem;margin-top:.65rem;}
-  .category .heading{margin-bottom:.3rem;}
+  .category summary{cursor:pointer;margin-bottom:.3rem;font-weight:600;}
   .item{display:flex;align-items:center;gap:.45rem;width:100%;border-color:transparent;background:none;text-align:left;font-size:.79rem;padding:.35rem .35rem;}
   .item.selected{background:#352e3e;border-color:#62536b;}
   .item small{margin-left:auto;font-size:.66rem;}

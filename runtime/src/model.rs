@@ -585,6 +585,8 @@ pub struct RoomSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_scroll: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_transform: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_height: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub border: Option<u8>,
@@ -660,6 +662,9 @@ impl RoomSettings {
             && self.background_gradient.as_ref().is_none_or(crate::gradient::Gradient::valid)
             && self.background_image.as_ref().is_none_or(|path| path.len() <= 256)
             && self.background_scroll.is_none_or(|scroll| (0.0..=1.0).contains(&scroll))
+            && self.background_transform.is_none_or(|[x, y, scale]| {
+                x.abs() <= 65536. && y.abs() <= 65536. && (0.01..=16.).contains(&scale)
+            })
             && self.camera_height.is_none_or(|height| (1..=4096).contains(&height))
             && self.border.is_none_or(|border| matches!(border, 0 | 1 | 3))
             && self

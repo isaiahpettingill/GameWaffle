@@ -290,6 +290,26 @@ Use the **Full screen** layout on a Blockly Menu declaration. Room playtests byp
 
 ### HUD sprites and backgrounds
 
+Use `set_room_background_image(path, scroll)` to choose a room backdrop and
+`set_background_image_transform(x, y, scale)` to move and scale it. X and Y are
+pixel offsets from its default top-left position. Scale is relative to the
+backdrop's normal size with its current parallax setting; `1` keeps that size.
+Scale is clamped to `0.01`–`16`. Set the transform on `init` for an initial
+placement, or update it during play:
+
+```wafflescript
+on init
+  set_room_background_image("assets/backgrounds/hills.jpg", 0.5)
+  set_background_image_transform(-24, 8, 1.25)
+end
+
+on tick
+  if pressed.x
+    set_background_image_transform(0, 0, 1)
+  end
+end
+```
+
 Use **Text & HUD → Set text color** or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
 
 The line, rectangle, and other shape commands draw only on the current simulation tick. A long drawing loop can yield to the next tick in the VM and produce incomplete frames. Use room tiles, positioned sprites, or persistent HUD sprites for art that must remain visible every frame.

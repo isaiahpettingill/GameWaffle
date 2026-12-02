@@ -129,7 +129,9 @@ For a linear ramp, call `set_gradient_axis(x1, y1, x2, y2)` and `set_gradient_st
 
 ## Organize assets
 
-Drop files onto **Assets** or choose **Load asset**. Studio routes each file to its asset folder. For an Aseprite or PNG file, choose a sprite, tileset, bitfont, background, cover, or source image. The prompt shows the relevant import options. PNG fonts expose the glyph grid, and MIDI tracks use an imported SF2 SoundFont.
+Drop files onto **Assets** or choose **Load asset**. For an Aseprite or PNG file, choose a sprite, tileset, bitfont, background, cover, or source image. JPEG files can be backgrounds, covers, or standalone source images. For a multi-frame PNG, choose **Import PNG as a grid of frames**. Enter the sprite frame dimensions, or use the project's tile size for a tileset. Supply one name per row, from top to bottom. Columns are animation frames for sprites and variants for tiles. PNG fonts expose the glyph grid, and MIDI tracks use an imported SF2 SoundFont.
+
+Use the **Entities** and **Tilesets** folders in Assets to browse by type. Choose **New folder** to make a virtual folder, then import into it or use **Move to folder** in **Asset details**. Virtual folders leave the original files and references in place. Use **Open in default editor** to open an asset in its associated desktop app.
 
 Select an asset to rename it, edit its tags, or change the SoundFont used by a MIDI track. Renaming updates the display name and keeps existing script and room references. Use the search, type, and tag filters to find assets.
 

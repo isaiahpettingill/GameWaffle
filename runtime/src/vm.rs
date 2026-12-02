@@ -262,6 +262,7 @@ impl Program {
                 160..=163 => "W",
                 164 => "WW",
                 165 => "NWW",
+                166 => "WWW",
                 2 => "WWW",
                 3 | 9 => "NWW",
                 5 | 7 | 8 => "N",
@@ -801,7 +802,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 166] = [
+const HANDLERS: [Handler; 167] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -968,6 +969,7 @@ const HANDLERS: [Handler; 166] = [
     execute::<163>,
     execute::<164>,
     execute::<165>,
+    execute::<166>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -1102,7 +1104,7 @@ fn execute<const OP: u8>(
             );
             Ok(())
         }
-        74..=83 | 127..=129 | 154 | 162 | 164..=165 => room_command::<OP>(i, m, cx),
+        74..=83 | 127..=129 | 154 | 162 | 164..=166 => room_command::<OP>(i, m, cx),
         84 | 99 => {
             let name = &program.names[i.args[0] as usize];
             if cx.runtime.game.events.contains(name.as_ref())
@@ -2070,6 +2072,17 @@ fn room_command<const OP: u8>(
                 runtime.room_settings.background_image = Some(image.to_string());
             }
             runtime.room_settings.background_scroll = Some(m.registers[i.args[1] as usize].float().clamp(0.0, 1.0) as f32);
+        }
+        166 => {
+            let [x, y, scale] = [0, 1, 2].map(|slot| m.registers[i.args[slot] as usize].float());
+            if ![x, y, scale].iter().all(|value| value.is_finite()) {
+                return Err("Background position and scale must be finite");
+            }
+            runtime.room_settings.background_transform = Some([
+                x.clamp(-65536., 65536.) as f32,
+                y.clamp(-65536., 65536.) as f32,
+                scale.clamp(0.01, 16.) as f32,
+            ]);
         }
         128 => {
             let room = &runtime.game.rooms[&runtime.room];
