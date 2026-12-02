@@ -58,6 +58,22 @@ pub fn seal(
     Ok(bytes)
 }
 
+/// Serialize already compiled sections and write a signed cartridge.
+pub fn encode(
+    card: &impl serde::Serialize,
+    simulation: &impl serde::Serialize,
+    media: &impl serde::Serialize,
+    key: &SigningKey,
+) -> Result<Vec<u8>, String> {
+    fn section(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(value, &mut bytes).map_err(|error| error.to_string())?;
+        Ok(bytes)
+    }
+    let (card, simulation, media) = (section(card)?, section(simulation)?, section(media)?);
+    seal(&card, &simulation, &media, key).map_err(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

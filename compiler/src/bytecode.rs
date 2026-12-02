@@ -1,12 +1,15 @@
 //! Bytecode emission for the native WaffleScript compiler.
 
 use crate::{
+    collections::{self, Aliases, Schema},
     expression::variable_name,
     initial::{Initial, Scope, extract},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::OnceLock};
+
+mod collection;
 
 type Result<T> = std::result::Result<T, String>;
 type Object = Map<String, Value>;
@@ -178,6 +181,9 @@ struct Emitter<'a> {
     contact: Option<u8>,
     each: Option<u8>,
     pixel_units: bool,
+    schema: &'a Schema,
+    aliases: &'a Aliases,
+    global_constants: &'a Object,
 }
 
 #[derive(Clone)]
@@ -222,6 +228,37 @@ pub fn compile_with_scope(
     pixel_units: bool,
     scope: Option<Scope>,
 ) -> Result<CompiledScript> {
+    let empty = Map::new();
+    let schema = Schema::validate(&script["collections"])?;
+    let aliases = collections::aliases(
+        script["declarations"]["globals"]
+            .as_object()
+            .unwrap_or(&empty),
+        script["declarations"]["flags"]
+            .as_object()
+            .unwrap_or(&empty),
+        &empty,
+    );
+    compile_for_project(
+        script,
+        modules,
+        pixel_units,
+        scope,
+        &schema,
+        &aliases,
+        &empty,
+    )
+}
+
+pub fn compile_for_project(
+    script: &Value,
+    modules: &Object,
+    pixel_units: bool,
+    scope: Option<Scope>,
+    schema: &Schema,
+    aliases: &Aliases,
+    global_constants: &Object,
+) -> Result<CompiledScript> {
     let mut programs = MapPrograms::new();
     let empty = Map::new();
     let (events, initial) = extract(script["events"].as_object().unwrap_or(&empty), scope)?;
@@ -239,6 +276,9 @@ pub fn compile_with_scope(
             contact: None,
             each: None,
             pixel_units,
+            schema,
+            aliases,
+            global_constants,
         };
         let mut flow = Flow::default();
         compiler.sequence(body, 0, &mut flow)?;
@@ -561,7 +601,11 @@ impl<'a> Emitter<'a> {
         if let Some(name) = text(value, "constant") {
             let literal = self.unit["constants"]
                 .get(name)
+                .or_else(|| self.global_constants.get(name))
                 .ok_or_else(|| format!("Unknown constant {name}"))?;
+            if collections::literal_type(literal).is_none() {
+                return Err(format!("Invalid constant {name}"));
+            }
             return self.expression(literal, target, depth + 1);
         }
         if value.get("variant").is_some() {
@@ -675,6 +719,9 @@ impl<'a> Emitter<'a> {
             } else {
                 Type::parse(result)
             };
+        }
+        if let Some(code) = collection::QUERIES.iter().position(|query| name == *query) {
+            return self.collection_query(name, code, args, target, depth);
         }
         if !imported && let Some(query) = name.strip_prefix("entity.") {
             let (code, (_, result, params)) = signature(&instructions().entity_queries, query)
@@ -974,17 +1021,17 @@ impl<'a> Emitter<'a> {
                         emitter.patch_all(&routine_flow.returns, emitter.pc())
                     })?;
                 }
-                "init_properties"
-                | "apply_shaders"
-                | "apply_background_shaders"
-                | "inventory_append"
-                | "inventory_remove"
-                | "inventory_set"
-                | "inventory_create_child"
-                | "inventory_remove_child"
-                | "array_append"
-                | "array_set"
-                | "array_remove" => {
+                "inventory_set"
+                    if row["inventory"] == "game"
+                        && text(row, "property").is_some_and(|path| {
+                            self.aliases
+                                .get("game")
+                                .is_some_and(|fields| fields.contains_key(path))
+                        }) =>
+                {
+                    self.store_game_property(row, depth)?
+                }
+                "init_properties" | "apply_shaders" | "apply_background_shaders" => {
                     return Err(format!("Operation needs the native project registry: {op}"));
                 }
                 _ => self.command(row, op, depth)?,
@@ -1392,6 +1439,7 @@ impl<'a> Emitter<'a> {
                 .as_str()
                 .is_some_and(|value| value.encode_utf16().count() <= 96)
         });
+        let collection_type = self.collection_command(row, op)?;
         let mut operands = Vec::with_capacity(command.fields.len());
         for (index, field) in command.fields.iter().enumerate() {
             let provided = row.get(&field.name);
@@ -1409,7 +1457,10 @@ impl<'a> Emitter<'a> {
             };
             let register = index as u8;
             let kind = field.kind.as_str().unwrap_or_default();
-            if matches!(kind, "number" | "integer" | "real" | "boolean" | "string") {
+            if matches!(
+                kind,
+                "value" | "number" | "integer" | "real" | "boolean" | "string"
+            ) {
                 let ty = self.expression(value, register, depth + 1)?;
                 if field.name == "entity" {
                     self.coerce(ty, Type::Integer, "entity", register)?;
@@ -1418,7 +1469,12 @@ impl<'a> Emitter<'a> {
                         return Err(format!("{} requires a numeric value", field.name));
                     }
                 } else {
-                    self.coerce(ty, Type::parse(kind)?, &field.name, register)?;
+                    let expected = if kind == "value" {
+                        collection_type.ok_or("Choose a property with a scalar type")?
+                    } else {
+                        Type::parse(kind)?
+                    };
+                    self.coerce(ty, expected, &field.name, register)?;
                 }
                 operands.push(u16::from(register));
             } else if dynamic && message == Some(&field.name) {

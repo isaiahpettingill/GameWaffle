@@ -1,0 +1,415 @@
+//! Load game declarations and build the compiler context shared by rooms and entities.
+
+use crate::{
+    bytecode::{CompiledScript, compile_for_project},
+    collections::{self, Aliases, Schema},
+    expression::variable_name,
+    initial::Scope,
+    modules::load_modules,
+    project::{Error, ProjectStore},
+    source::{Source, read_script},
+};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+type Object = Map<String, Value>;
+type Result<T> = std::result::Result<T, Error>;
+
+const BUTTONS: [&str; 8] = ["up", "down", "left", "right", "a", "b", "x", "menu"];
+
+pub struct GameDeclarations {
+    pub source: Option<Source>,
+    pub name: String,
+    pub save_id: String,
+    pub pixel_units: bool,
+    pub collider_mass: bool,
+    pub flags: Object,
+    pub legacy_globals: Object,
+    pub initial_globals: BTreeMap<String, String>,
+    pub constants: Object,
+    pub events: Object,
+    pub controls: Object,
+    pub menus: Object,
+    pub localization: Localization,
+    pub schema: Schema,
+    pub aliases: Aliases,
+    pub startup: Option<CompiledScript>,
+}
+
+impl GameDeclarations {
+    pub fn load(project: &Value, store: &ProjectStore) -> Result<Self> {
+        let explicit = project["gameScript"].as_str();
+        let mut source = read_script(
+            store,
+            explicit.unwrap_or("scripts/game.ws"),
+            explicit.is_none().then_some("scripts/game.cbor"),
+        )?;
+        if let Some(source) = &mut source {
+            for group in ["controls", "menus"] {
+                if source.unit["declarations"].get(group).is_none()
+                    && project[group]
+                        .as_object()
+                        .is_some_and(|values| !values.is_empty())
+                {
+                    source.unit["declarations"][group] = project[group].clone();
+                }
+            }
+        }
+        let unit = source.as_ref().map(|source| &source.unit);
+        let declarations = unit
+            .map(|unit| &unit["declarations"])
+            .unwrap_or(&Value::Null);
+        let schema = Schema::validate(
+            unit.map(|unit| &unit["collections"])
+                .unwrap_or(&Value::Null),
+        )?;
+        let legacy_globals = object(&project["variables"], "game variable")?;
+        let flags = merge(
+            object(&project["flags"], "flag")?,
+            &declarations["flags"],
+            "flag",
+        )?;
+        audit_variables(&legacy_globals, false)?;
+        audit_variables(&flags, true)?;
+        let globals = object(&declarations["globals"], "global")?;
+        let initial_globals = compile_initial_globals(&globals)?;
+        let items = object(&project["items"], "item")?;
+        let aliased_globals = merge(legacy_globals.clone(), &declarations["globals"], "global")?;
+        let aliases = collections::aliases(&aliased_globals, &flags, &items);
+        let events = merge(
+            object(&project["events"], "event")?,
+            &declarations["events"],
+            "event",
+        )?;
+        if events.len() > 256
+            || events.iter().any(|(id, label)| {
+                !variable_name(id)
+                    || !label.as_str().is_some_and(|label| {
+                        !label.trim().is_empty() && label.encode_utf16().count() <= 100
+                    })
+            })
+        {
+            return Err("Use up to 256 named events in the Game script".into());
+        }
+        let localization =
+            Localization::compile(&project["localization"], &declarations["resources"])?;
+        let menus = compile_menus(
+            declarations.get("menus").unwrap_or(&project["menus"]),
+            &localization,
+        )?;
+        let controls =
+            compile_inputs(declarations.get("controls").unwrap_or(&project["controls"]))?;
+        let pixel_units = project["physicsUnits"] == "pixels";
+        let collider_mass = match project["physicsModel"].as_str() {
+            Some("collider") => true,
+            Some("legacy") | None
+                if project["physicsModel"].is_null() || project["physicsModel"] == "legacy" =>
+            {
+                false
+            }
+            _ => return Err("Choose a supported physics model".into()),
+        };
+        let constants = object(
+            unit.map(|unit| &unit["constants"]).unwrap_or(&Value::Null),
+            "constant",
+        )?;
+        if constants.len() > 128 {
+            return Err("Use up to 128 constants per script".into());
+        }
+        let mut declarations = Self {
+            source: None,
+            name: project["name"].as_str().unwrap_or("GameWaffle game").into(),
+            save_id: project["saveId"]
+                .as_str()
+                .or(project["name"].as_str())
+                .unwrap_or("GameWaffle game")
+                .into(),
+            pixel_units,
+            collider_mass,
+            flags,
+            legacy_globals,
+            initial_globals,
+            constants,
+            events,
+            controls,
+            menus,
+            localization,
+            schema,
+            aliases,
+            startup: None,
+        };
+        declarations.startup = unit
+            .map(|unit| declarations.compile(unit, store, Scope::Game))
+            .transpose()?;
+        declarations.source = source;
+        Ok(declarations)
+    }
+
+    pub fn compile(
+        &self,
+        unit: &Value,
+        store: &ProjectStore,
+        scope: Scope,
+    ) -> Result<CompiledScript> {
+        let modules = load_modules(unit, store)?;
+        Ok(compile_for_project(
+            unit,
+            &modules,
+            self.pixel_units,
+            Some(scope),
+            &self.schema,
+            &self.aliases,
+            &self.constants,
+        )?)
+    }
+}
+
+pub struct Localization {
+    pub default: String,
+    pub tables: Map<String, Value>,
+}
+
+impl Localization {
+    fn compile(config: &Value, resources: &Value) -> Result<Self> {
+        let mut default = config["locale"].as_str().unwrap_or_default().to_owned();
+        let mut tables = object(&config["tables"], "language table")?;
+        let resources = object(resources, "resource")?;
+        if tables.is_empty() && resources.is_empty() && default.is_empty() {
+            return Ok(Self { default, tables });
+        }
+        if tables.is_empty() && !resources.is_empty() {
+            if default.is_empty() {
+                default = "en".into();
+            }
+            tables.insert(default.clone(), Value::Object(resources.clone()));
+        } else if !tables.contains_key(&default) {
+            return Err("Select a default language".into());
+        }
+        if tables.len() > 64 {
+            return Err("Use up to 64 languages".into());
+        }
+        let mut default_entries = Map::new();
+        for (locale, table) in &tables {
+            if !language_code(locale) {
+                return Err(format!("Invalid language code: {locale}").into());
+            }
+            let entries = table
+                .as_object()
+                .ok_or_else(|| format!("Expected a text table for {locale}"))?;
+            for id in entries.keys() {
+                default_entries.insert(id.clone(), Value::String(String::new()));
+            }
+        }
+        default_entries.extend(resources);
+        default_entries.extend(
+            tables[&default]
+                .as_object()
+                .expect("validated default table")
+                .clone(),
+        );
+        tables.insert(default.clone(), Value::Object(default_entries));
+        for entries in tables.values() {
+            for (id, translation) in entries.as_object().expect("validated tables") {
+                if !variable_name(id)
+                    || matches!(id.as_str(), "__proto__" | "constructor" | "prototype")
+                {
+                    return Err(format!("Add text key to the default language: {id}").into());
+                }
+                if !translation
+                    .as_str()
+                    .is_some_and(|translation| translation.len() <= 4096)
+                {
+                    return Err(format!("Use up to 4096 bytes of text for {id}").into());
+                }
+            }
+        }
+        Ok(Self { default, tables })
+    }
+
+    pub fn strings(&self, requested: Option<&str>) -> Result<Object> {
+        let mut strings = self
+            .tables
+            .get(&self.default)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(locale) = requested.filter(|locale| *locale != self.default) {
+            let overrides = self
+                .tables
+                .get(locale)
+                .and_then(Value::as_object)
+                .ok_or_else(|| format!("Unknown language: {locale}"))?;
+            strings.extend(overrides.clone());
+        }
+        Ok(strings)
+    }
+}
+
+fn language_code(language: &str) -> bool {
+    if language.len() > 40 {
+        return false;
+    }
+    let mut parts = language.split('-');
+    let root = parts.next().unwrap_or_default();
+    (2..=8).contains(&root.len())
+        && root.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
+
+fn compile_inputs(value: &Value) -> Result<Object> {
+    let mut controls: Object = BUTTONS
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| (name.into(), Value::from(1 << index)))
+        .collect();
+    let bindings = object(value, "input action")?;
+    if bindings.len() > 64 {
+        return Err("Use up to 64 input actions.".into());
+    }
+    for (id, keys) in bindings {
+        let error = || format!("Invalid input action: {id}");
+        if !variable_name(&id) || controls.contains_key(&id) {
+            return Err(error().into());
+        }
+        let keys = keys
+            .as_array()
+            .filter(|keys| !keys.is_empty())
+            .ok_or_else(error)?;
+        let mut mask = 0;
+        for value in keys {
+            let button = value
+                .as_str()
+                .and_then(|button| BUTTONS.iter().position(|key| *key == button))
+                .ok_or_else(error)?;
+            mask |= 1 << button;
+        }
+        controls.insert(id, Value::from(mask));
+    }
+    Ok(controls)
+}
+
+fn compile_menus(value: &Value, locale: &Localization) -> Result<Object> {
+    let mut menus = object(value, "menu")?;
+    for (id, menu) in &mut menus {
+        let error = || format!("Give menu {id} a title and one to eight options");
+        if !variable_name(id) || matches!(id.as_str(), "__proto__" | "constructor" | "prototype") {
+            return Err(error().into());
+        }
+        let title = menu["title"].as_str().ok_or_else(error)?;
+        let options = menu["options"]
+            .as_array()
+            .filter(|options| (1..=8).contains(&options.len()))
+            .ok_or_else(error)?;
+        for label in std::iter::once(Some(title)).chain(options.iter().map(Value::as_str)) {
+            let label = label
+                .filter(|label| !label.trim().is_empty() && label.len() <= 256)
+                .ok_or_else(|| format!("Invalid label in menu {id}"))?;
+            if let Some(key) = label.strip_prefix("text.")
+                && locale
+                    .tables
+                    .get(&locale.default)
+                    .and_then(|table| table.get(key))
+                    .is_none()
+            {
+                return Err(format!("Add text key {key} for menu {id}").into());
+            }
+        }
+        let mut definition = Map::from_iter([
+            ("title".into(), title.into()),
+            ("options".into(), Value::Array(options.clone())),
+        ]);
+        if menu["fullScreen"] == true {
+            definition.insert("fullScreen".into(), true.into());
+        }
+        *menu = Value::Object(definition);
+    }
+    Ok(menus)
+}
+
+fn compile_initial_globals(values: &Object) -> Result<BTreeMap<String, String>> {
+    let mut globals = BTreeMap::new();
+    for (name, value) in values {
+        if !valid_name(name) {
+            return Err(format!("Invalid game global {name:?}").into());
+        }
+        let kind = collections::literal_type(value)
+            .ok_or_else(|| format!("Game global {name:?} requires a literal value"))?;
+        let (prefix, text) = match kind {
+            "real" => ("real.", collections::literal_string(value)),
+            "boolean" => (
+                "bool.",
+                if value == true {
+                    "1".into()
+                } else {
+                    "0".into()
+                },
+            ),
+            "string" => ("text.", collections::literal_string(value)),
+            _ => ("", collections::literal_string(value)),
+        };
+        globals.insert(format!("{prefix}{name}"), text);
+    }
+    Ok(globals)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name != "__proto__"
+        && name.chars().count() <= 64
+        && !name.contains('.')
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+fn audit_variables(values: &Object, flags: bool) -> Result<()> {
+    for (name, value) in values {
+        if !valid_name(name)
+            || if flags {
+                !value.is_boolean()
+            } else {
+                collections::literal_type(value) != Some("integer")
+            }
+        {
+            return Err(format!("Invalid initial value for {name}").into());
+        }
+    }
+    Ok(())
+}
+
+fn object(value: &Value, label: &str) -> Result<Object> {
+    if value.is_null() {
+        return Ok(Map::new());
+    }
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("Expected {label} declarations").into())
+}
+
+fn merge(mut existing: Object, values: &Value, label: &str) -> Result<Object> {
+    existing.extend(object(values, label)?);
+    Ok(existing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn compiles_the_example_game_startup_and_tick_with_linked_modules() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/climb-ducky-climb");
+        let store = ProjectStore::open(&root).unwrap();
+        let project: Value = serde_json::from_slice(&store.read("project.json").unwrap()).unwrap();
+        let declarations = GameDeclarations::load(&project, &store).unwrap();
+        assert_eq!(declarations.initial_globals["run_ticks"], "0");
+        assert_eq!(declarations.schema.arrays["ledge_height"], "integer");
+        let startup = declarations.startup.unwrap();
+        assert!(startup.events.contains_key("game_startup"));
+        assert!(startup.events.contains_key("tick"));
+    }
+}
