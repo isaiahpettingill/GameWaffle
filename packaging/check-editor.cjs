@@ -1637,6 +1637,41 @@ assert.equal(await views.getByRole('button',{name:'Room',exact:true}).getAttribu
 assert.equal(await authoring.getByRole('button',{name:'Brush',exact:true}).getAttribute('aria-pressed'),'true');
 await views.getByRole('button',{name:'Code',exact:true}).click();
 assert.equal(await scriptFile.inputValue(),'tile:water');
+
+const entityTree=projectSidebar.getByRole('region',{name:'Entities',exact:true});
+async function createFolder(trigger,name){
+  await trigger.click();
+  const dialog=authoring.getByRole('dialog',{name:'New folder',exact:true});
+  await dialog.getByLabel('Folder name').fill(name);
+  await dialog.getByRole('button',{name:'Create folder',exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+}
+await createFolder(entityTree.getByRole('button',{name:'New folder in Entities'}),'Characters');
+const characters=entityTree.getByRole('button',{name:'Characters',exact:true});
+await characters.click();
+await createFolder(entityTree.getByRole('button',{name:'New subfolder in Characters'}),'Players');
+const moveMaker=entityTree.getByRole('button',{name:'Move maker to folder',exact:true});
+await moveMaker.click();
+const moveDialog=authoring.getByRole('dialog',{name:'Move maker to folder',exact:true});
+await moveDialog.getByLabel('Destination').selectOption('Characters/Players');
+await moveDialog.getByRole('button',{name:'Move',exact:true}).click();
+await moveMaker.waitFor({state:'hidden'});
+await entityTree.getByRole('button',{name:'Players',exact:true}).click();
+await moveMaker.waitFor();
+await characters.click();
+await moveMaker.waitFor({state:'hidden'});
+const projectSearch=projectSidebar.getByLabel('Find rooms, sprites, and tiles');
+await projectSearch.fill('maker');
+await moveMaker.waitFor();
+await projectSearch.clear();
+await moveMaker.waitFor({state:'hidden'});
+await views.getByRole('button',{name:'Assets',exact:true}).click();
+await createFolder(assetLibrary.getByRole('button',{name:'New folder…',exact:true}),'Scenery');
+await until('Sidebar placements and asset folders saved',async()=>{
+  const project=await readProject();
+  return project.sidebarPlacement?.entity?.maker==='Characters/Players'&&project.assetFolders?.includes('Scenery');
+});
+console.log('Passed sidebar folder tree, collapsed folder search, and folder creation dialogs');
 await authoring.close();
 console.log('Passed authoring, Blocks/Text round trips, shader node canvas and wiring, Shaders tab imports, and room gradient scripts');
 

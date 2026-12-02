@@ -1,7 +1,7 @@
 <script>
   import {browserStudio} from "./browser-projects.js";
   import productIcon from '../packaging/gamewaffle.svg?inline';
-  import {Network,Blocks,Images,Settings2,Play,DoorOpen as RoomIcon,Layers3,Search,SquareUserRound,Plus,Sparkles,Database,ExternalLink,Eye,EyeOff} from '@lucide/svelte';
+  import {Network,Blocks,Images,Settings2,Play,DoorOpen as RoomIcon,Layers3,Search,SquareUserRound,Plus,Sparkles,Database,ExternalLink,Eye,EyeOff,FolderPlus} from '@lucide/svelte';
   const viewIcons={world:Network,room:RoomIcon,actors:SquareUserRound,blocks:Blocks,assets:Images,shaders:Sparkles,resources:Database,game:Settings2};
   import { buttons, platformGravity } from '../src/schema.mjs';
   import {roomSettingKeys} from '../src/room-script.mjs';
@@ -9,6 +9,8 @@
   import {propertyAliases} from '../src/collections.mjs';
   import PagedList from './PagedList.svelte';
   import AssetLibrary from './AssetLibrary.svelte';
+  import SidebarFolderTree from './SidebarFolderTree.svelte';
+  import NewFolderDialog from './NewFolderDialog.svelte';
   import ShaderWorkspace from './ShaderWorkspace.svelte';
   import {editableArtFile,setMidiSoundFont,tileAssetTitle} from '../src/asset-types.mjs';
   import {resolveTileTag,tileTagName} from '../src/tile-tag.mjs';
@@ -1085,15 +1087,48 @@
     status=message;
     return result;
   }
-  function createAssetFolder(parent,name){
+  function createAssetFolder(parent,name,record=true){
     name=name.trim();
     if(!name||name==='.'||name==='..'||/[\\/\x00-\x1f\x7f]/.test(name))throw Error('Enter a folder name without slashes');
     const path=parent?parent+'/'+name:name;
     const folders=project.assetFolders??[];
     if(folders.some(folder=>folder.toLowerCase()===path.toLowerCase()))throw Error('A folder with that name already exists');
     project.assetFolders=[...folders,path];
-    mark('new asset folder');
+    if(record)mark('new folder');
     return path;
+  }
+  let sidebarFolderDialog=$state(null), sidebarMove=$state(null), moveDestination=$state('');
+  function sidebarEntry(kind,id,name,source){
+    const folder=project.sidebarPlacement?.[kind]?.[id]??project.assetInfo?.[source]?.folder??'';
+    return {id,name,folder,text:id+' '+name};
+  }
+  const sidebarRooms=$derived(Object.entries(project?.rooms??{}).map(([id,room])=>sidebarEntry('room',id,room.title??id)));
+  const sidebarEntities=$derived(Object.entries(project?.sprites??{}).map(([id,entity])=>sidebarEntry('entity',id,entity.title??id,entity.source)));
+  const sidebarTilesets=$derived(Object.keys(tileSets).map(path=>sidebarEntry('tileset',path,setName(path),path)));
+  function createSidebarFolder(name){
+    const {kind,parent}=sidebarFolderDialog;
+    const path=createAssetFolder(parent,name,false);
+    const folders=project.sidebarFolders??{};
+    project.sidebarFolders={...folders,[kind]:[...(folders[kind]??[]),path]};
+    mark('new folder');
+    sidebarFolderDialog=null;
+  }
+  function openSidebarMove(kind,entry){
+    moveDestination=entry.folder;
+    sidebarMove={kind,...entry};
+  }
+  function moveSidebarEntry(event){
+    event.preventDefault();
+    const {kind,id}=sidebarMove;
+    if(kind==='tileset'){
+      const info={kind:'tile',...project.assetInfo?.[id],folder:moveDestination};
+      project.assetInfo={...project.assetInfo,[id]:info};
+    }else{
+      const placements=project.sidebarPlacement??{};
+      project.sidebarPlacement={...placements,[kind]:{...placements[kind],[id]:moveDestination}};
+    }
+    mark('move to folder');
+    sidebarMove=null;
   }
   function editLibraryAsset(asset,{name,tags,folder=asset.folder,soundFont}){
     const renamed=name!==asset.name,retagged=JSON.stringify(tags)!==JSON.stringify(asset.tags);
@@ -1145,6 +1180,31 @@
       onclick={()=>editSourceFile(path)}><ExternalLink size={16}/></button>
   {/if}
 {/snippet}
+
+{#snippet sidebarNewFolder(kind,label)}
+  <button type="button" class="small-button icon-button" title={'New folder in '+label} aria-label={'New folder in '+label}
+    disabled={busy} onclick={()=>sidebarFolderDialog={kind,parent:''}}><FolderPlus size={14}/></button>
+{/snippet}
+
+{#if sidebarFolderDialog}
+  <NewFolderDialog parent={sidebarFolderDialog.parent} onCreate={createSidebarFolder} onClose={()=>sidebarFolderDialog=null}/>
+{/if}
+{#if sidebarMove}
+  <Modal title={'Move '+sidebarMove.name+' to folder'} onClose={()=>sidebarMove=null}>
+    <form onsubmit={moveSidebarEntry}>
+      <label>Destination
+        <select bind:value={moveDestination}>
+          <option value="">Category root</option>
+          {#each (project.assetFolders??[]).toSorted() as path}<option value={path}>{path}</option>{/each}
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" onclick={()=>sidebarMove=null}>Cancel</button>
+        <button class="primary" disabled={moveDestination===sidebarMove.folder}>Move</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
 
 <svelte:window onkeydown={saveShortcut} onclick={dismissMenu} onmessage={handlePlaytestMessage}
   ondragover={preventFileNavigation} ondrop={preventFileNavigation} />
@@ -1251,20 +1311,27 @@
           <GameIcon size={14}/><span>Game</span>
         </button>
       {/if}
-      <details class="category" open>
-        <summary>Rooms</summary>
-        <button class="small-button icon-button" title="New room" aria-label="New room" disabled={busy}
-          onclick={()=>{newRoomName='';newRoomView='platformer';roomOperation='create';}}><Plus size={14}/></button>
-        <PagedList items={Object.entries(project.rooms)} label="rooms" query={filter} text={entry=>entry[0]+' '+(entry[1].title??'')}>{#snippet children([id,item])}
+      <section class="category" aria-label="Rooms">
+        <div class="category-heading">
+          <h3>Rooms</h3>
+          <button class="small-button icon-button" title="New room" aria-label="New room" disabled={busy}
+            onclick={()=>{newRoomName='';newRoomView='platformer';roomOperation='create';}}><Plus size={14}/></button>
+          {@render sidebarNewFolder('room','Rooms')}
+        </div>
+        <SidebarFolderTree entries={sidebarRooms} folders={project.sidebarFolders?.room??[]} query={filter}
+          onMove={entry=>openSidebarMove('room',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'room',parent}}>
+          {#snippet children(id)}
           {@const selected=sidebarSelection?sidebarSelection.kind==='room'&&sidebarSelection.id===id:roomId===id}
           <button class="item" class:selected aria-pressed={selected} onclick={()=>selectRoom(id,'sidebar')}>
-            <RoomIcon size={14}/><span>{item.title??id}</span>
+            <RoomIcon size={14}/><span>{project.rooms[id].title??id}</span>
           </button>
-        {/snippet}</PagedList>
-      </details>
-      <details class="category" open>
-        <summary>Entities</summary>
-        <PagedList items={Object.keys(project.sprites??{})} label="entities" query={filter} text={id=>project.sprites[id].title??id}>{#snippet children(id)}
+        {/snippet}</SidebarFolderTree>
+      </section>
+      <section class="category" aria-label="Entities">
+        <div class="category-heading"><h3>Entities</h3>{@render sidebarNewFolder('entity','Entities')}</div>
+        <SidebarFolderTree entries={sidebarEntities} folders={project.sidebarFolders?.entity??[]} query={filter}
+          onMove={entry=>openSidebarMove('entity',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'entity',parent}}>
+          {#snippet children(id)}
           {@const selected=sidebarSelection?.kind==='entity'&&sidebarSelection.id===id}
           <button class="item" class:selected
             aria-pressed={selected}
@@ -1273,18 +1340,20 @@
             onclick={()=>chooseDefinition(id)}>
             {#if spriteArt[id]}<img src={spriteArt[id]} alt="" draggable="false">{:else}<SquareUserRound size={14}/>{/if}<span>{project.sprites[id].title??id}</span>
           </button>
-        {/snippet}</PagedList>
-      </details>
-      <details class="category compact" open>
-        <summary>Tilesets</summary>
-        <PagedList items={Object.keys(tileSets)} label="tile sets" query={filter} text={path=>setName(path)+' '+path}>{#snippet children(path)}
+        {/snippet}</SidebarFolderTree>
+      </section>
+      <section class="category compact" aria-label="Tilesets">
+        <div class="category-heading"><h3>Tilesets</h3>{@render sidebarNewFolder('tileset','Tilesets')}</div>
+        <SidebarFolderTree entries={sidebarTilesets} folders={project.sidebarFolders?.tileset??[]} query={filter}
+          onMove={entry=>openSidebarMove('tileset',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'tileset',parent}}>
+          {#snippet children(path)}
           {@const first=tileSets[path][0]}
           <button class="item" title={path} class:selected={sidebarSelection?.kind==='tileset'&&sidebarSelection.id===path}
             aria-pressed={sidebarSelection?.kind==='tileset'&&sidebarSelection.id===path} onclick={()=>selectTileset(path,first)}>
             {#if tileArt[first]?.[0]}<img src={tileArt[first][0]} alt="">{:else}<Layers3 size={14}/>{/if}<span>{setName(path)}</span>
           </button>
-        {/snippet}</PagedList>
-      </details>
+        {/snippet}</SidebarFolderTree>
+      </section>
     </aside>
     <div class="work">
       <nav class="row" aria-label="Editor views">
@@ -1603,7 +1672,9 @@
   h2{font-size:.94rem;}
   h3{font-size:.72rem;font-weight:700;color:var(--muted);}
   .category{border-top:1px solid var(--line);padding-top:.58rem;margin-top:.65rem;}
-  .category summary{cursor:pointer;margin-bottom:.3rem;font-weight:600;}
+  .category-heading{display:flex;align-items:center;gap:.2rem;margin-bottom:.2rem;}
+  .category-heading h3{flex:1;margin:0;}
+  .category-heading button{padding:.17rem;border-color:transparent;background:none;}
   .item{display:flex;align-items:center;gap:.45rem;width:100%;border-color:transparent;background:none;text-align:left;font-size:.79rem;padding:.35rem .35rem;}
   .item.selected{background:#352e3e;border-color:#62536b;}
   .item small{margin-left:auto;font-size:.66rem;}

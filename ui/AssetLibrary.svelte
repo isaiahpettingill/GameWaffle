@@ -1,6 +1,7 @@
 <script>
   import {Upload, Search, Image, AudioLines, File, Folder, Code, Type, Plus, Ellipsis, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ExternalLink} from '@lucide/svelte';
   import Modal from './Modal.svelte';
+  import NewFolderDialog from './NewFolderDialog.svelte';
   import GlyphGrid from './GlyphGrid.svelte';
   import SearchSelect from './SearchSelect.svelte';
   import CoverCrop from './CoverCrop.svelte';
@@ -18,7 +19,7 @@
   let suggestedKind='',chooseMidi=false;
   let name=$state(''), tags=$state([]), kind=$state(''), error=$state(''), saving=$state(false);
   let editName=$state(''), editTags=$state([]), editFolder=$state('');
-  let folder=$state(''), folderName=$state(''), creatingFolder=$state(false), folderError=$state('');
+  let folder=$state(''), creatingFolder=$state(false);
   const folders=$derived(project.assetFolders??[]);
   const currentFolder=$derived(folders.includes(folder)?folder:'');
   const parentFolder=$derived(currentFolder.split('/').slice(0,-1).join('/'));
@@ -241,8 +242,8 @@
     <nav class="row folder-bar" aria-label="Asset folders">
       <button type="button" aria-current={!type&&!currentFolder?'location':undefined} onclick={()=>{type='';folder='';}}>All assets</button>
       {#if !currentFolder}
-        <button type="button" aria-current={type==='sprite'?'location':undefined} onclick={()=>type='sprite'}><Folder size={14}/>Entities</button>
-        <button type="button" aria-current={type==='tile'?'location':undefined} onclick={()=>type='tile'}><Folder size={14}/>Tilesets</button>
+        <button type="button" aria-current={type==='sprite'?'location':undefined} onclick={()=>type='sprite'}>Entities</button>
+        <button type="button" aria-current={type==='tile'?'location':undefined} onclick={()=>type='tile'}>Tilesets</button>
       {:else}
         <button type="button" onclick={()=>folder=parentFolder}>Up</button>
         <span aria-current="location">{currentFolder}</span>
@@ -250,18 +251,11 @@
       {#each childFolders as path (path)}
         <button type="button" onclick={()=>{folder=path;type='';}}><Folder size={14}/>{path.split('/').at(-1)}</button>
       {/each}
-      <button type="button" onclick={()=>{creatingFolder=!creatingFolder;folderError='';}}><Plus size={14}/>New folder</button>
+      <button type="button" onclick={()=>creatingFolder=true}><Plus size={14}/>New folder…</button>
     </nav>
     {#if creatingFolder}
-      <form class="row folder-bar" onsubmit={event=>{
-        event.preventDefault();
-        try{folder=onCreateFolder(currentFolder,folderName);type='';folderName='';creatingFolder=false;folderError='';}
-        catch(error){folderError=error.message;}
-      }}>
-        <label>Folder name <input bind:value={folderName} required maxlength="80"></label>
-        <button>Create</button>
-      </form>
-      {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
+      <NewFolderDialog parent={currentFolder} onClose={()=>creatingFolder=false}
+        onCreate={name=>{folder=onCreateFolder(currentFolder,name);type='';creatingFolder=false;}}/>
     {/if}
   {/if}
   <div role="region" aria-label={shadersOnly?'Shader drop zone':'Asset drop zone'} class="dropzone" class:dragging>
