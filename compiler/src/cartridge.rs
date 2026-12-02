@@ -26,52 +26,98 @@ pub fn seal(
         return Err("Invalid cartridge media size");
     }
 
-    let simulation_packed = compress_to_vec(simulation, 6);
-    let media_packed = compress_to_vec(media, 3);
-    // Match the loader's tradeoff between download size and startup inflate time.
-    let saved = media.len().saturating_sub(media_packed.len());
-    let (media, expanded_media_size) = if saved >= 64 && saved >= media.len().div_ceil(32) {
-        (media_packed.as_slice(), media.len())
-    } else {
-        (media, 0)
+    let prepared = Prepared {
+        card: card.to_vec(),
+        simulation_packed: compress_to_vec(simulation, 6),
+        simulation_size: simulation.len(),
     };
-    let total = HEADER_SIZE + card.len() + simulation_packed.len() + media.len() + SIGNATURE_SIZE;
-    if total > MAX_CARTRIDGE {
-        return Err("Cartridge exceeds 256 MiB");
+    prepared.pack_bytes(media, key)
+}
+
+pub struct Prepared {
+    card: Vec<u8>,
+    simulation_packed: Vec<u8>,
+    simulation_size: usize,
+}
+
+impl Prepared {
+    fn pack_bytes(&self, media: &[u8], key: &SigningKey) -> Result<Vec<u8>, &'static str> {
+        if media.is_empty() || media.len() > MAX_CARTRIDGE {
+            return Err("Invalid cartridge media size");
+        }
+        let media_packed = compress_to_vec(media, 3);
+        let saved = media.len().saturating_sub(media_packed.len());
+        let (media, expanded_media_size) = if saved >= 64 && saved >= media.len().div_ceil(32) {
+            (media_packed.as_slice(), media.len())
+        } else {
+            (media, 0)
+        };
+        let total = HEADER_SIZE
+            + self.card.len()
+            + self.simulation_packed.len()
+            + media.len()
+            + SIGNATURE_SIZE;
+        if total > MAX_CARTRIDGE {
+            return Err("Cartridge exceeds 256 MiB");
+        }
+
+        let mut bytes = Vec::with_capacity(total);
+        bytes.extend(MAGIC_AND_VERSION);
+        for size in [
+            self.simulation_packed.len(),
+            self.simulation_size,
+            self.card.len(),
+            expanded_media_size,
+        ] {
+            bytes.extend((size as u32).to_le_bytes());
+        }
+        bytes.extend(&self.card);
+        bytes.extend(&self.simulation_packed);
+        bytes.extend(media);
+        let signature = key.sign(&bytes);
+        bytes.extend(key.verifying_key().to_bytes());
+        bytes.extend(signature.to_bytes());
+        Ok(bytes)
     }
-    let mut bytes = Vec::with_capacity(total);
-    bytes.extend(MAGIC_AND_VERSION);
-    for size in [
-        simulation_packed.len(),
-        simulation.len(),
-        card.len(),
-        expanded_media_size,
-    ] {
-        bytes.extend((size as u32).to_le_bytes());
+
+    pub fn pack(&self, media: &impl serde::Serialize, key: &SigningKey) -> Result<Vec<u8>, String> {
+        self.pack_bytes(&section(media)?, key)
+            .map_err(str::to_owned)
     }
-    bytes.extend(card);
-    bytes.extend(simulation_packed);
-    bytes.extend(media);
-    let signature = key.sign(&bytes);
-    bytes.extend(key.verifying_key().to_bytes());
-    bytes.extend(signature.to_bytes());
+}
+
+fn section(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(value, &mut bytes).map_err(|error| error.to_string())?;
     Ok(bytes)
 }
 
-/// Serialize already compiled sections and write a signed cartridge.
+pub fn prepare(
+    card: &impl serde::Serialize,
+    simulation: &impl serde::Serialize,
+) -> Result<Prepared, String> {
+    let card = section(card)?;
+    if card.is_empty() || card.len() > MAX_CARD {
+        return Err("Invalid cartridge display data size".into());
+    }
+    let simulation = section(simulation)?;
+    if simulation.is_empty() || simulation.len() > MAX_SIMULATION {
+        return Err("Invalid cartridge simulation data size".into());
+    }
+    Ok(Prepared {
+        card,
+        simulation_size: simulation.len(),
+        simulation_packed: compress_to_vec(&simulation, 6),
+    })
+}
+
 pub fn encode(
     card: &impl serde::Serialize,
     simulation: &impl serde::Serialize,
     media: &impl serde::Serialize,
     key: &SigningKey,
 ) -> Result<Vec<u8>, String> {
-    fn section(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
-        let mut bytes = Vec::new();
-        ciborium::into_writer(value, &mut bytes).map_err(|error| error.to_string())?;
-        Ok(bytes)
-    }
-    let (card, simulation, media) = (section(card)?, section(simulation)?, section(media)?);
-    seal(&card, &simulation, &media, key).map_err(str::to_owned)
+    prepare(card, simulation)?.pack(media, key)
 }
 
 #[cfg(test)]

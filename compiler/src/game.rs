@@ -1,12 +1,13 @@
 //! Load game declarations and build the compiler context shared by rooms and entities.
 
 use crate::{
-    bytecode::{CompiledScript, compile_for_project},
+    bytecode::{CompiledScript, ScriptRegistry, compile_for_project},
     collections::{self, Aliases, Schema},
     expression::variable_name,
     initial::Scope,
     modules::load_modules,
     project::{Error, ProjectStore},
+    shader::{self, Definitions},
     source::{Source, read_script},
 };
 use serde_json::{Map, Value};
@@ -35,6 +36,7 @@ pub struct GameDeclarations {
     pub schema: Schema,
     pub aliases: Aliases,
     pub startup: Option<CompiledScript>,
+    pub shaders: Definitions,
 }
 
 impl GameDeclarations {
@@ -143,6 +145,7 @@ impl GameDeclarations {
             schema,
             aliases,
             startup: None,
+            shaders: shader::load(project, store)?,
         };
         declarations.startup = unit
             .map(|unit| declarations.compile(unit, store, Scope::Game))
@@ -161,11 +164,14 @@ impl GameDeclarations {
         Ok(compile_for_project(
             unit,
             &modules,
-            self.pixel_units,
-            Some(scope),
-            &self.schema,
-            &self.aliases,
-            &self.constants,
+            ScriptRegistry {
+                pixel_units: self.pixel_units,
+                scope: Some(scope),
+                schema: &self.schema,
+                aliases: &self.aliases,
+                global_constants: &self.constants,
+                shaders: Some(&self.shaders),
+            },
         )?)
     }
 }

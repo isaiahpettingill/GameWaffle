@@ -4,6 +4,7 @@ use crate::{
     collections::{self, Aliases, Schema},
     expression::variable_name,
     initial::{Initial, Scope, extract},
+    shader::Definitions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -15,6 +16,7 @@ use std::{
 };
 
 mod collection;
+mod shaders;
 
 type Result<T> = std::result::Result<T, String>;
 type Object = Map<String, Value>;
@@ -113,7 +115,7 @@ struct Command {
 pub(crate) struct Field {
     pub(crate) name: String,
     kind: Value,
-    fallback: Value,
+    pub(crate) fallback: Value,
     pub(crate) optional: bool,
 }
 
@@ -182,6 +184,7 @@ pub struct Usage {
     pub background_images: BTreeSet<String>,
     pub fonts: BTreeSet<String>,
     pub shader_presets: BTreeSet<String>,
+    pub shader_assets: BTreeSet<String>,
     pub assigns_player: bool,
     pub script_jump: bool,
     pub script_gravity: bool,
@@ -197,6 +200,7 @@ impl Usage {
         self.background_images.extend(other.background_images);
         self.fonts.extend(other.fonts);
         self.shader_presets.extend(other.shader_presets);
+        self.shader_assets.extend(other.shader_assets);
         self.assigns_player |= other.assigns_player;
         self.script_jump |= other.script_jump;
         self.script_gravity |= other.script_gravity;
@@ -256,6 +260,8 @@ struct Emitter<'a> {
     schema: &'a Schema,
     aliases: &'a Aliases,
     global_constants: &'a Object,
+    shaders: Option<&'a Definitions>,
+    scope: Option<Scope>,
 }
 
 #[derive(Clone)]
@@ -315,23 +321,39 @@ pub fn compile_with_scope(
     compile_for_project(
         script,
         modules,
-        pixel_units,
-        scope,
-        &schema,
-        &aliases,
-        &empty,
+        ScriptRegistry {
+            pixel_units,
+            scope,
+            schema: &schema,
+            aliases: &aliases,
+            global_constants: &empty,
+            shaders: None,
+        },
     )
+}
+
+pub struct ScriptRegistry<'a> {
+    pub pixel_units: bool,
+    pub scope: Option<Scope>,
+    pub schema: &'a Schema,
+    pub aliases: &'a Aliases,
+    pub global_constants: &'a Object,
+    pub shaders: Option<&'a Definitions>,
 }
 
 pub fn compile_for_project(
     script: &Value,
     modules: &Object,
-    pixel_units: bool,
-    scope: Option<Scope>,
-    schema: &Schema,
-    aliases: &Aliases,
-    global_constants: &Object,
+    registry: ScriptRegistry<'_>,
 ) -> Result<CompiledScript> {
+    let ScriptRegistry {
+        pixel_units,
+        scope,
+        schema,
+        aliases,
+        global_constants,
+        shaders,
+    } = registry;
     let mut programs = MapPrograms::new();
     let empty = Map::new();
     let (events, initial) = extract(script["events"].as_object().unwrap_or(&empty), scope)?;
@@ -354,6 +376,8 @@ pub fn compile_for_project(
             schema,
             aliases,
             global_constants,
+            shaders,
+            scope,
         };
         let mut flow = Flow::default();
         compiler.sequence(body, 0, &mut flow)?;
@@ -1111,8 +1135,11 @@ impl<'a> Emitter<'a> {
                 {
                     self.store_game_property(row, depth)?
                 }
-                "init_properties" | "apply_shaders" | "apply_background_shaders" => {
-                    return Err(format!("Operation needs the native project registry: {op}"));
+                "apply_shaders" | "apply_background_shaders" => {
+                    self.shader_pipeline(row, op == "apply_background_shaders", depth)?
+                }
+                "init_properties" => {
+                    return Err("Connect one Init properties block directly below On init or On game startup".into());
                 }
                 _ => self.command(row, op, depth)?,
             }

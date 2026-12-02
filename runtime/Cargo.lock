@@ -470,9 +470,9 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "ed25519-dalek",
+ "gamewaffle-shader-tools",
  "libm",
  "miniz_oxide",
- "naga",
  "num-bigint",
  "num-traits",
  "rapier2d",
@@ -481,6 +481,15 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gamewaffle-shader-tools"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

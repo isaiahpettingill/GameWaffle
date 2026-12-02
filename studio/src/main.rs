@@ -132,10 +132,11 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "studio" && matches!(event, tauri::WindowEvent::Destroyed) {
-                if let Some(game) = window.app_handle().get_webview_window("playtest") {
-                    let _ = game.close();
-                }
+            if window.label() == "studio"
+                && matches!(event, tauri::WindowEvent::Destroyed)
+                && let Some(game) = window.app_handle().get_webview_window("playtest")
+            {
+                let _ = game.close();
             }
         })
         .run(tauri::generate_context!())

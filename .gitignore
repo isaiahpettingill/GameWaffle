@@ -12,3 +12,4 @@ studio/gen/
 /studio/false/
 
 compiler/target/
+shader-tools/target/

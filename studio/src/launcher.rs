@@ -144,11 +144,11 @@ impl State {
                 "/" | "/projects" => Some(("projects.html", "text/html; charset=utf-8")),
                 path => static_asset(path),
             };
-            if let Some((file, mime)) = file {
-                if let Ok(data) = fs::read(self.site.join(file)) {
-                    reply(request, 200, mime, data);
-                    return;
-                }
+            if let Some((file, mime)) = file
+                && let Ok(data) = fs::read(self.site.join(file))
+            {
+                reply(request, 200, mime, data);
+                return;
             }
             reply(
                 request,

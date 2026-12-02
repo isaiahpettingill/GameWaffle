@@ -21,6 +21,7 @@ pub type Changes = BTreeMap<String, Option<Vec<u8>>>;
 pub struct ProjectStore {
     root: PathBuf,
     archive: Option<Archive>,
+    draft: Option<Changes>,
 }
 
 impl ProjectStore {
@@ -32,7 +33,11 @@ impl ProjectStore {
         } else {
             None
         };
-        Ok(Self { root, archive })
+        Ok(Self {
+            root,
+            archive,
+            draft: None,
+        })
     }
 
     pub fn is_archive(&self) -> bool {
@@ -41,6 +46,15 @@ impl ProjectStore {
 
     pub fn read(&self, name: &str) -> Result<Cow<'_, [u8]>> {
         validate_name(name)?;
+        if let Some(entry) = self.draft.as_ref().and_then(|draft| draft.get(name)) {
+            return entry.as_deref().map(Cow::Borrowed).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Missing project file: {name}"),
+                )
+                .into()
+            });
+        }
         match &self.archive {
             Some(files) => files
                 .get(name)
@@ -60,23 +74,60 @@ impl ProjectStore {
         if !folder.is_empty() {
             validate_name(folder)?;
         }
-        if let Some(files) = &self.archive {
-            let prefix = format!("{folder}/");
-            return Ok(files
+        let prefix = format!("{folder}/");
+        let mut files = if let Some(files) = &self.archive {
+            files
                 .keys()
                 .filter(|name| folder.is_empty() || name.starts_with(&prefix))
                 .cloned()
-                .collect());
-        }
-        let start = if folder.is_empty() {
-            self.root.clone()
+                .collect()
         } else {
-            within(&self.root, folder)?
+            let start = if folder.is_empty() {
+                self.root.clone()
+            } else {
+                within(&self.root, folder)?
+            };
+            let mut files = Vec::new();
+            if let Err(error) = list_folder(&start, folder, &mut files)
+                && !(self.draft.is_some()
+                    && error
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound))
+            {
+                return Err(error);
+            }
+            files
         };
-        let mut files = Vec::new();
-        list_folder(&start, folder, &mut files)?;
+        if let Some(draft) = &self.draft {
+            files.retain(|name| !draft.contains_key(name));
+            files.extend(draft.iter().filter_map(|(name, value)| {
+                (value.is_some() && (folder.is_empty() || name.starts_with(&prefix)))
+                    .then_some(name.clone())
+            }));
+        }
         files.sort_unstable();
         Ok(files)
+    }
+
+    /// Review a coherent draft against the compiler before committing any files.
+    pub fn save_validated<T>(
+        &mut self,
+        changes: Changes,
+        validate: impl FnOnce(&ProjectStore) -> Result<T>,
+    ) -> Result<T> {
+        for name in changes.keys() {
+            validate_name(name)?;
+        }
+        self.draft = Some(changes);
+        let result = validate(self);
+        let changes = self.draft.take().expect("draft set before validation");
+        let result = result?;
+        self.save(changes)?;
+        Ok(result)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn save(&mut self, changes: Changes) -> Result<()> {

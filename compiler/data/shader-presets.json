@@ -1,0 +1,1049 @@
+{
+  "preset:tint": {
+    "title": "Color wash",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          0
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          35
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0,
+          0,
+          0
+        ]
+      }
+    ]
+  },
+  "preset:scanlines": {
+    "title": "Scanlines",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          1
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          35
+        ]
+      },
+      {
+        "name": "spacing",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          3
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          0
+        ]
+      }
+    ]
+  },
+  "preset:grid": {
+    "title": "LCD grid",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          2
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          35
+        ]
+      },
+      {
+        "name": "spacing",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          3
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          0
+        ]
+      }
+    ]
+  },
+  "preset:vignette": {
+    "title": "Vignette",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          3
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          35
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "name": "radius",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      }
+    ]
+  },
+  "preset:ripple": {
+    "title": "Water ripple",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          4
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          35
+        ]
+      },
+      {
+        "name": "spacing",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          32
+        ]
+      },
+      {
+        "name": "speed",
+        "offset": 28,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          0
+        ]
+      }
+    ]
+  },
+  "preset:fog": {
+    "title": "Fog",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          5
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      },
+      {
+        "name": "has_direction",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ],
+        "hidden": true
+      },
+      {
+        "name": "speed",
+        "offset": 28,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0.77,
+          0.83,
+          0.89
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          90
+        ]
+      }
+    ]
+  },
+  "preset:volumetric": {
+    "title": "Volumetric lighting",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          6
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      },
+      {
+        "name": "has_direction",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ],
+        "hidden": true
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          1,
+          0.88,
+          0.66
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          65
+        ]
+      }
+    ]
+  },
+  "preset:lens_flare": {
+    "title": "Lens flare",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          7
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          1,
+          0.84,
+          0.69
+        ]
+      }
+    ]
+  },
+  "preset:snow": {
+    "title": "Snow",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          8
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      },
+      {
+        "name": "has_direction",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ],
+        "hidden": true
+      },
+      {
+        "name": "speed",
+        "offset": 28,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0.93,
+          0.96,
+          1
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          63
+        ]
+      }
+    ]
+  },
+  "preset:rain": {
+    "title": "Rain",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          9
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      },
+      {
+        "name": "has_direction",
+        "offset": 24,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ],
+        "hidden": true
+      },
+      {
+        "name": "speed",
+        "offset": 28,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0.64,
+          0.82,
+          1
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          96
+        ]
+      }
+    ]
+  },
+  "preset:wind": {
+    "title": "Wind",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          10
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          55
+        ]
+      },
+      {
+        "name": "speed",
+        "offset": 28,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          1
+        ]
+      },
+      {
+        "name": "tint",
+        "offset": 32,
+        "kind": "float",
+        "lanes": 3,
+        "defaults": [
+          0.89,
+          0.91,
+          0.96
+        ]
+      },
+      {
+        "name": "direction",
+        "offset": 44,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          0
+        ]
+      }
+    ]
+  },
+  "preset:hd": {
+    "title": "HD pixel smoothing",
+    "uniformSize": 64,
+    "parameters": [
+      {
+        "name": "resolution",
+        "offset": 0,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "resolution"
+      },
+      {
+        "name": "time",
+        "offset": 8,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "time"
+      },
+      {
+        "name": "delta_time",
+        "offset": 12,
+        "kind": "float",
+        "lanes": 1,
+        "automatic": "delta_time"
+      },
+      {
+        "name": "room_origin",
+        "offset": 48,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_origin",
+        "hidden": true
+      },
+      {
+        "name": "room_resolution",
+        "offset": 56,
+        "kind": "float",
+        "lanes": 2,
+        "automatic": "room_resolution",
+        "hidden": true
+      },
+      {
+        "name": "preset",
+        "offset": 16,
+        "kind": "int",
+        "lanes": 1,
+        "defaults": [
+          11
+        ],
+        "hidden": true
+      },
+      {
+        "name": "strength",
+        "offset": 20,
+        "kind": "float",
+        "lanes": 1,
+        "defaults": [
+          35
+        ]
+      }
+    ]
+  }
+}

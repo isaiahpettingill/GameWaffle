@@ -38,6 +38,7 @@ pub struct World {
     pub font: Font,
     pub named_fonts: BTreeMap<String, Font>,
     pub font_fallback: Option<Font>,
+    pub shader_assets: BTreeSet<String>,
 }
 
 struct Authored {
@@ -66,12 +67,14 @@ impl World {
         }
         let mut scripts = BTreeMap::new();
         let mut hud = BTreeSet::new();
+        let mut shader_assets = BTreeSet::new();
         let mut font_ids = BTreeSet::new();
         let mut tile_sensing = false;
         let mut assigns_player = false;
         let mut script_border = false;
         if let Some(startup) = &game.startup {
             hud.extend(startup.usage.hud_sprites.iter().cloned());
+            shader_assets.extend(startup.usage.shader_assets.iter().cloned());
             font_ids.extend(startup.usage.fonts.iter().cloned());
             tile_sensing |= startup.usage.tile_sensing;
             assigns_player |= startup.usage.assigns_player;
@@ -79,6 +82,7 @@ impl World {
         }
         for sprite in assets.sprites.values() {
             hud.extend(sprite.usage.hud_sprites.iter().cloned());
+            shader_assets.extend(sprite.usage.shader_assets.iter().cloned());
             font_ids.extend(sprite.usage.fonts.iter().cloned());
             tile_sensing |= sprite.usage.tile_sensing;
             assigns_player |= sprite.usage.assigns_player;
@@ -88,6 +92,7 @@ impl World {
             let source = read_room(id, room, store, game)?;
             if let Some(script) = &source.script {
                 hud.extend(script.usage.hud_sprites.iter().cloned());
+                shader_assets.extend(script.usage.shader_assets.iter().cloned());
                 font_ids.extend(script.usage.fonts.iter().cloned());
                 tile_sensing |= script.usage.tile_sensing;
                 assigns_player |= script.usage.assigns_player;
@@ -192,6 +197,7 @@ impl World {
             font: default,
             named_fonts,
             font_fallback: fallback,
+            shader_assets,
         };
         for (id, room) in rooms {
             let source = scripts.remove(id).expect("loaded room script");

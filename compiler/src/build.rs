@@ -44,6 +44,8 @@ struct Media<'a> {
     audio: &'a BTreeMap<String, Audio>,
     camera: &'a Value,
     fonts: Object,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    shaders: BTreeMap<&'a str, &'a crate::shader::Shader>,
     font_glyphs: &'a BTreeMap<char, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     font_layout: Option<crate::font::Layout>,
@@ -51,6 +53,37 @@ struct Media<'a> {
     font_fallback_glyphs: Option<&'a BTreeMap<char, usize>>,
     #[serde(skip_serializing_if = "Value::is_null")]
     minimap: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tile_previews: Option<&'a BTreeMap<String, TilePreview>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sprite_previews: Option<&'a BTreeMap<String, serde_bytes::ByteBuf>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TilePreview {
+    pub mode: Mode,
+    pub authored_variants: usize,
+    pub variant_modes: Vec<Mode>,
+    pub variants: Vec<serde_bytes::ByteBuf>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thumbnails {
+    pub tile_previews: BTreeMap<String, TilePreview>,
+    pub sprite_previews: BTreeMap<String, serde_bytes::ByteBuf>,
+    pub sprite_sizes: BTreeMap<String, [f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_art: Option<serde_bytes::ByteBuf>,
+}
+
+pub struct EditorBuild {
+    pub cartridge: Vec<u8>,
+    pub preview: Vec<u8>,
+    pub thumbnails: Thumbnails,
+    pub room_authoring: BTreeMap<String, Value>,
+    pub shader_definitions: BTreeMap<String, Value>,
 }
 
 #[derive(Serialize)]
@@ -70,15 +103,22 @@ pub fn compile_cartridge(
     locale: Option<&str>,
     key: &SigningKey,
 ) -> Result<Vec<u8>> {
+    Ok(build(store, locale, key, false)?.cartridge)
+}
+
+pub fn compile_editor(store: &ProjectStore, key: &SigningKey) -> Result<EditorBuild> {
+    build(store, None, key, true)
+}
+
+fn build(
+    store: &ProjectStore,
+    locale: Option<&str>,
+    key: &SigningKey,
+    editor: bool,
+) -> Result<EditorBuild> {
     let manifest = store.read("project.json")?;
     let project: Value = serde_json::from_slice(&manifest)?;
     let game = GameDeclarations::load(&project, store)?;
-    if project["shaders"]
-        .as_object()
-        .is_some_and(|entries| !entries.is_empty())
-    {
-        return Err("Custom shaders require the native shader compiler".into());
-    }
     let mut assets = Assets::compile(&project, store, &game)?;
     let startup_menu = game
         .startup
@@ -156,7 +196,7 @@ pub fn compile_cartridge(
         sprites: &assets.sprites,
         rooms: &world.rooms,
     };
-    let media = Media {
+    let mut media = Media {
         start: &world.start,
         rooms: &world.views,
         atlases: &world.atlases,
@@ -172,10 +212,17 @@ pub fn compile_cartridge(
                 )
             })
             .collect(),
+        shaders: world
+            .shader_assets
+            .iter()
+            .map(|id| (id.as_str(), &game.shaders[id]))
+            .collect(),
         font_glyphs: &world.font.glyphs,
         font_layout: world.font.layout,
         font_fallback_glyphs: world.font_fallback.as_ref().map(|font| &font.glyphs),
         minimap,
+        tile_previews: None,
+        sprite_previews: None,
     };
     let card = Card {
         name: &game.name,
@@ -184,7 +231,74 @@ pub fn compile_cartridge(
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),
     };
-    Ok(cartridge::encode(&card, &simulation, &media, key)?)
+    let prepared = cartridge::prepare(&card, &simulation)?;
+    let cartridge = prepared.pack(&media, key)?;
+    let thumbnails = if editor {
+        thumbnails(&assets)?
+    } else {
+        Thumbnails::default()
+    };
+    let preview = if editor {
+        media.tile_previews = Some(&thumbnails.tile_previews);
+        media.sprite_previews = Some(&thumbnails.sprite_previews);
+        prepared.pack(&media, key)?
+    } else {
+        Vec::new()
+    };
+    let shader_definitions = game.shaders.into_iter().map(|(id, shader)| {
+        let data = Value::Object(shader.descriptor);
+        (id,json!({"title":data["title"],"uniformSize":data["uniformSize"],"parameters":data["parameters"]}))
+    }).collect();
+    Ok(EditorBuild {
+        cartridge,
+        preview,
+        thumbnails,
+        room_authoring: world.authoring,
+        shader_definitions,
+    })
+}
+
+fn thumbnails(assets: &Assets<'_>) -> Result<Thumbnails> {
+    let mut output = Thumbnails {
+        cover_art: assets.cover.clone().map(serde_bytes::ByteBuf::from),
+        ..Default::default()
+    };
+    let thumbnail = |frame: &crate::assets::Frame| -> Result<serde_bytes::ByteBuf> {
+        let image = &assets.frames[&frame.image];
+        Ok(
+            gamewaffle_asset_codec::encode_png(image.width, image.height, image.pixels.rgba())?
+                .into(),
+        )
+    };
+    for (id, tile) in &assets.tiles {
+        let mode = tile.variant_physics.as_ref().unwrap_or(&tile.physics).mode;
+        let variants = tile
+            .variants
+            .iter()
+            .map(|clip| thumbnail(&clip[0]))
+            .collect::<Result<_>>()?;
+        output.tile_previews.insert(
+            id.clone(),
+            TilePreview {
+                mode: tile.physics.mode,
+                authored_variants: tile.authored_variants,
+                variant_modes: vec![mode; tile.variants.len()],
+                variants,
+            },
+        );
+    }
+    for (id, sprite) in assets.sprites.iter().filter(|(id, _)| !id.starts_with('@')) {
+        let frame = &sprite
+            .clips
+            .get(&sprite.animation)
+            .unwrap_or(&sprite.clips["default"])
+            .frames[0];
+        output.sprite_previews.insert(id.clone(), thumbnail(frame)?);
+        output
+            .sprite_sizes
+            .insert(id.clone(), [sprite.width, sprite.height]);
+    }
+    Ok(output)
 }
 
 fn compile_audio(value: &Value, store: &ProjectStore) -> Result<BTreeMap<String, Audio>> {
