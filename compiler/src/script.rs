@@ -1,14 +1,12 @@
 //! WaffleScript declarations and statements, in the authoring AST shared by the editor.
 
 use crate::{
+    bytecode::command_fields,
     expression::{Diagnostic, Parser, Result, object, variable_name},
     lexer::Kind,
 };
 use serde_json::{Map, Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::OnceLock,
-};
+use std::collections::HashSet;
 
 type Fields = Map<String, Value>;
 
@@ -603,10 +601,9 @@ impl<'a> Script<'a> {
         let candidate = builtin
             .or_else(|| (!quoted && !self.procedures.contains(&name)).then_some(name.as_str()));
         if let Some((op, fields)) =
-            candidate.and_then(|op| signatures().get(op).map(|fields| (op, fields)))
+            candidate.and_then(|op| command_fields(op).map(|fields| (op, fields)))
         {
-            if args.len() > fields.len()
-                || fields[args.len()..].iter().any(|name| !name.ends_with('?'))
+            if args.len() > fields.len() || fields[args.len()..].iter().any(|field| !field.optional)
             {
                 return Err(Diagnostic {
                     message: format!("{op} takes {} arguments", fields.len()),
@@ -616,10 +613,7 @@ impl<'a> Script<'a> {
             let mut row = Fields::from_iter([("op".into(), op.into())]);
             let mut args = args.into_iter();
             for field in fields {
-                row.insert(
-                    field.trim_end_matches('?').into(),
-                    args.next().unwrap_or(Value::Null),
-                );
+                row.insert(field.name.clone(), args.next().unwrap_or(Value::Null));
             }
             Ok(Value::Object(row))
         } else {
@@ -841,13 +835,6 @@ impl<'a> Script<'a> {
             ("arms", Value::Array(arms)),
         ]))
     }
-}
-
-fn signatures() -> &'static HashMap<String, Vec<String>> {
-    static SIGNATURES: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
-    SIGNATURES.get_or_init(|| {
-        serde_json::from_str(include_str!("block-signatures.json")).expect("valid block signatures")
-    })
 }
 
 fn constant(value: &Value) -> bool {

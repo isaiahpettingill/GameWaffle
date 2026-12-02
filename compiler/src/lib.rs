@@ -1,7 +1,9 @@
 pub mod art;
 pub mod audio;
+pub mod bytecode;
 pub mod cartridge;
 pub mod expression;
 pub mod lexer;
+pub mod modules;
 pub mod project;
 pub mod script;
