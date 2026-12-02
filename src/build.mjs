@@ -45,3 +45,25 @@ if (!process.argv.includes('--player-only')) {
   const {studioBuildId}=await import('./studio-build-state.mjs');
   await writeFile('web-built/studio-build-id',await studioBuildId());
 }
+
+
+if(process.argv.includes('--web-editor')){
+  delete process.env.GAMEWAFFLE_STANDALONE;
+  process.env.VITE_GAMEWAFFLE_WEB_STUDIO='1';
+  await build();
+  const site='web-built/editor';
+  await rename(site+'/index.html',site+'/studio.html');
+  await cp(site+'/projects.html',site+'/index.html');
+  await Promise.all([
+    cp('web-built/site/blockly-media',site+'/blockly-media',{recursive:true}),
+    cp('web-built/site/starter-projects.json',site+'/starter-projects.json'),
+    cp('web-built/standalone/player-template.html',site+'/player-template.html'),
+    cp('web-built/standalone/gamewaffle-player.html',site+'/gamewaffle-player.html'),
+    cp('web-studio/studio-sw.js',site+'/studio-sw.js'),
+    cp('web-studio/database.js',site+'/database.js'),
+  ]);
+  execFileSync('cargo',['build','--locked','--manifest-path','studio/web/Cargo.toml','--release','--target','wasm32-unknown-unknown'],options);
+  await mkdir(site+'/engine',{recursive:true});
+  execFileSync('wasm-bindgen',['--target','web','--out-dir',site+'/engine','--out-name','studio',
+    'studio/web/target/wasm32-unknown-unknown/release/gamewaffle_studio_web.wasm'],options);
+}

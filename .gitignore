@@ -13,3 +13,6 @@ studio/gen/
 
 compiler/target/
 shader-tools/target/
+
+/studio/core/target/
+/studio/web/target/

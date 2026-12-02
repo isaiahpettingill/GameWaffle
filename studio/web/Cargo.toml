@@ -1,0 +1,20 @@
+[package]
+name = "gamewaffle-studio-web"
+version = "0.1.0"
+edition = "2024"
+license = "0BSD"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gamewaffle-studio-core = { path = "../core" }
+gamewaffle-compiler = { path = "../../compiler" }
+gamewaffle-runtime = { path = "../../runtime" }
+js-sys = "=0.3.82"
+serde_json = "1"
+wasm-bindgen = "=0.2.105"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

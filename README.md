@@ -306,6 +306,12 @@ gamewaffle-studio --project path/to/game.waffleproj
 
 Select **File → Export… → Cartridge** to distribute a game. The cartridge contains compiled instructions and room atlases. The player checks an Ed25519 signature before it runs the game. The public key travels with the cartridge. A third party can build and sign a different cartridge.
 
+## Edit in the browser
+
+[Open GameWaffle Studio](https://isaiahpettingill.github.io/GameWaffle/). It uses the same editor and WaffleScript compiler as desktop Studio. Projects save automatically in this browser's IndexedDB. You can open a `.waffleproj` from desktop Studio, download an editable backup, or export a playable `.waffle` or standalone HTML game. To play a cartridge from disk, choose **Open a playable cartridge** on the Projects screen.
+
+To build the static site, run `npm run build:web-editor` with the usual Rust, Node.js, and Wasm build tools. Serve `web-built/editor` over HTTPS or localhost.
+
 ## Edit on Android
 
 Extract `GameWaffle-Android-Studio.tar.gz` in Termux. Install Node.js 24 or later. Run the following command from the extracted directory. Studio opens in the local browser. Use **Project**, **Editor**, and **Settings** to switch panels on a narrow screen.

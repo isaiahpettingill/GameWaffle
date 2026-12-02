@@ -1,6 +1,4 @@
-pub mod editor;
+pub use gamewaffle_studio_core::{editor, names};
 pub mod http;
 mod lan;
-pub mod names;
 mod releases;
-mod uploads;

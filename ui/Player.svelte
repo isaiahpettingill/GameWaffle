@@ -1,4 +1,5 @@
 <script>
+  import {browserStudio} from "./browser-projects.js";
   import {decodeFrame} from '../src/frame.mjs';
   import {Square,RotateCcw,Save,FolderOpen,Volume2,VolumeX,Maximize,Settings2} from '@lucide/svelte';
   import productIcon from '../packaging/gamewaffle.svg?inline';
@@ -357,7 +358,7 @@
   {#if options}<section class="options">
     <label>Players on this device <select bind:value={players} onchange={countChanged}>{#each [1,2,3,4] as n}<option value={n}>{n}</option>{/each}</select></label>
     <button onclick={()=>{touch=!touch;clear();}} aria-pressed={touch}>Touch controls</button>
-    {#if hosted}<button onclick={join}>Join LAN</button>{/if}
+    {#if hosted&&!browserStudio}<button onclick={join}>Join LAN</button>{/if}
     <small>Move with WASD or arrows. Use Z, X, C, and Enter for A, B, X, and Start.</small>
     <small>Local players share this screen. Connect a gamepad for each additional player.</small>
     {#if players>1}<small>Player 2 uses IJKL, N, M, comma, and period.</small>{/if}

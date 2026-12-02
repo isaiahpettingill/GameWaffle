@@ -1541,11 +1541,10 @@ dependencies = [
  "ed25519-dalek",
  "gamewaffle-compiler",
  "gamewaffle-runtime",
+ "gamewaffle-studio-core",
  "getrandom 0.4.3",
  "gtk",
- "open",
  "serde",
- "serde_bytes",
  "serde_json",
  "sha2 0.10.9",
  "tauri",
@@ -1554,11 +1553,29 @@ dependencies = [
  "tiny_http",
  "tokio",
  "tungstenite",
- "unicode-normalization",
  "ureq",
  "url",
  "webkit2gtk",
  "zip",
+]
+
+[[package]]
+name = "gamewaffle-studio-core"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "gamewaffle-compiler",
+ "gamewaffle-runtime",
+ "getrandom 0.4.3",
+ "http",
+ "open",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

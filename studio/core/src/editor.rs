@@ -1,7 +1,9 @@
 //! The desktop editor's native project API and compilation state.
 
 use crate::{names, uploads};
-use ed25519_dalek::{SigningKey, pkcs8::DecodePrivateKey};
+use ed25519_dalek::SigningKey;
+#[cfg(not(target_arch = "wasm32"))]
+use ed25519_dalek::pkcs8::DecodePrivateKey;
 use gamewaffle_compiler::{
     build::{EditorBuild, compile_cartridge, compile_editor},
     font,
@@ -14,18 +16,20 @@ use gamewaffle_compiler::{
     seeds,
     source::{read_script, read_tile_source, text_with_layout},
 };
+use http::Method;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs, io::Write, sync::OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::NamedTempFile;
-use tiny_http::Method;
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
@@ -53,7 +57,7 @@ impl Reply {
         ))
     }
 
-    pub(crate) fn new(status: u16, mime: &'static str, bytes: impl Into<Arc<[u8]>>) -> Self {
+    pub fn new(status: u16, mime: &'static str, bytes: impl Into<Arc<[u8]>>) -> Self {
         Self {
             status,
             mime,
@@ -61,7 +65,7 @@ impl Reply {
         }
     }
 
-    pub(crate) fn error(status: u16, error: impl std::fmt::Display) -> Self {
+    pub fn error(status: u16, error: impl std::fmt::Display) -> Self {
         Self::new(
             status,
             "application/json",
@@ -106,6 +110,7 @@ impl Build {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn signing_key() -> Result<SigningKey> {
     static KEY: OnceLock<SigningKey> = OnceLock::new();
     if let Some(key) = KEY.get() {
@@ -134,12 +139,16 @@ pub struct Editor {
     build: Build,
     revision: u64,
     source_error: String,
+    #[cfg(not(target_arch = "wasm32"))]
     recovery: PathBuf,
     history: History,
+    #[cfg(not(target_arch = "wasm32"))]
     directory: Option<DirectoryState>,
+    #[cfg(not(target_arch = "wasm32"))]
     external_edits: HashMap<String, ExternalEdit>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ExternalEdit {
     _directory: tempfile::TempDir,
     file: PathBuf,
@@ -148,11 +157,13 @@ struct ExternalEdit {
 }
 
 #[derive(PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 struct FileStamp {
     modified: std::time::SystemTime,
     bytes: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FileStamp {
     fn read(path: &Path) -> Option<Self> {
         let file = fs::metadata(path).ok()?;
@@ -163,10 +174,12 @@ impl FileStamp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct DirectoryState {
     files: HashMap<String, FileStamp>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DirectoryState {
     fn scan(store: &ProjectStore) -> Result<Self> {
         let mut state = Self {
@@ -185,6 +198,7 @@ impl DirectoryState {
 }
 
 impl Editor {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(project: &Path, home: &Path) -> Result<Self> {
         let store = ProjectStore::open(project)?;
         let key = signing_key()?;
@@ -209,6 +223,36 @@ impl Editor {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_memory(
+        store: ProjectStore,
+        label: &str,
+        signing_seed: [u8; 32],
+        revision: u64,
+    ) -> Result<Self> {
+        let key = SigningKey::from_bytes(&signing_seed);
+        let build = Build::compile(&store, &key)?;
+        Ok(Self {
+            store,
+            display_path: label.into(),
+            key,
+            build,
+            revision,
+            source_error: String::new(),
+            history: History::default(),
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_changes(&mut self) -> Changes {
+        self.store.take_changes()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn request(
         &mut self,
         method: &Method,
@@ -230,17 +274,18 @@ impl Editor {
         data: &[u8],
     ) -> Result<Reply> {
         match (method, path) {
-            (&Method::Get, "/api/status") => {
+            (&Method::GET, "/api/status") => {
                 Reply::json(&json!({"revision":self.revision,"sourceError":self.source_error}))
             }
-            (&Method::Get, "/api/project") => self.describe(),
-            (&Method::Put, "/api/project") => {
+            (&Method::GET, "/api/project") => self.describe(),
+            (&Method::PUT, "/api/project") => {
                 let value: Value = serde_json::from_slice(data)?;
                 let changes = self.project_changes(&value)?;
                 self.commit(changes)?;
                 Reply::json(&json!({"ok":true,"roomAuthoring":self.build.room_authoring}))
             }
-            (&Method::Post, "/api/open-asset") => {
+            #[cfg(not(target_arch = "wasm32"))]
+            (&Method::POST, "/api/open-asset") => {
                 if data.len() > 8192 {
                     return Err("Choose a project asset".into());
                 }
@@ -249,9 +294,9 @@ impl Editor {
                 self.open_asset(path)?;
                 Reply::json(&json!({"ok":true}))
             }
-            (&Method::Post, "/api/assets") => self.upload(ciborium::from_reader(data)?),
-            (&Method::Post, "/api/import") => self.import(parameters, data),
-            (&Method::Post, "/api/shaders/preview") => {
+            (&Method::POST, "/api/assets") => self.upload(ciborium::from_reader(data)?),
+            (&Method::POST, "/api/import") => self.import(parameters, data),
+            (&Method::POST, "/api/shaders/preview") => {
                 if data.len() > 65536 {
                     return Err("Shader graph exceeds 64 KiB".into());
                 }
@@ -260,13 +305,13 @@ impl Editor {
                         .preview,
                 )
             }
-            (&Method::Post, "/api/shaders") => {
+            (&Method::POST, "/api/shaders") => {
                 if data.len() > 65536 {
                     return Err("Shader graph exceeds 64 KiB".into());
                 }
                 self.save_shader(&serde_json::from_slice(data)?)
             }
-            (&Method::Post, "/api/bitfont") => {
+            (&Method::POST, "/api/bitfont") => {
                 let config: Value = serde_json::from_slice(data)?;
                 let path = config["source"]
                     .as_str()
@@ -278,11 +323,11 @@ impl Editor {
                     &self.store.read(path)?,
                 )?)
             }
-            (&Method::Post, "/api/tile-previews") => Reply::binary(&uploads::tile_previews(
+            (&Method::POST, "/api/tile-previews") => Reply::binary(&uploads::tile_previews(
                 &serde_json::from_slice(data)?,
                 &self.store,
             )?),
-            (&Method::Get, "/api/room-art") => {
+            (&Method::GET, "/api/room-art") => {
                 let file = parameters.get("path").ok_or("Choose a project image")?;
                 let mut frame = 0;
                 let mut sheet = Value::Null;
@@ -295,7 +340,7 @@ impl Editor {
                 let png = uploads::project_art(file, &self.store, &sheet)?.frame_png(frame)?;
                 Ok(Reply::new(200, "image/png", png))
             }
-            (&Method::Post, "/api/modules") => {
+            (&Method::POST, "/api/modules") => {
                 let input: Value = serde_json::from_slice(data)?;
                 Reply::json(&load_modules_for(
                     &input,
@@ -303,30 +348,30 @@ impl Editor {
                     input["moduleName"].as_str(),
                 )?)
             }
-            (&Method::Post, path) if path.starts_with("/api/room-copy/") => self.room_copy(
+            (&Method::POST, path) if path.starts_with("/api/room-copy/") => self.room_copy(
                 &path["/api/room-copy/".len()..],
                 &serde_json::from_slice(data)?,
             ),
-            (&Method::Post, path) if path.starts_with("/api/room-player/") => self.room_player(
+            (&Method::POST, path) if path.starts_with("/api/room-player/") => self.room_player(
                 &path["/api/room-player/".len()..],
                 &serde_json::from_slice(data)?,
             ),
-            (&Method::Get, "/api/archive") => Ok(Reply::new(
+            (&Method::GET, "/api/archive") => Ok(Reply::new(
                 200,
                 "application/octet-stream",
                 self.store.export()?,
             )),
-            (&Method::Get, "/api/thumbnails") => Ok(Reply::new(
+            (&Method::GET, "/api/thumbnails") => Ok(Reply::new(
                 200,
                 "application/octet-stream",
                 Arc::clone(&self.build.thumbnails),
             )),
-            (&Method::Get, "/api/preview") => Ok(Reply::new(
+            (&Method::GET, "/api/preview") => Ok(Reply::new(
                 200,
                 "application/octet-stream",
                 Arc::clone(&self.build.preview),
             )),
-            (&Method::Get, "/game.waffle" | "/demo.waffle" | "/lan.waffle") => {
+            (&Method::GET, "/game.waffle" | "/demo.waffle" | "/lan.waffle") => {
                 let bytes = if let Some(locale) = parameters.get("locale") {
                     Arc::<[u8]>::from(compile_cartridge(&self.store, Some(locale), &self.key)?)
                 } else {
@@ -334,11 +379,11 @@ impl Editor {
                 };
                 Ok(Reply::new(200, "application/octet-stream", bytes))
             }
-            (&Method::Post, "/api/rebuild") => {
+            (&Method::POST, "/api/rebuild") => {
                 self.reload()?;
                 Reply::json(&json!({"ok":true}))
             }
-            (&Method::Post, "/api/file-history") => {
+            (&Method::POST, "/api/file-history") => {
                 let input: Value = serde_json::from_slice(data)?;
                 let id = input["id"].as_str().ok_or("File history has expired")?;
                 let back = input["back"] == true;
@@ -347,7 +392,7 @@ impl Editor {
                 self.commit(changes)?;
                 Reply::json(&json!({"ok":true,"manifestChanged":project_changed}))
             }
-            (&Method::Get, "/api/modules") => {
+            (&Method::GET, "/api/modules") => {
                 let modules: Vec<_> = files(&self.store, "scripts/modules")?
                     .into_iter()
                     .filter_map(|path| {
@@ -357,6 +402,7 @@ impl Editor {
                     .collect();
                 Reply::json(&modules)
             }
+            #[cfg(not(target_arch = "wasm32"))]
             (_, path) if path.starts_with("/api/recovery/") => recover(
                 &self.recovery,
                 method,
@@ -494,6 +540,7 @@ impl Editor {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_asset(&mut self, path: &str) -> Result<()> {
         if !uploads::listed(&uploads::extension(path))
             || !files(&self.store, "assets")?
@@ -537,12 +584,14 @@ impl Editor {
         Ok(())
     }
 
-    pub(crate) fn poll_external_changes(&mut self) {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_external_changes(&mut self) {
         if let Err(error) = self.refresh_external_changes() {
             self.source_error = error.to_string();
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_external_changes(&mut self) -> Result<()> {
         if let Some(directory) = &mut self.directory {
             let next = DirectoryState::scan(&self.store)?;
@@ -579,6 +628,7 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn sync_directory(&mut self, paths: &[String]) {
         if let Some(directory) = &mut self.directory {
             for path in paths {
@@ -592,7 +642,7 @@ impl Editor {
     }
 
     fn reload(&mut self) -> Result<()> {
-        if self.store.is_archive() {
+        if self.store.is_archive() && !self.store.is_memory() {
             let reopened = ProjectStore::open(&self.display_path)?;
             let build = Build::compile(&reopened, &self.key)?;
             self.store = reopened;
@@ -616,6 +666,7 @@ impl Editor {
 
     fn commit_validated(&mut self, changes: Changes, module: Option<&str>) -> Result<()> {
         let key = &self.key;
+        #[cfg(not(target_arch = "wasm32"))]
         let paths: Vec<_> = changes.keys().cloned().collect();
         let build = self.store.save_validated(changes, |draft| {
             if let Some(module) = module {
@@ -625,6 +676,7 @@ impl Editor {
             }
             Build::compile(draft, key)
         })?;
+        #[cfg(not(target_arch = "wasm32"))]
         self.sync_directory(&paths);
         self.update(build);
         Ok(())
@@ -819,6 +871,7 @@ impl Editor {
         let changes = Changes::from([(path.clone(), Some(data.to_vec()))]);
         let records = self.history.plan(&self.store, &changes)?;
         self.store.save(changes)?;
+        #[cfg(not(target_arch = "wasm32"))]
         self.sync_directory(std::slice::from_ref(&path));
         self.revision += 1;
         let edit = self.history.record(records);
@@ -1020,7 +1073,7 @@ impl Editor {
         debug: bool,
     ) -> Result<Reply> {
         let mut project = self.project()?;
-        if method == &Method::Put && !matches!(script, ScriptPath::Module(_)) {
+        if method == &Method::PUT && !matches!(script, ScriptPath::Module(_)) {
             project = self.describe_behavior(project);
         }
         let (preferred, fallback) = script.paths(&project)?;
@@ -1036,7 +1089,7 @@ impl Editor {
             read_script(&self.store, &preferred, fallback.as_deref())?
         };
         match *method {
-            Method::Get => {
+            Method::GET => {
                 let file = stored
                     .as_ref()
                     .map_or(preferred.as_str(), |source| source.path.as_str())
@@ -1088,7 +1141,7 @@ impl Editor {
                 }
                 Reply::json(&unit)
             }
-            Method::Put => {
+            Method::PUT => {
                 let unit: Value = serde_json::from_slice(data)?;
                 if !matches!(script, ScriptPath::Game)
                     && (unit.get("declarations").is_some() || unit.get("collections").is_some())
@@ -1267,15 +1320,16 @@ fn prefer_native_text(path: &str) -> bool {
     path.ends_with(".ws")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn recover(folder: &Path, method: &Method, key: &str, data: &[u8]) -> Result<Reply> {
     let file = folder.join(format!("{:x}.json", Sha256::digest(key.as_bytes())));
     match *method {
-        Method::Get => match fs::read(&file) {
+        Method::GET => match fs::read(&file) {
             Ok(data) => Ok(Reply::new(200, "application/json", data)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Reply::json(&Value::Null),
             Err(error) => Err(error.into()),
         },
-        Method::Delete => {
+        Method::DELETE => {
             if let Err(error) = fs::remove_file(file)
                 && error.kind() != io::ErrorKind::NotFound
             {
@@ -1283,7 +1337,7 @@ fn recover(folder: &Path, method: &Method, key: &str, data: &[u8]) -> Result<Rep
             }
             Reply::json(&Value::Null)
         }
-        Method::Put => {
+        Method::PUT => {
             let _: Value = serde_json::from_slice(data)?;
             fs::create_dir_all(folder)?;
             let mut temp = NamedTempFile::new_in(folder)?;
@@ -1465,10 +1519,10 @@ mod tests {
         let mut manifest = editor.project().unwrap();
         manifest["roomDefaults"] = json!({"cameraZoom":3});
         manifest["rooms"]["second"] = json!({"cols":12,"rows":12,"entities":[],"layers":[]});
-        json_reply(send(&mut editor, Method::Put, "/api/project", manifest));
+        json_reply(send(&mut editor, Method::PUT, "/api/project", manifest));
         let unit = json_reply(send(
             &mut editor,
-            Method::Get,
+            Method::GET,
             "/api/room-script/second",
             Value::Null,
         ));
@@ -1487,7 +1541,7 @@ mod tests {
             name: &'a str,
             data: &'a serde_bytes::Bytes,
         }
-        let original = include_bytes!("../../compiler/data/builtin-font.png");
+        let original = include_bytes!("../../../compiler/data/builtin-font.png");
         let upload = Upload {
             kind: "sprite",
             filename: "duck.png",
@@ -1497,16 +1551,16 @@ mod tests {
         let mut body = Vec::new();
         ciborium::into_writer(&upload, &mut body).unwrap();
         let reply =
-            json_reply(editor.request(&Method::Post, "/api/assets", &HashMap::new(), &body));
+            json_reply(editor.request(&Method::POST, "/api/assets", &HashMap::new(), &body));
         let asset = reply["path"].as_str().unwrap();
         assert_eq!(asset, "assets/sprites/duck.png");
         assert_eq!(reply["project"]["sprites"]["duck"]["source"], asset);
         let parameters = HashMap::from([("path".to_owned(), asset.to_owned())]);
-        let preview = editor.request(&Method::Get, "/api/room-art", &parameters, &[]);
+        let preview = editor.request(&Method::GET, "/api/room-art", &parameters, &[]);
         assert_eq!(preview.mime, "image/png");
         json_reply(send(
             &mut editor,
-            Method::Post,
+            Method::POST,
             "/api/file-history",
             json!({"id":reply["edit"],"back":true}),
         ));
@@ -1528,22 +1582,22 @@ mod tests {
             "cols":24,"rows":16,"view":"platformer","entities":[],"layers":[],
             "generation":{"kind":"scroll","direction":"right","templates":[]}
         });
-        json_reply(send(&mut editor, Method::Put, "/api/project", manifest));
+        json_reply(send(&mut editor, Method::PUT, "/api/project", manifest));
         let script = "# Start here\non tick\n  wait(1)\nend\n";
         let response = send(
             &mut editor,
-            Method::Put,
+            Method::PUT,
             "/api/room-script/first",
             json!({"source":script}),
         );
         json_reply(response);
         let parameters = HashMap::from([("debug".into(), String::new())]);
         let trace =
-            json_reply(editor.request(&Method::Get, "/api/room-script/first", &parameters, &[]));
+            json_reply(editor.request(&Method::GET, "/api/room-script/first", &parameters, &[]));
         assert_eq!(trace["tick"][1]["line"], 3);
         assert_eq!(trace["tick"][1]["op"], "wait");
         assert_eq!(trace["tick"][1]["text"], "wait(1)");
-        let response = editor.request(&Method::Get, "/game.waffle", &HashMap::new(), &[]);
+        let response = editor.request(&Method::GET, "/game.waffle", &HashMap::new(), &[]);
         for room in ["first", "run"] {
             let mut runtime =
                 gamewaffle_runtime::Runtime::from_cartridge(&response.bytes, Some(room.into()))
@@ -1558,7 +1612,7 @@ mod tests {
         let mut editor = Editor::open(&project, folder.path()).unwrap();
         let invalid = send(
             &mut editor,
-            Method::Put,
+            Method::PUT,
             "/api/module/unused",
             json!({"source":"proc helper()\n  emit_event(\"unknown\")\nend\n"}),
         );
@@ -1566,7 +1620,7 @@ mod tests {
         assert!(!project.join("scripts/modules/unused.ws").exists());
         let valid = send(
             &mut editor,
-            Method::Put,
+            Method::PUT,
             "/api/module/unused",
             json!({"source":"proc helper()\n  wait(1)\nend\n"}),
         );
@@ -1580,7 +1634,7 @@ mod tests {
         let mut editor = Editor::open(&project, folder.path()).unwrap();
         let mut manifest = editor.project().unwrap();
         let demo =
-            ProjectStore::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo")).unwrap();
+            ProjectStore::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo")).unwrap();
         let demo_manifest: Value = serde_json::from_slice(&demo.read(MANIFEST).unwrap()).unwrap();
         let original = demo_manifest["tiles"]
             .as_object()
@@ -1608,22 +1662,22 @@ mod tests {
     fn edits_projects_and_keeps_invalid_drafts_off_disk() {
         let (folder, project) = fixture();
         let mut editor = Editor::open(&project, folder.path()).unwrap();
-        let initial = json_reply(send(&mut editor, Method::Get, "/api/project", Value::Null));
+        let initial = json_reply(send(&mut editor, Method::GET, "/api/project", Value::Null));
         let original = fs::read(project.join(MANIFEST)).unwrap();
         let mut change = initial["project"].clone();
         change["start"] = "missing".into();
         assert_eq!(
-            send(&mut editor, Method::Put, "/api/project", change.clone()).status,
+            send(&mut editor, Method::PUT, "/api/project", change.clone()).status,
             400
         );
         assert_eq!(fs::read(project.join(MANIFEST)).unwrap(), original);
         change["start"] = "first".into();
         change["name"] = "Renamed".into();
-        assert!(json_reply(send(&mut editor, Method::Put, "/api/project", change))["ok"] == true);
-        let output = json_reply(send(&mut editor, Method::Get, "/api/project", Value::Null));
+        assert!(json_reply(send(&mut editor, Method::PUT, "/api/project", change))["ok"] == true);
+        let output = json_reply(send(&mut editor, Method::GET, "/api/project", Value::Null));
         assert_eq!(output["project"]["name"], "Renamed");
         assert_eq!(output["revision"], 1);
-        let preview = send(&mut editor, Method::Get, "/api/preview", Value::Null);
+        let preview = send(&mut editor, Method::GET, "/api/preview", Value::Null);
         assert_eq!(&preview.bytes[..6], b"GWAF\0\x03");
     }
 
@@ -1634,7 +1688,7 @@ mod tests {
         let source = "on init\n camera_zoom(2)\nend\n";
         let edit = json_reply(send(
             &mut editor,
-            Method::Put,
+            Method::PUT,
             "/api/room-script/first",
             json!({
                 "source":source,"layout":{"init":[30,40]}
@@ -1642,7 +1696,7 @@ mod tests {
         ));
         let saved = json_reply(send(
             &mut editor,
-            Method::Get,
+            Method::GET,
             "/api/room-script/first",
             Value::Null,
         ));
@@ -1650,7 +1704,7 @@ mod tests {
         assert_eq!(saved["layout"], json!({"init":[30,40]}));
         let undo = json_reply(send(
             &mut editor,
-            Method::Post,
+            Method::POST,
             "/api/file-history",
             json!({"id":edit["edit"],"back":true}),
         ));
@@ -1658,7 +1712,7 @@ mod tests {
         assert!(!project.join("scripts/rooms/first.ws").exists());
         json_reply(send(
             &mut editor,
-            Method::Post,
+            Method::POST,
             "/api/file-history",
             json!({"id":edit["edit"],"back":false}),
         ));

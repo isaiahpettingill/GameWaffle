@@ -119,7 +119,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: bash packaging/linux-deps.sh build
       - run: cargo build --manifest-path player/Cargo.toml --features bundled,libretro --release --locked
-      - run: cargo test --manifest-path studio/Cargo.toml --release --locked
+      - run: cargo test --manifest-path studio/Cargo.toml --workspace --release --locked
       - run: cargo build --manifest-path studio/Cargo.toml --release --locked
       - name: Collect native binaries
         shell: bash

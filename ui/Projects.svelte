@@ -2,12 +2,14 @@
   import {roomStyles} from '../src/room-styles.mjs';
   import {onMount,tick} from 'svelte';
   import {Folder,FolderOpen,FolderPlus,FileArchive,ArrowUp,House,ChevronRight,HardDrive,X} from '@lucide/svelte';
+  import {browserStudio,connectBrowserStudio,browserProjectApi} from "./browser-projects.js";
   import icon from '../packaging/gamewaffle.svg?inline';
   import {projectBasename} from '../src/resource-name.mjs';
 
   let recent=$state([]), ready=$state(false);
   let parent=$state(''), destination=$state(''), home=$state(''), name=$state(''),storage=$state('folder'),view=$state('platformer');
-  let picker,createDialog,nameInput;
+  let picker,createDialog,nameInput,importDialog,deleteDialog;
+  let deleteTarget=$state(null);
   let mode=$state('open'), listing=$state(null), page=$state(0);
   let error=$state(''), pickerError=$state(''), createError=$state(''), busy=$state(false), loading=$state(false), requestId=0;
   const entries=$derived((listing?.items??[]).filter(item=>(mode==='open'||item.folder)&&!item.name.startsWith('.')));
@@ -42,10 +44,14 @@
     if(busy)return;
     busy=true;error='';pickerError='';createError='';
     try{
-      const result=await api(action,values);
+      if(browserStudio&&action==='open'){
+        window.location.assign(new URL('./p/'+values.path+'/',document.baseURI));
+        return;
+      }
+      const result=await (browserStudio?browserProjectApi:api)(action,values);
       window.location.assign(result.url);
     }catch(err){
-      if(picker.open)pickerError=err.message;
+      if(picker.open||importDialog?.open||deleteDialog?.open)pickerError=err.message;
       else if(createDialog.open)createError=err.message;
       else error=err.message;
       busy=false;
@@ -80,7 +86,7 @@
   }
 
   function keys(event){
-    if(picker.open||createDialog.open)return;
+    if(picker.open||createDialog.open||importDialog?.open||deleteDialog?.open)return;
     if(event.key==='Escape'){
       for(const menu of document.querySelectorAll('.export-menu[open]')){
         menu.open=false;menu.querySelector('summary').focus();
@@ -88,16 +94,50 @@
     }
     if(!ready||busy||!(event.metaKey||event.ctrlKey))return;
     if(event.key.toLowerCase()==='o'){
-      event.preventDefault();pick('open');
+      event.preventDefault();openProject();
     }
+  }
+
+  function openProject(){
+    pickerError='';
+    if(browserStudio)importDialog.showModal();
+    else pick('open');
+  }
+
+  async function importProject(event){
+    const file=event.currentTarget.files?.[0];
+    if(!file)return;
+    event.currentTarget.value='';
+    if(file.size>128*1024*1024){
+      pickerError='The project archive exceeds 128 MiB.';
+      return;
+    }
+    await submit('import',{file});
+  }
+
+  async function deleteProject(){
+    if(busy||!deleteTarget)return;
+    busy=true;pickerError='';
+    try{
+      await browserProjectApi('delete',{id:deleteTarget.path});
+      recent=recent.filter(project=>project.path!==deleteTarget.path);
+      deleteDialog.close();
+    }catch(err){pickerError=err.message;}
+    finally{busy=false;}
   }
 
   onMount(async()=>{
     try{
-      const data=await api('settings');
-      parent=data.location;home=data.home;recent=data.recent;ready=true;
+      if(browserStudio){
+        await connectBrowserStudio();
+        recent=(await browserProjectApi('list')).map(({id,name})=>({path:id,name}));
+      }else{
+        const data=await api('settings');
+        parent=data.location;home=data.home;recent=data.recent;
+      }
+      ready=true;
       const action=new URLSearchParams(location.search).get('action');
-      if(action==='open')await pick('open');
+      if(action==='open'){await tick();openProject();}
       else if(action==='new'){await tick();newProject();}
     }catch(err){error=err.message;}
   });
@@ -105,28 +145,30 @@
 
 <svelte:window onclick={closeMenus} onkeydown={keys}/>
 <header class="projectbar"><img src={icon} width="26" height="26" alt=""><strong>GameWaffle Studio</strong></header>
-<nav class="studio-menus" aria-label="Application menu">
+{#if !browserStudio}<nav class="studio-menus" aria-label="Application menu">
   <details class="export-menu" name="menu"><summary>Tools</summary><div class="card">
     <button disabled={!ready||busy} onclick={()=>pick('default')}>Choose projects folder…</button>
   </div></details>
-</nav>
+</nav>{/if}
 
 <main>
   <h1>Projects</h1>
   <div class="launch-actions row">
     <button class="primary" onclick={newProject} disabled={!ready||busy}><FolderPlus size={18}/>New Project</button>
-    <button onclick={()=>pick('open')} disabled={!ready||busy}><FolderOpen size={18}/>Open Project</button>
+    <button onclick={openProject} disabled={!ready||busy}><FolderOpen size={18}/>Open Project</button>
   </div>
+  {#if browserStudio}<a href="./player.html">Open a playable cartridge</a>{/if}
   {#if recent.length}
-    <h2>Recent projects</h2>
+    <h2>{browserStudio?'Saved in this browser':'Recent projects'}</h2>
     <div class="recent">
       {#each recent as project (project.path)}
         <div>
           <button class="recent-open" disabled={busy} onclick={()=>submit('open',{path:project.path})}>
-            {#if project.path.endsWith('.waffleproj')}<FileArchive/>{:else}<Folder/>{/if}
-            <span><strong>{project.name}</strong><small>{project.path}</small></span>
+            {#if browserStudio||project.path.endsWith('.waffleproj')}<FileArchive/>{:else}<Folder/>{/if}
+            <span><strong>{project.name}</strong>{#if !browserStudio}<small>{project.path}</small>{/if}</span>
           </button>
-          <button class="icon-button" aria-label={'Remove '+project.name+' from recent projects'} title="Remove from list" onclick={async()=>{
+          <button class="icon-button" aria-label={(browserStudio?'Delete ':'Remove ')+project.name} title={browserStudio?'Delete project':'Remove from list'} disabled={busy} onclick={async()=>{
+            if(browserStudio){deleteTarget=project;pickerError='';deleteDialog.showModal();return;}
             try{recent=(await api('forget',{path:project.path})).recent;}catch(err){error=err.message;}
           }}><X/></button>
         </div>
@@ -143,7 +185,7 @@
     <label>First room<select bind:value={view} disabled={busy}>
       {#each roomStyles as [id,label]}<option value={id}>{label}</option>{/each}
     </select></label>
-    <div class="location">
+    {#if !browserStudio}<div class="location">
       <div><small>Save in</small><output>{destination}</output></div>
       <button type="button" onclick={()=>pick('destination')} disabled={busy}>Change…</button>
     </div>
@@ -153,7 +195,7 @@
         <option value="archive">Single .waffleproj file</option>
       </select></label>
     </details>
-    {#if filename}<small>Suggested {storage==='archive'?'file':'folder'} name <strong>{filename}</strong></small>{/if}
+    {#if filename}<small>Suggested {storage==='archive'?'file':'folder'} name <strong>{filename}</strong></small>{/if}{/if}
     {#if createError}<p role="alert">{createError}</p>{/if}
     <footer>
       <button type="button" disabled={busy} onclick={()=>createDialog.close()}>Cancel</button>
@@ -194,6 +236,22 @@
       onclick={choose}>{mode==='open'?(busy?'Opening…':'Open This Project'):'Use This Folder'}</button>
   </footer>
 </dialog>
+
+{#if browserStudio}
+  <dialog bind:this={importDialog} aria-labelledby="import-heading" oncancel={event=>{if(busy)event.preventDefault();}}>
+    <h2 id="import-heading">Open Project</h2>
+    <label>Editable project (.waffleproj)<input type="file" accept=".waffleproj" onchange={importProject} disabled={busy}></label>
+    {#if pickerError}<p role="alert">{pickerError}</p>{/if}
+    <footer><button disabled={busy} onclick={()=>importDialog.close()}>{busy?'Opening…':'Cancel'}</button></footer>
+  </dialog>
+  <dialog bind:this={deleteDialog} aria-labelledby="delete-heading" oncancel={event=>{if(busy)event.preventDefault();}}>
+    <h2 id="delete-heading">Delete {deleteTarget?.name}</h2>
+    <p>This removes the project from this browser.</p>
+    {#if pickerError}<p role="alert">{pickerError}</p>{/if}
+    <footer><button disabled={busy} onclick={()=>deleteDialog.close()}>Cancel</button>
+      <button disabled={busy} onclick={deleteProject}>Delete project</button></footer>
+  </dialog>
+{/if}
 
 <style>
   .projectbar,.address,.location,footer,.paging,.drives{display:flex;align-items:center;gap:.55rem}

@@ -81,6 +81,7 @@ pub fn image(ext: &str) -> bool {
     matches!(ext, "png" | "ase" | "aseprite" | "jpg" | "jpeg")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn listed(ext: &str) -> bool {
     image(ext) || audio(ext) || font_source(ext) || matches!(ext, "spv" | "spirv")
 }

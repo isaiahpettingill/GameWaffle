@@ -1,4 +1,5 @@
 <script>
+  import {browserStudio} from "./browser-projects.js";
   import productIcon from '../packaging/gamewaffle.svg?inline';
   import {Network,Blocks,Images,Settings2,Play,DoorOpen as RoomIcon,Layers3,Search,SquareUserRound,Plus,Sparkles,Database,ExternalLink,Eye,EyeOff} from '@lucide/svelte';
   const viewIcons={world:Network,room:RoomIcon,actors:SquareUserRound,blocks:Blocks,assets:Images,shaders:Sparkles,resources:Database,game:Settings2};
@@ -1173,9 +1174,9 @@
       <button disabled={busy||scriptDirty||!historyStatus.redo} onclick={()=>restoreEdit(false)} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z">{historyStatus.redo?'Redo '+historyStatus.redo:'Redo'}</button>
     </div></details>
     <details name="studio-menu" class="export-menu"><summary>Tools</summary><div class="card">
-      <button onclick={debugRoom} disabled={busy||!project}>Debug room</button>
+      <button onclick={debugRoom} disabled={busy||!project||(browserStudio&&!crossOriginIsolated)}>Debug room</button>
       <button onclick={rebuild} disabled={busy||!project}>Rebuild assets</button>
-        <button onclick={()=>{updatesOpen=!updatesOpen;if(updatesOpen)checkReleases();}}>Updates</button>
+        {#if !browserStudio}<button onclick={()=>{updatesOpen=!updatesOpen;if(updatesOpen)checkReleases();}}>Updates</button>{/if}
     </div></details>
 </nav>
 <ExportDialog bind:this={exportDialog} basename={exportName} {localization} onSave={prepareExport} onClose={()=>fileMenu.querySelector('summary').focus()}/>
@@ -1241,7 +1242,7 @@
   <main class:coding={tab==='blocks'} class:shader-mode={tab==='shaders'} class:wide={['actors','game','world','shaders','resources'].includes(tab)||(tab==='assets'&&['audio','source'].includes(assetKind))} data-pane={mobilePane}>
     <aside class="project card">
       <div class="heading row"><h2>Project</h2></div>
-      <small class="project-path">{projectPath}</small>
+      <small class="project-path">{browserStudio?"Browser storage":projectPath}</small>
       <label class="project-filter"><Search size={14}/><input type="search" aria-label="Find rooms, sprites, and tiles" placeholder="Find…" bind:value={filter}></label>
       {#if 'game script'.includes(filter.trim().toLowerCase())}
         {@const GameIcon=viewIcons.game}
@@ -1373,7 +1374,7 @@
           onTemplate={useShaderTemplate} onSaveShader={saveLibraryShader}/>
       {:else if tab==='assets'}
         <AssetLibrary bind:this={assetLibrary} {project} files={assets} {shaderDefinitions} initialKind={assetKind==='tile'?'tile':''}
-          previewFor={libraryPreview} onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onEditSource={editSourceFile} onShader={openShaderWorkspace} onCreateFolder={createAssetFolder}>
+          previewFor={libraryPreview} onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onEditSource={browserStudio?undefined:editSourceFile} onShader={openShaderWorkspace} onCreateFolder={createAssetFolder}>
           {#snippet fontTools(visible)}
             <Bitfonts bind:this={bitfontsPanel} controlsVisible={visible} fonts={project.bitfonts??{}}
               sources={assets}

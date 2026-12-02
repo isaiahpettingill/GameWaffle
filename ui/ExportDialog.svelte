@@ -1,4 +1,5 @@
 <script>
+  import {browserStudio} from "./browser-projects.js";
   const formats = {
     cartridge: {label:'Cartridge (.waffle)', extension:'waffle', path:'./game.waffle', localized:true},
     web: {label:'Standalone web game (.html)', extension:'html', path:'./export.html', localized:true},
@@ -64,7 +65,7 @@
     <h2 id="export-heading">Export</h2>
     <label>Format
       <select bind:value={choice} disabled={exporting}>
-        {#each Object.entries(formats) as [id,entry]}<option value={id}>{entry.label}</option>{/each}
+        {#each Object.entries(formats).filter(([id])=>!browserStudio||!["linux","windows"].includes(id)) as [id,entry]}<option value={id}>{entry.label}</option>{/each}
       </select>
     </label>
     {#if format.localized && languages.length}

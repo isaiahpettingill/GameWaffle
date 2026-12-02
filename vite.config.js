@@ -17,7 +17,7 @@ export default defineConfig(() => {
     ] : [])],
     base: './',
     build: {
-      outDir: standalone ? 'web-built/standalone' : 'web-built/site',
+      outDir: standalone ? 'web-built/standalone' : process.env.VITE_GAMEWAFFLE_WEB_STUDIO==='1' ? 'web-built/editor' : 'web-built/site',
       emptyOutDir: true,
       assetsInlineLimit: standalone ? Number.POSITIVE_INFINITY : 4096,
       rolldownOptions: {

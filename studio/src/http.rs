@@ -40,7 +40,14 @@ impl Session {
         body: &[u8],
     ) -> Reply {
         match self {
-            Self::Project(editor) => editor.request(method, path, parameters, body),
+            Self::Project(editor) => {
+                let Ok(method) =
+                    gamewaffle_studio_core::Method::from_bytes(method.as_str().as_bytes())
+                else {
+                    return Reply::error(405, "Method not allowed");
+                };
+                editor.request(&method, path, parameters, body)
+            }
             Self::Cartridge(bytes)
                 if matches!(path, "/game.waffle" | "/demo.waffle" | "/lan.waffle")
                     && matches!(method, Method::Get | Method::Head) =>

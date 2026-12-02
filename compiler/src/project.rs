@@ -22,6 +22,7 @@ pub struct ProjectStore {
     root: PathBuf,
     archive: Option<Archive>,
     draft: Option<Changes>,
+    changed: Option<HashSet<String>>,
 }
 
 impl ProjectStore {
@@ -37,7 +38,47 @@ impl ProjectStore {
             root,
             archive,
             draft: None,
+            changed: None,
         })
+    }
+
+    pub fn from_memory(files: BTreeMap<String, Vec<u8>>) -> Result<Self> {
+        check_files(
+            files
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+        )?;
+        Ok(Self {
+            root: PathBuf::new(),
+            archive: Some(files),
+            draft: None,
+            changed: Some(HashSet::new()),
+        })
+    }
+
+    pub fn from_archive_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("Project archive exceeds 128 MiB".into());
+        }
+        Self::from_memory(read_zip(ZipArchive::new(Cursor::new(bytes))?)?)
+    }
+
+    pub fn is_memory(&self) -> bool {
+        self.changed.is_some()
+    }
+
+    pub fn take_changes(&mut self) -> Changes {
+        let Some(changed) = &mut self.changed else {
+            return Changes::new();
+        };
+        let files = self.archive.as_ref().expect("memory project files");
+        changed
+            .drain()
+            .map(|name| {
+                let data = files.get(&name).cloned();
+                (name, data)
+            })
+            .collect()
     }
 
     pub fn is_archive(&self) -> bool {
@@ -148,9 +189,14 @@ impl ProjectStore {
                     .iter()
                     .filter_map(|(name, data)| Some((name.as_str(), data.as_deref()?))),
             );
-            let mut temporary = sibling_temp(&self.root)?;
-            write_archive(temporary.as_file_mut(), next)?;
-            temporary.persist(&self.root).map_err(|error| error.error)?;
+            if let Some(changed) = &mut self.changed {
+                check_files(next.into_iter())?;
+                changed.extend(changes.keys().cloned());
+            } else {
+                let mut temporary = sibling_temp(&self.root)?;
+                write_archive(temporary.as_file_mut(), next)?;
+                temporary.persist(&self.root).map_err(|error| error.error)?;
+            }
             for (name, value) in changes {
                 if let Some(bytes) = value {
                     files.insert(name, bytes);
@@ -196,8 +242,18 @@ impl ProjectStore {
     }
 
     pub fn export(&self) -> Result<Vec<u8>> {
-        if self.is_archive() {
-            return Ok(fs::read(&self.root)?);
+        if let Some(files) = &self.archive {
+            if !self.is_memory() {
+                return Ok(fs::read(&self.root)?);
+            }
+            let mut output = Cursor::new(Vec::new());
+            write_archive(
+                &mut output,
+                files
+                    .iter()
+                    .map(|(name, data)| (name.as_str(), data.as_slice())),
+            )?;
+            return Ok(output.into_inner());
         }
         let names = self.list("")?;
         if names.len() > MAX_FILES {
@@ -323,7 +379,10 @@ fn archive_source(path: &Path) -> Result<ZipArchive<File>> {
 }
 
 fn read_archive(path: &Path) -> Result<Archive> {
-    let mut zip = archive_source(path)?;
+    read_zip(archive_source(path)?)
+}
+
+fn read_zip(mut zip: ZipArchive<impl Read + Seek>) -> Result<Archive> {
     let mut files = BTreeMap::new();
     let mut remaining = MAX_BYTES;
     for index in 0..zip.len() {
@@ -347,6 +406,25 @@ fn read_archive(path: &Path) -> Result<Archive> {
         return Err("Project archive needs project.json".into());
     }
     Ok(files)
+}
+
+fn check_files<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> Result<()> {
+    let mut manifest = false;
+    let mut remaining = MAX_BYTES;
+    for (index, (name, bytes)) in files.enumerate() {
+        if index >= MAX_FILES {
+            return Err("Project has too many files".into());
+        }
+        validate_name(name)?;
+        manifest |= name == "project.json";
+        remaining = remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or("Project exceeds 128 MiB")?;
+    }
+    if !manifest {
+        return Err("Project archive needs project.json".into());
+    }
+    Ok(())
 }
 
 fn write_archive<'a>(
@@ -385,6 +463,30 @@ fn write_archive<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_projects_export_standard_archives_and_report_changed_files() {
+        let mut project =
+            ProjectStore::from_memory(BTreeMap::from([("project.json".into(), b"{}".to_vec())]))
+                .unwrap();
+        project
+            .save(Changes::from([(
+                "scripts/game.ws".into(),
+                Some(b"on tick\nend\n".to_vec()),
+            )]))
+            .unwrap();
+        assert_eq!(project.take_changes().len(), 1);
+        assert!(project.take_changes().is_empty());
+        let mut restored = ProjectStore::from_archive_bytes(&project.export().unwrap()).unwrap();
+        assert_eq!(
+            restored.read("scripts/game.ws").unwrap().as_ref(),
+            b"on tick\nend\n"
+        );
+        restored
+            .save(Changes::from([("scripts/game.ws".into(), None)]))
+            .unwrap();
+        assert_eq!(restored.take_changes().get("scripts/game.ws"), Some(&None));
+    }
 
     #[test]
     fn folders_and_archives_support_the_same_project_operations() {
