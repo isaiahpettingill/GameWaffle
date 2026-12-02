@@ -76,7 +76,26 @@ jobs:
 
       - run: node packaging/check-rust-instructions.mjs
       - run: cargo test --locked --manifest-path compiler/Cargo.toml
-      - run: npm ci --no-audit --no-fund && npm run check
+      - name: Build and test the project
+        env:
+          GAMEWAFFLE_BUILD_WEB_EDITOR: ${{ needs.version.outputs.android_only != 'true' && (needs.version.outputs.tag != '' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+        run: npm ci --no-audit --no-fund && npm run check
+      - name: Stage the browser editor
+        if: needs.version.outputs.android_only != 'true' && (needs.version.outputs.tag != '' || github.event_name == 'workflow_dispatch')
+        run: |
+          test -s web-built/editor/index.html
+          test -s web-built/editor/studio-sw.js
+          test -s web-built/editor/engine/studio_bg.wasm
+          test -s web-built/editor/gamewaffle-player.html
+          cmp web-built/editor/gamewaffle-player.html web-built/standalone/gamewaffle-player.html
+          tar -czf GameWaffle-Web-Studio.tar.gz -C web-built/editor .
+      - if: needs.version.outputs.android_only != 'true' && (needs.version.outputs.tag != '' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@v4
+        with: {name: package-Web-Studio, path: GameWaffle-Web-Studio.tar.gz, if-no-files-found: error, retention-days: 7}
+      - if: needs.version.outputs.android_only != 'true' && (needs.version.outputs.tag != '' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web-built/editor
       - name: Build and verify future-ABI test cartridge
         run: |
           node packaging/future-abi-fixture.mjs web-built/demo.waffle web-built/future-abi.waffle
@@ -333,6 +352,8 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency: publish-${{ needs.version.outputs.tag }}
     permissions: {contents: write, id-token: write, attestations: write}
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -340,6 +361,7 @@ jobs:
       - uses: actions/attest-build-provenance@v3
         with: {subject-path: 'dist/*'}
       - name: Publish the release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
@@ -375,3 +397,23 @@ jobs:
               gh release create "$RELEASE_TAG" "${files[@]}" --target "$GITHUB_SHA" --generate-notes "${options[@]}"
             fi
           fi
+          echo 'published=true' >> "$GITHUB_OUTPUT"
+
+  release-web:
+    needs: [version, studio, release]
+    if: needs.release.outputs.published == 'true' && needs.version.outputs.android_only != 'true'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: browser-editor-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Publish the release editor and player
+        id: deploy
+        uses: actions/deploy-pages@v4

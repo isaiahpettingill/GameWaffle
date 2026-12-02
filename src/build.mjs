@@ -47,7 +47,7 @@ if (!process.argv.includes('--player-only')) {
 }
 
 
-if(process.argv.includes('--web-editor')){
+if(process.argv.includes('--web-editor')||process.env.GAMEWAFFLE_BUILD_WEB_EDITOR==='1'){
   delete process.env.GAMEWAFFLE_STANDALONE;
   process.env.VITE_GAMEWAFFLE_WEB_STUDIO='1';
   await build();
