@@ -157,6 +157,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const [x,y,width,height]=(settings.scrollDistance!=null||presentation&&cart.runtimeAbi>=15)&&snapshot.viewport
     ? snapshot.viewport : [localView.x,localView.y,localView.width,localView.height];
   const {resolution}=localView;
+  const roomCoordinates=[x,y,room.width,room.height];
   const roomPipeline=settings.shaderPipeline;
   const displayPipeline=snapshot.gameSettings?.postprocessing;
   const shader=roomPipeline?null:settings.shader??room.shader;
@@ -203,7 +204,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       rect[2]*sprite.scale,rect[3]*sprite.scale);
   }
   drawShapes(ctx,backgroundShapes.sort(byZ),[x,y]);
-  const backgroundResult=runPasses(canvas,'background',scene,cart.shaders,settings.backgroundShaders,snapshot.tick,undefined,[x,y,room.width,room.height]);
+  const backgroundResult=runPasses(canvas,'background',scene,cart.shaders,settings.backgroundShaders,snapshot.tick,undefined,roomCoordinates);
   if(backgroundResult.image){
     ctx.drawImage(backgroundResult.image,0,0);
     backgroundResult.image.close?.();
@@ -306,18 +307,22 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   if(ripple?.[0]){
     const [amplitude,wavelength,speed]=ripple;
     const phase=(snapshot.tick%60)*speed/60;
-    const gpu=postprocess(scene,width,height,0,[amplitude,wavelength,phase]);
+    const gpu=postprocess(scene,width,height,0,[amplitude,wavelength,phase,y]);
     if(gpu)ctx.drawImage(gpu,0,0);
     else{
       const buffer=bufferFor(rippleBuffers,canvas,width,height);
       buffer.getContext('2d').drawImage(scene,0,0);
-      for(let row=0;row<height;row+=2){
-        const shift=Math.round(amplitude*Math.sin(2*Math.PI*(row/wavelength+phase)));
-        if(!shift)continue;
-        const band=Math.min(2,height-row);
-        ctx.drawImage(buffer,0,row,width,band,shift,row,width,band);
-        if(shift>0)ctx.drawImage(buffer,0,row,1,band,0,row,shift,band);
-        if(shift<0)ctx.drawImage(buffer,width-1,row,1,band,width+shift,row,-shift,band);
+      for(let row=0;row<height;){
+        const roomRow=y+row;
+        const parity=roomRow&1;
+        const band=Math.min(2-parity,height-row);
+        const shift=Math.round(amplitude*Math.sin(2*Math.PI*((roomRow-parity)/wavelength+phase)));
+        if(shift){
+          ctx.drawImage(buffer,0,row,width,band,shift,row,width,band);
+          if(shift>0)ctx.drawImage(buffer,0,row,1,band,0,row,shift,band);
+          if(shift<0)ctx.drawImage(buffer,width-1,row,1,band,width+shift,row,-shift,band);
+        }
+        row+=band;
       }
     }
   }
@@ -326,16 +331,21 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     if(shader)ctx.globalAlpha=shader.strength/100;
     for(const layer of shaderMaskLayers){
       const r=atlas.entries[prefix+layer];
-      if(r)ctx.drawImage(image,r[0],r[1],layer==='columns'?width:r[2],layer==='rows'?height:r[3],0,0,width,height);
+      if(!r)continue;
+      if(layer==='screen'&&['fog','volumetric','lens_flare'].includes(shader?.kind)){
+        ctx.drawImage(image,...r,-x,-y,room.width,room.height);
+      }else{
+        ctx.drawImage(image,r[0],r[1],layer==='columns'?width:r[2],layer==='rows'?height:r[3],0,0,width,height);
+      }
     }
     if(shader){
       ctx.globalAlpha=1;
       const direction=shader.kind==='wind'?settings.windDirection:settings.weatherDirection;
-      drawWeather(ctx,shader,width,height,snapshot.tick,direction);
+      drawWeather(ctx,shader,[x,y,width,height],snapshot.tick,direction);
     }
   }
   drawShapes(ctx,foregroundShapes,[x,y]);
-  const roomResult=runPasses(canvas,'room',scene,cart.shaders,roomPipeline,snapshot.tick);
+  const roomResult=runPasses(canvas,'room',scene,cart.shaders,roomPipeline,snapshot.tick,undefined,roomCoordinates);
   if(roomResult.image){
     ctx.drawImage(roomResult.image,0,0);
     roomResult.image.close?.();

@@ -213,7 +213,7 @@ end
 
 ## Room shaders
 
-Fog, Volumetric lighting, and Lens flare add screen-space lighting over the scene. Snow, Rain, and Wind animate over the scene. HUD text and the minimap stay clear.
+Fog, Volumetric lighting, and Lens flare cover the room. Snow, Rain, and Wind animate in room coordinates. The camera shows the portion of each effect that is visible from its current position. HUD text and the minimap stay clear.
 
 A room script can switch presets with **Room shaders → Set room shader**. Strength takes a number from 0 to 100. Choose **None** to turn the effect off. Use **Reset room shader** to restore the inspector preset and its settings.
 
@@ -321,7 +321,7 @@ end
 
 The background shader pipeline receives the color, gradient, background image, and background sprites. The renderer draws tiles and actors afterward. An empty background pipeline clears the effect. Custom pipelines use WebGPU in the browser and a supported GPU renderer in the standalone player.
 
-Background presets place effects such as volumetric lighting in room coordinates. A custom shader can use the automatic `vec2 room_origin` and `vec2 room_resolution` uniforms for the camera offset and room size in pixels. Use `(uv * resolution + room_origin) / room_resolution` for room-relative coordinates and `uv` to sample the visible background texture.
+Room and background shader passes provide the automatic `vec2 room_origin` and `vec2 room_resolution` uniforms for the camera offset and room size in pixels. Use `(uv * resolution + room_origin) / room_resolution` to place an effect in the room and `uv` to sample the visible scene texture. Display passes use viewport coordinates.
 
 ## Events and data
 

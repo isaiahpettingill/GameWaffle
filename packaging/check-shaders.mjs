@@ -15,7 +15,7 @@ import {shaderNodes,shaderTemplates,starterShader} from '../src/shader-graph.mjs
 import {shaderPalette} from '../ui/shader-palette.js';
 import {compileScript} from '../src/script.mjs';
 import {parseScript,formatScript} from '../src/wafflescript.mjs';
-import {Runtime,initSync,room_gradient_pixels,room_gradient_region,wind_segments,precipitation_segments} from '../web-built/runtime/runtime.js';
+import {Runtime,initSync,room_gradient_pixels,room_gradient_region,weather_segments} from '../web-built/runtime/runtime.js';
 
 const temporary=await mkdtemp(join(tmpdir(),'waffle-shaders-'));
 try{
@@ -154,15 +154,16 @@ end
     assert.equal(decodeFrame(windy.snapshot()).roomSettings.windDirection,269.5);
   }finally{windy.free();}
 
-  const strong=wind_segments(320,180,42,0,100);
-  const rotated=wind_segments(320,180,42,90,100);
-  assert.ok(strong.length>wind_segments(320,180,42,0,25).length);
-  assert.equal(wind_segments(320,180,42,0,0).length,0);
-  for(let i=0;i<strong.length;i+=5){
-    assert.ok(strong[i]-strong[i+2]>0,'a rightward gust trails to the left');
-    assert.ok(rotated[i+1]-rotated[i+3]>0,'a downward gust trails upward');
-    assert.equal(strong[i+4],rotated[i+4]);
-  }
+  const viewport=[0,0,320,180];
+  const weatherAt=(kind,direction,strength,tick=42,view=viewport)=>{
+    const words=weather_segments(kind,Int32Array.from(view),tick,direction,strength);
+    return Array.from({length:words.length/5},(_,i)=>words.subarray(5*i,5*i+5));
+  };
+  const strong=weatherAt('wind',0,100), rotated=weatherAt('wind',90,100);
+  assert.ok(strong.length>weatherAt('wind',0,25).length);
+  assert.equal(weatherAt('wind',0,0).length,0);
+  assert.ok(strong.every(([x0,,x1])=>x0>x1),'A rightward gust trails to the left');
+  assert.ok(rotated.every(([,y0,,y1])=>y0>y1),'A downward gust trails upward');
 
   const weatherRoom=parseScript(`on init
   set_room_weather("rain", 0, 70)
@@ -214,20 +215,28 @@ end
     assert.equal(decodeFrame(weather.snapshot()).roomSettings.weatherDirection,224.5);
   }finally{weather.free();}
 
-  for(const snow of [false,true]){
-    const horizontal=precipitation_segments(320,180,0,180,100,snow);
-    const vertical=precipitation_segments(320,180,0,90,100,snow);
-    const next=precipitation_segments(320,180,1,90,100,snow);
-    assert.equal(horizontal.length,(snow?80:120)*5);
-    assert.equal(precipitation_segments(320,180,0,0,0,snow).length,0);
-    for(let i=0;i<horizontal.length;i+=5){
-      assert.equal(horizontal[i+1],horizontal[i+3]);
-      assert.ok(horizontal[i]<horizontal[i+2]);
-      assert.equal(vertical[i],vertical[i+2]);
-      assert.ok(vertical[i+1]>vertical[i+3]);
-      assert.equal(next[i],vertical[i]);
-      assert.ok(next[i+1]>vertical[i+1] || vertical[i+1]>180,'Fall down, wrapping beyond the view');
+  for(const kind of ['rain','snow']){
+    const horizontal=weatherAt(kind,180,100,0);
+    const vertical=weatherAt(kind,90,100,0);
+    const next=weatherAt(kind,90,100,1);
+    assert.ok(horizontal.length>50&&vertical.length>50);
+    assert.equal(weatherAt(kind,0,0).length,0);
+    assert.ok(horizontal.every(([x0,y0,x1,y1])=>x0<x1&&y0===y1));
+    assert.ok(vertical.every(([x0,y0,x1,y1])=>x0===x1&&y0>y1));
+    for(const [x,y] of vertical.filter(([x,y])=>x>8&&x<310&&y>8&&y<170)){
+      assert.ok(next.some(([nextX,nextY])=>nextX===x&&nextY>y&&nextY<y+6),'Weather falls in the selected direction');
     }
+  }
+
+  for(const kind of ['wind','rain','snow']){
+    const visibleInBoth=view=>weatherAt(kind,120,80,500,view)
+      .map(([x0,y0,x1,y1,alpha])=>[x0+view[0],y0+view[1],x1+view[0],y1+view[1],alpha])
+      .filter(([x0,y0,x1,y1])=>Math.min(x0,x1)>110&&Math.max(x0,x1)<250&&Math.min(y0,y1)>35&&Math.max(y0,y1)<152);
+    const first=visibleInBoth(viewport), second=visibleInBoth([95,21,256,160]);
+    assert.ok(first.length>0);
+    assert.equal(first.length,second.length);
+    assert.ok(first.every((stroke,i)=>stroke.every((coordinate,j)=>Math.abs(coordinate-second[i][j])<.0001)),
+      kind+' stays in room coordinates as the camera moves and changes size');
   }
 
   project.shaders.created_shader={title:'Created in Studio',source:'assets/shaders/created_shader.spv',graph};

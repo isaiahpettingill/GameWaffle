@@ -790,24 +790,22 @@ fn paint_text<T: sdl3::render::RenderTarget>(
 fn draw_weather<T: sdl3::render::RenderTarget>(
     canvas: &mut Canvas<T>,
     shader: RoomShader,
-    [w, h]: [u32; 2],
+    view: [i32; 4],
     tick: u64,
     direction: Option<f32>,
-    rectangles: &mut Vec<FRect>,
 ) -> Result<(), Error> {
-    let (limit, dx, dy, rgb) = match shader.kind {
-        ShaderKind::Snow => (80, 1, 1, [240, 246, 255]),
-        ShaderKind::Rain => (120, 1, 5, [177, 213, 245]),
-        ShaderKind::Wind => (0, 0, 0, [227, 240, 255]),
+    let rgb = match shader.kind {
+        ShaderKind::Snow => [240u8, 246, 255],
+        ShaderKind::Rain => [177, 213, 245],
+        ShaderKind::Wind => [227, 240, 255],
         _ => return Ok(()),
     };
-    let wind = shader.kind == ShaderKind::Wind;
-    if wind || direction.is_some() {
-        thread_local! { static WEATHER_VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
-        return WEATHER_VERTICES.with_borrow_mut(|vertices| {
-            vertices.clear();
-            let [red, green, blue] = rgb.map(|value| f32::from(value) / 255.0);
-            let mut emit = |[x0, y0, x1, y1]: [f32; 4], alpha| {
+    let [red, green, blue] = rgb.map(|value| f32::from(value) / 255.0);
+    thread_local! { static WEATHER_VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    WEATHER_VERTICES.with_borrow_mut(|vertices| {
+        vertices.clear();
+        gamewaffle_runtime::weather::weather_strokes(shader.kind, view, tick as u32, direction, shader.strength,
+            |[x0, y0, x1, y1], alpha| {
                 let (dx, dy) = (x1 - x0, y1 - y0);
                 let scale = 0.5 / dx.hypot(dy);
                 let (nx, ny) = (-dy * scale, dx * scale);
@@ -819,43 +817,15 @@ fn draw_weather<T: sdl3::render::RenderTarget>(
                     position: FPoint::new(x, y), color: FColor::RGBA(red, green, blue, alpha),
                     tex_coord: FPoint::new(0.0, 0.0),
                 }));
-            };
-            let angle = direction.unwrap_or_default();
-            if wind {
-                gamewaffle_runtime::weather::wind_strokes(w, h, tick as u32, angle, shader.strength, &mut emit);
-            } else {
-                gamewaffle_runtime::weather::precipitation_strokes([w, h], tick as u32, angle, shader.strength,
-                    shader.kind == ShaderKind::Snow, &mut emit);
-            }
-            if vertices.is_empty() { return Ok(()); }
-            let blend = canvas.blend_mode();
-            canvas.set_blend_mode(BlendMode::Blend);
-            let rendered = canvas.render_geometry(vertices, None, VertexIndices::Sequential);
-            canvas.set_blend_mode(blend);
-            rendered?;
-            Ok(())
-        });
-    }
-    let count = (limit * u32::from(shader.strength)).div_ceil(100);
-    if count == 0 {
-        return Ok(());
-    }
-    rectangles.clear();
-    let t = (tick % 36_000) as u32;
-    for i in 0..count {
-        let (length, height) = if shader.kind == ShaderKind::Snow { (1 + i % 2, 1 + i % 2) } else { (1, 5 + i % 4) };
-        let x = ((i * 67 + i * i * 17 + t * dx / 2) % (w + length)) as f32 - length as f32;
-        let y = ((i * 53 + i * i * 23 + t * dy) % (h + height)) as f32 - height as f32;
-        rectangles.push(FRect::new(x, y, length as f32, height as f32));
-    }
-    let blend = canvas.blend_mode();
-    canvas.set_blend_mode(BlendMode::Blend);
-    let alpha = (65 + u16::from(shader.strength) * 110 / 100) as u8;
-    canvas.set_draw_color(Color::RGBA(rgb[0], rgb[1], rgb[2], alpha));
-    let rendered = canvas.fill_rects(rectangles);
-    canvas.set_blend_mode(blend);
-    rendered?;
-    Ok(())
+            });
+        if vertices.is_empty() { return Ok(()); }
+        let blend = canvas.blend_mode();
+        canvas.set_blend_mode(BlendMode::Blend);
+        let rendered = canvas.render_geometry(vertices, None, VertexIndices::Sequential);
+        canvas.set_blend_mode(blend);
+        rendered?;
+        Ok(())
+    })
 }
 
 fn draw<T: sdl3::render::RenderTarget>(
@@ -887,7 +857,7 @@ fn draw<T: sdl3::render::RenderTarget>(
         canvas.clear();
         pipeline.draw(
             canvas, targets, &game.media.shaders, passes, snapshot.tick,
-            FRect::new(0., 0., w as f32, h as f32), None,
+            FRect::new(0., 0., w as f32, h as f32), Some((origin, [room.width, room.height])),
             |target| {
                 draw_world(target, game, snapshot, atlas, origin, [w, h], rectangles, gradient, background_effects.take())?;
                 draw_shapes(target, overlay(), scene_origin)
@@ -906,11 +876,15 @@ fn draw<T: sdl3::render::RenderTarget>(
                 result = draw_world(target, game, snapshot, atlas, origin, [w, h], rectangles, gradient, background_effects.take());
             })?;
             result?;
-            for row in (0..h).step_by(2) {
-                let phase = row as f64 / wavelength.max(1) as f64
+            let mut next_row = 0;
+            while next_row < h {
+                let row = next_row;
+                let room_row = origin[1] + row as i32;
+                let band = (2 - room_row.rem_euclid(2) as u32).min(h - row);
+                next_row += band;
+                let phase = f64::from(room_row.div_euclid(2) * 2) / wavelength.max(1) as f64
                     + (snapshot.tick % 60) as f64 * speed as f64 / 60.;
                 let shift = (amplitude as f64 * (phase * std::f64::consts::TAU).sin()).round() as i32;
-                let band = 2.min(h - row);
                 let copy = |canvas: &mut Canvas<T>, sx, sw, dx, dw| {
                     canvas.copy(
                         scene,
@@ -956,7 +930,12 @@ fn draw<T: sdl3::render::RenderTarget>(
                         if *layer == "columns" {
                             rect.set_width(w);
                         }
-                        canvas.copy(atlas, rect, FRect::new(0., 0., w as f32, h as f32))?;
+                        let dest = if shader.is_some_and(|pass| matches!(pass.kind, ShaderKind::Fog | ShaderKind::Volumetric | ShaderKind::LensFlare)) {
+                            FRect::new(-scene_origin[0], -scene_origin[1], room.width as f32, room.height as f32)
+                        } else {
+                            FRect::new(0., 0., w as f32, h as f32)
+                        };
+                        canvas.copy(atlas, rect, dest)?;
                     }
                 }
                 Ok(())
@@ -972,7 +951,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             } else {
                 snapshot.room_settings.weather_direction
             };
-            draw_weather(canvas, shader, [w, h], snapshot.tick, direction, rectangles)?;
+            draw_weather(canvas, shader, [origin[0], origin[1], w as i32, h as i32], snapshot.tick, direction)?;
         }
         draw_shapes(canvas, overlay(), scene_origin)?;
     }

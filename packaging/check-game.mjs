@@ -1022,3 +1022,17 @@ drawRoom(layerCanvas,{camera:{resolution:[160,160]},rooms:{yard:{width:160,heigh
 });
 assert.deepEqual(paints,['#ff2200ff','#ff1100ff','background shader','#ff4400ff','sprite','#ff3300ff','#ff5500ff']);
 console.log('Passed drawing z-index, background shader ordering, HUD pass, and save restoration');
+
+const worldEffects={camera:{resolution:[160,160]},rooms:{yard:{width:600,height:320,baked:[]}},
+  atlases:{yard:{entries:{'shader/fog/screen':[12,18,128,128]}}}};
+const fogPaints=[], passOrigins=[];
+const fogCanvas={...hudCanvas,getContext:()=>({...recorder,drawImage:(_image,...args)=>fogPaints.push(args)})};
+const effectFrame={room:'yard',actors:[],viewport:[37,19,160,160],tick:15};
+const recordOrigin=(_canvas,pass,_source,_shaders,_pipeline,_tick,_size,room)=>{
+  passOrigins.push([pass,room]);
+  return {};
+};
+drawRoom(fogCanvas,worldEffects,{...effectFrame,roomSettings:{scrollDistance:0,shader:{kind:'fog',strength:60}}},
+  {yard:{}},false,undefined,recordOrigin);
+assert.deepEqual(fogPaints,[[12,18,128,128,-37,-19,600,320]],'Stock fog covers the room and the viewport crops it');
+assert.deepEqual(passOrigins,[['background',[37,19,600,320]],['room',[37,19,600,320]],['display',undefined]]);

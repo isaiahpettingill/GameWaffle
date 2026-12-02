@@ -12,7 +12,7 @@ precision highp int;
 uniform sampler2D scene;
 uniform ivec2 size;
 uniform int strength;
-uniform vec3 ripple;
+uniform vec4 ripple;
 out vec4 color;
 
 ivec3 pixel(ivec2 p) {
@@ -22,8 +22,8 @@ void main() {
   ivec2 outSize=strength>0 ? size*2 : size;
   ivec2 q=ivec2(int(gl_FragCoord.x),outSize.y-1-int(gl_FragCoord.y));
   if(strength==0) {
-    int y=q.y/2*2;
-    int shift=int(round(ripple.x*sin(6.28318530718*(float(y)/ripple.y+ripple.z))));
+    float y=floor((float(q.y)+ripple.w)*0.5)*2.0;
+    int shift=int(round(ripple.x*sin(6.28318530718*(y/ripple.y+ripple.z))));
     color=vec4(vec3(pixel(q-ivec2(shift,0)))/255.0,1.0);
     return;
   }
@@ -63,7 +63,7 @@ function create(){
   return {gl,canvas,uniforms,sourceWidth:0,sourceHeight:0};
 }
 
-export function postprocess(source,width,height,strength=0,ripple=[0,1,0]){
+export function postprocess(source,width,height,strength=0,ripple=[0,1,0,0]){
   if(!processors.has(source)){
     try{processors.set(source,create());}catch{processors.set(source,null);}
   }
@@ -81,7 +81,7 @@ export function postprocess(source,width,height,strength=0,ripple=[0,1,0]){
   }else gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
   gl.uniform2i(uniforms.size,width,height);
   gl.uniform1i(uniforms.strength,strength);
-  gl.uniform3f(uniforms.ripple,...ripple);
+  gl.uniform4f(uniforms.ripple,...ripple);
   gl.drawArrays(gl.TRIANGLES,0,3);
   return canvas;
 }
