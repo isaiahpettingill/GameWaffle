@@ -1,8 +1,9 @@
 use png::{BitDepth, ColorType, Decoder, Transformations};
 use std::io::Cursor;
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn decode_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(Transformations::EXPAND);

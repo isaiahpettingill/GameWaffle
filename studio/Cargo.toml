@@ -6,6 +6,7 @@ edition = "2024"
 tauri-build = "2"
 [dependencies]
 dirs = "6"
+gamewaffle-compiler = { version = "0.1.0", path = "../compiler" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = "2"
@@ -13,7 +14,6 @@ tempfile = "3"
 tiny_http = "0.12"
 unicode-normalization = "0.1"
 url = "2"
-zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

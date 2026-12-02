@@ -1,5 +1,6 @@
 use flate2::bufread::ZlibDecoder;
 use std::{borrow::Cow, collections::BTreeMap, io::Read, rc::Rc};
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
 type Palette = [[u8; 4]; 256];
@@ -51,7 +52,7 @@ struct Frame<'a> {
     palette: Option<Box<Palette>>,
 }
 
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn decode_aseprite(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
     let header = bytes.get(..128).ok_or("Invalid Aseprite header")?;
     if word(header, 4) != 0xa5e0 {

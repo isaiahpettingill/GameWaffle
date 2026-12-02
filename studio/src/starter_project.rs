@@ -1,3 +1,4 @@
+use gamewaffle_compiler::project::{create_archive, read_manifest};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -5,31 +6,14 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
 type Files = BTreeMap<String, String>;
 
-const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
-
 pub fn title(path: &Path) -> Result<Option<String>> {
-    let manifest: Value = if path.extension().is_some_and(|ext| ext == "waffleproj") {
-        let file = File::open(path)?;
-        if file.metadata()?.len() > ARCHIVE_LIMIT {
-            return Err("Project archive exceeds 128 MiB".into());
-        }
-        let mut archive = ZipArchive::new(file)?;
-        let manifest = archive.by_name("project.json")?;
-        if manifest.size() > ARCHIVE_LIMIT {
-            return Err("Project manifest exceeds 128 MiB".into());
-        }
-        serde_json::from_reader(manifest)?
-    } else {
-        serde_json::from_reader(File::open(path.join("project.json"))?)?
-    };
+    let manifest: Value = serde_json::from_slice(&read_manifest(path)?)?;
     Ok(manifest["name"]
         .as_str()
         .filter(|name| !name.is_empty())
@@ -111,7 +95,12 @@ pub fn create(
         }
         let path = folder.join(filename);
         let result = if archive {
-            write_archive(&path, &files)
+            create_archive(
+                &path,
+                files
+                    .iter()
+                    .map(|(name, body)| (name.as_str(), body.as_bytes())),
+            )
         } else {
             write_folder(&path, &files)
         };
@@ -149,18 +138,6 @@ fn write_folder(path: &Path, files: &Files) -> Result<()> {
         let _ = fs::remove_dir_all(path);
         return Err(error.into());
     }
-    Ok(())
-}
-
-fn write_archive(path: &Path, files: &Files) -> Result<()> {
-    let mut temp = NamedTempFile::new_in(path.parent().expect("project has parent"))?;
-    let mut zip = ZipWriter::new(temp.as_file_mut());
-    for (name, text) in files {
-        zip.start_file(name, SimpleFileOptions::default())?;
-        zip.write_all(text.as_bytes())?;
-    }
-    zip.finish()?;
-    temp.persist_noclobber(path).map_err(|error| error.error)?;
     Ok(())
 }
 

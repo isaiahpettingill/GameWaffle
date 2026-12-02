@@ -1,12 +1,17 @@
 use png::{BitDepth, ColorType, DeflateCompression, Encoder, Filter};
 use std::collections::{HashMap, hash_map::Entry};
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
 mod aseprite;
 mod audio;
 mod image;
 
-#[wasm_bindgen]
+pub use aseprite::decode_aseprite;
+pub use audio::{encode_stereo_qoa, wav_to_qoa};
+pub use image::decode_png;
+
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     let bytes = width
         .checked_mul(height)

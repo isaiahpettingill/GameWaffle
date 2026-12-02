@@ -1,5 +1,6 @@
 // QOA quantization follows the existing qoa-format encoder.
 // See packaging/dependency-licenses/qoa-format.txt.
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
 const FRAME_SAMPLES: usize = 5120;
@@ -149,7 +150,7 @@ fn quantize(sample: f32) -> i16 {
     (sample * if sample < 0. { 32768. } else { 32767. }).floor() as i16
 }
 
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn encode_stereo_qoa(
     rate: u32,
     left: &[f32],
@@ -172,7 +173,7 @@ pub fn encode_stereo_qoa(
     }))
 }
 
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn wav_to_qoa(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
         return Err("Invalid WAV header".into());
