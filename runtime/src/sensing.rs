@@ -1,16 +1,23 @@
 use super::{Mode, Runtime};
 
 const TILE_TOLERANCE: f32 = 2.0;
+// Resting bodies sink a fraction of a pixel into the floor. Require a real
+// overlap so a shared floor edge does not count as contact with a side face.
+const CONTACT_OVERLAP: f32 = 0.5;
 
 fn spans_overlap(a: [f32; 2], b: [f32; 2]) -> bool {
     a[0] < b[1] && b[0] < a[1]
 }
 
+fn overlaps(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[1].min(b[1]) - a[0].max(b[0])
+}
+
 fn touches(entity: [f32; 4], tile: [f32; 4], side: &str) -> bool {
     let [l, t, r, b] = entity;
     let [tl, tt, tr, tb] = tile;
-    let horizontal = spans_overlap([l, r], [tl, tr]);
-    let vertical = spans_overlap([t, b], [tt, tb]);
+    let horizontal = overlaps([l, r], [tl, tr]) > CONTACT_OVERLAP;
+    let vertical = overlaps([t, b], [tt, tb]) > CONTACT_OVERLAP;
     let close = |left: f32, right: f32| (left - right).abs() <= TILE_TOLERANCE;
     match side {
         "left" => vertical && close(r, tl),
@@ -85,9 +92,12 @@ impl Runtime {
         let room = &self.game.rooms[&self.room];
         let matches = |mark: &super::model::TileMark| {
             if by_kind {
-                tile_mode(mark.mode, filter)
+                // Sensors and solid bodies both own a collision shape. Decorative
+                // tiles stay queryable by kind, but everything else must be a
+                // real tile body so visual layers never register as contact.
+                filter == "decorative" || (mark.mode != Mode::None && tile_mode(mark.mode, filter))
             } else {
-                mark.tile == filter
+                mark.mode != Mode::None && mark.tile == filter
             }
         };
         let size = room.size;

@@ -29,6 +29,23 @@ export function tileAssetTitle(name,tag) {
   return label?name+' · '+label:name;
 }
 
+export function setMidiSoundFont(project,path,soundFont) {
+  if(typeof soundFont!=='string'||!/\.sf2$/i.test(soundFont))
+    throw Error('Choose an imported SoundFont for this MIDI track');
+  let changed=false;
+  for(const [id,value] of Object.entries(project.audio??{})){
+    if(source(value)!==path)continue;
+    if(typeof value==='string'){
+      project.audio[id]={source:value,title:id,soundFont};
+      changed=true;
+    }else if(value.soundFont!==soundFont){
+      value.soundFont=soundFont;
+      changed=true;
+    }
+  }
+  return changed;
+}
+
 const base = path => path.split('/').at(-1).replace(/\.[^.]+$/,'');
 const source = value => typeof value==='string'?value:value.source;
 

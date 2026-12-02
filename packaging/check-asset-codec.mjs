@@ -12,6 +12,7 @@ import {initialTileScript} from '../src/tile-script.mjs';
 import {parseScript} from '../src/wafflescript.mjs';
 import {pack,preparePack} from '../src/pack.mjs';
 import {decodePng} from '../src/png.mjs';
+import {setMidiSoundFont} from '../src/asset-types.mjs';
 
 function pngChunk(type,data) {
   const bytes=Buffer.alloc(12+data.length);
@@ -234,6 +235,14 @@ assert.notDeepEqual((await compile(secondSource)).audio.profile.data,sameAudio.d
 project.audio.profile.compress=false;
 assert.deepEqual((await compile(firstSource)).audio.profile,{format:'wav',data:firstSource});
 
+const music={audio:{theme:{source:'assets/audio/theme.mid',title:'Theme',soundFont:'assets/audio/old.sf2'},
+  legacy:'assets/audio/theme.mid'}};
+assert.equal(setMidiSoundFont(music,'assets/audio/theme.mid','assets/audio/new.sf2'),true);
+assert.equal(music.audio.theme.soundFont,'assets/audio/new.sf2');
+assert.deepEqual(music.audio.legacy,{source:'assets/audio/theme.mid',title:'legacy',soundFont:'assets/audio/new.sf2'});
+assert.equal(setMidiSoundFont(music,'assets/audio/theme.mid','assets/audio/new.sf2'),false);
+assert.throws(()=>setMidiSoundFont(music,'assets/audio/theme.mid','assets/audio/new.wav'),/SoundFont/);
+
 const both=preparePack(game);
 const gameBytes=both(false),editorBytes=both(true);
 assert.deepEqual(gameBytes,pack(game));
@@ -243,4 +252,4 @@ assert.deepEqual(media.tilePreviews,game.tilePreviews);
 assert.deepEqual(media.spritePreviews,game.spritePreviews);
 assert.equal(unpack(gameBytes).tilePreviews,undefined);
 assert.deepEqual(both(false),gameBytes);
-console.log('Passed image decoding, WAV and QOA compatibility, audio caching, and shared cartridge packing');
+console.log('Passed image decoding, WAV and QOA compatibility, audio caching, MIDI SoundFont changes, and shared cartridge packing');

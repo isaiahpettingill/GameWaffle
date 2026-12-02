@@ -9,7 +9,7 @@
   import PagedList from './PagedList.svelte';
   import AssetLibrary from './AssetLibrary.svelte';
   import ShaderWorkspace from './ShaderWorkspace.svelte';
-  import {editableArtFile,tileAssetTitle} from '../src/asset-types.mjs';
+  import {editableArtFile,setMidiSoundFont,tileAssetTitle} from '../src/asset-types.mjs';
   import {resolveTileTag,tileTagName} from '../src/tile-tag.mjs';
   let projectPath=$state(''),filter=$state(''),instanceFilter=$state('');
   import Sections from './Sections.svelte';
@@ -1083,11 +1083,13 @@
     status=message;
     return result;
   }
-  function editLibraryAsset(asset,{name,tags}){
-    if(name===asset.name&&JSON.stringify(tags)===JSON.stringify(asset.tags))return;
+  function editLibraryAsset(asset,{name,tags,soundFont}){
+    const renamed=name!==asset.name,retagged=JSON.stringify(tags)!==JSON.stringify(asset.tags);
+    const remixed=soundFont!==undefined&&setMidiSoundFont(project,asset.path,soundFont);
+    if(!renamed&&!retagged&&!remixed)return;
     const info=(project.assetInfo??={})[asset.path]??={kind:asset.kind};
     Object.assign(info,{name,tags});
-    if(name!==asset.name)for(const link of asset.linked){
+    if(renamed)for(const link of asset.linked){
       const collection={shader:'shaders',sprite:'sprites',tile:'tiles',font:'bitfonts',sound:'audio'}[link.kind];
       if(!collection)continue;
       const object=project[collection]?.[link.id];

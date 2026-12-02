@@ -3,6 +3,7 @@ import {decodeSave} from '../src/save.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {compileProject} from '../src/compiler.mjs';
+import {compileScript} from '../src/script.mjs';
 import {pack} from '../src/pack.mjs';
 import {reporters} from '../src/schema.mjs';
 import {formatScript,parseScript} from '../src/wafflescript.mjs';
@@ -19,7 +20,7 @@ const project={name:'Sensing checks',start:'yard',tileSize:24,
     paint:{...demo.tiles.stone,physics:{mode:'static'}},
   },
   rooms:{yard:{cols:20,rows:12,entities:[{sprite:'hero',name:'Hero',player:0,x:104,y:112}],
-    layers:[{collidable:true,cells:[[4,5,'stone',0],[5,5,'ladder',0]]},{cells:[[4,5,'paint',0]]}]}},
+    layers:[{collidable:true,cells:[[4,5,'stone',0],[5,5,'ladder',0]]},{cells:[[3,4,'paint',0],[4,5,'paint',0]]}]}},
 };
 const game=parseScript(`on game startup
   set_display_resolution(128, 96)
@@ -46,6 +47,8 @@ const actor=parseScript(`on tick
   flag.stone = tile.touching(entity.id, "stone", "top")
   flag.wrong_side = tile.touching(entity.id, "stone", "bottom")
   flag.decor = tile.touching_kind(entity.id, "decorative", "any")
+  flag.paint = tile.touching(entity.id, "paint", "left")
+  flag.any_left = tile.touching_kind(entity.id, "any", "left")
   flag.ladder = tile.touching_kind(entity.id, "ladder", "any")
   global.modulus = math.mod(-5, 3)
   global.remainder = -5 % 3
@@ -148,6 +151,8 @@ assert.equal(flags.includes('room_edge'),false);
 assert.equal(flags.includes('stone'),true);
 assert.equal(flags.includes('wrong_side'),false);
 assert.equal(flags.includes('decor'),true);
+assert.equal(flags.includes('paint'),false);
+assert.equal(flags.includes('any_left'),false);
 assert.equal(flags.includes('ladder'),false);
 for(const [key,value] of Object.entries({modulus:1,remainder:-2,clamped:4,'real.mixed':20,'real.hypotenuse':5,'real.root':3,integer_part:7,length:3,found:3,missing:0}))
   assert.equal(Number(globals[key]??0),value,key);
@@ -193,6 +198,61 @@ adaptiveRuntime.set_camera_window(1920,1080,false);
 assert.deepEqual(decodeFrame(adaptiveRuntime.snapshot()).viewport,cameraBeforeFullscreen);
 adaptiveRuntime.free();
 console.log('Passed viewport geometry, tile contact, Unicode text, numeric reporters, saved random state, and shared Blockly reporter conversion');
+
+const groundProject={name:'Ground contact',start:'yard',tileSize:24,
+  sprites:{walker:{...demo.sprites.maker,width:20,height:20,collider:'box',script:undefined,projectile:undefined,physics:{mode:'dynamic',density:1}}},
+  tiles:{stone:{...demo.tiles.stone,physics:{mode:'static'}}},
+  rooms:{yard:{cols:8,rows:8,entities:[{sprite:'walker',name:'Walker',x:84,y:100}],
+    layers:[{collidable:true,cells:Array.from({length:8},(_,x)=>[x,5,'stone',0])}]}}};
+const groundScript=parseScript(`on tick
+  flag.left = tile.touching_kind(entity.id, "solid", "left")
+  flag.right = tile.touching_kind(entity.id, "solid", "right")
+  flag.standing = tile.touching_kind(entity.id, "solid", "top")
+end`);
+const groundCart=await compileProject('demo',{project:groundProject,scripts:new Map([['walker',groundScript]])});
+const groundRuntime=Runtime.from_cartridge(pack(groundCart));
+for(let i=0;i<120;i++)groundRuntime.step_buttons(0);
+const groundFlags=decodeSave(groundRuntime.save_game()).flags;
+assert.deepEqual(groundFlags,['standing']);
+groundRuntime.free();
+console.log('Passed resting body is not side-touching the floor');
+
+const fallProject={name:'Fall event',start:'yard',tileSize:24,
+  sprites:{faller:{...demo.sprites.maker,width:12,height:12,collider:'box',script:undefined,projectile:undefined,physics:{mode:'none'}}},
+  rooms:{yard:{cols:8,rows:8,entities:[{sprite:'faller',name:'Faller',x:96,y:24}]}}};
+const fallScript=parseScript(`on tick
+  velocity(0, 16)
+end
+on fall
+  flag.fell = true
+end
+on destroy
+  flag.destroyed = true
+end`);
+const exitProject={name:'Fall exit',start:'top',tileSize:24,
+  sprites:{faller:fallProject.sprites.faller},
+  rooms:{top:{cols:8,rows:8,entities:[{sprite:'faller',name:'Faller',player:0,x:96,y:24}],
+    exits:{down:{mode:'fixed',targets:['bottom']}}},bottom:{cols:8,rows:40,entities:[]}}};
+assert.deepEqual(parseScript(formatScript(fallScript)),fallScript);
+assert.throws(()=>compileScript(parseScript('on fall\n  wait(1)\nend'),{},undefined,{roomScript:true}),/entity script/);
+const fallCart=await compileProject('demo',{project:fallProject,scripts:new Map([['faller',fallScript]])});
+assert.equal(fallCart.runtimeAbi,36);
+const fallRuntime=Runtime.from_cartridge(pack(fallCart));
+for(let i=0;i<200;i++)fallRuntime.step_buttons(0);
+assert.deepEqual(decodeSave(fallRuntime.save_game()).flags,['destroyed','fell']);
+fallRuntime.free();
+const exitCart=await compileProject('demo',{project:exitProject,scripts:new Map([['faller',fallScript]])});
+const exitRuntime=Runtime.from_cartridge(pack(exitCart));
+let exited=false;
+for(let i=0;i<200&&!exited;i++){
+  exitRuntime.step_buttons(0);
+  const state=decodeSave(exitRuntime.save_game());
+  exited=state.room==='bottom';
+  if(exited)assert.equal(state.flags.includes('fell'),false,'A downward room exit suppresses the fall event');
+}
+assert.equal(exited,true);
+exitRuntime.free();
+console.log('Passed fall-off-map event runs before default removal and yields to room exits');
 
 const normalScript=parseScript(`on tick
   global_real.sample = math.random_normal(7, 2)

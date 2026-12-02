@@ -13,6 +13,8 @@
   let sortBy=$state('name'), descending=$state(false), page=$state(0), details=$state.raw(null), destinations=$state.raw(null);
   let picker=$state(), dragging=$state(false), queue=$state.raw([]), file=$state.raw(null);
   let soundFontPicker=$state(),soundFontFile=$state.raw(null);
+  let editSoundFontPicker=$state(),editSoundFontFile=$state.raw(null),editSoundFont=$state('');
+  let detailsError=$state(''),detailsSaving=$state(false);
   let suggestedKind='',chooseMidi=false;
   let name=$state(''), tags=$state([]), kind=$state(''), error=$state(''), saving=$state(false);
   let editName=$state(''), editTags=$state([]);
@@ -39,6 +41,8 @@
   const choices=$derived(file?uploadKinds(file.name):[]);
   const soundFonts=$derived(catalog.filter(asset=>asset.kind==='soundfont').map(asset=>({value:asset.path,label:asset.name})));
   const midi=$derived(/\.midi?$/i.test(file?.name??''));
+  const detailsAudio=$derived(details?.linked.find(link=>link.kind==='sound'&&project.audio?.[link.id]));
+  const detailsMidi=$derived(/\.midi?$/i.test(details?.path??'')&&Boolean(detailsAudio));
   const sheet=$derived(kind==='font'&&/\.png$/i.test(file?.name??''));
   const accept=$derived(shadersOnly?'.spv,.spirv':undefined);
   const searchLabel=$derived(shadersOnly?'Search shaders':'Search assets');
@@ -129,17 +133,41 @@
     if(!/\.sf2$/i.test(selected.name)){error='Choose a SoundFont with the .sf2 extension.';return;}
     error='';soundFontFile=selected;soundFont='';
   }
+  function chooseEditSoundFont(input){
+    const selected=input.files[0];
+    input.value='';
+    if(!selected)return;
+    if(!/\.sf2$/i.test(selected.name)){detailsError='Choose a SoundFont with the .sf2 extension.';return;}
+    detailsError='';editSoundFontFile=selected;
+  }
   export function select(path) {
     query='';tag='';selected=path;
   }
   function edit(asset){
     editName=asset.name;editTags=[...asset.tags];details=asset;
+    const audio=asset.linked.find(link=>link.kind==='sound'&&project.audio?.[link.id]);
+    const config=audio?project.audio[audio.id]:undefined;
+    editSoundFont=typeof config?.soundFont==='string'?config.soundFont:'';
+    editSoundFontFile=null;detailsError='';
   }
-  function applyMetadata(event){
+  async function applyMetadata(event){
     event.preventDefault();
-    if(!editName.trim())return;
-    onEdit(details,{name:editName.trim(),tags:tagList(editTags)});
-    details=null;
+    if(!editName.trim()||detailsSaving)return;
+    detailsSaving=true;detailsError='';
+    try{
+      let soundFont;
+      if(detailsMidi){
+        soundFont=editSoundFont;
+        if(editSoundFontFile){
+          const font=editSoundFontFile;
+          soundFont=await onUpload({kind:'soundfont',filename:font.name,name:font.name.slice(0,-4).trim()||'SoundFont',
+            data:new Uint8Array(await font.arrayBuffer())});
+          editSoundFontFile=null;
+        }
+      }
+      await onEdit(details,{name:editName.trim(),tags:tagList(editTags),...(detailsMidi?{soundFont}:{})});
+      details=null;
+    }catch(err){detailsError=err.message;}finally{detailsSaving=false;}
   }
   function changeSort(field){
     if(sortBy===field)descending=!descending;
@@ -172,7 +200,7 @@
     <button type="button" class="icon-button asset-actions" aria-label={'Open '+asset.name+' in default editor'} title="Open in default editor"
       onclick={()=>onEditSource(asset.path)}><ExternalLink size={16}/></button>
   {/if}
-  <button type="button" class="icon-button asset-actions" aria-label={'Edit details for '+asset.name} title="Edit name and tags" onclick={()=>edit(asset)}>
+  <button type="button" class="icon-button asset-actions" aria-label={'Edit details for '+asset.name} title="Edit asset details" onclick={()=>edit(asset)}>
     <Ellipsis size={17}/>
   </button>
 {/snippet}
@@ -274,14 +302,27 @@
 </section>
 
 {#if details}
-  <Modal title="Asset details" onClose={()=>details=null}>
+  <Modal title="Asset details" busy={detailsSaving} onClose={()=>details=null}>
     <form onsubmit={applyMetadata}>
       <div class="metadata-heading">
         {@render thumbnail(details)}
         <small class="file-path">{details.path}</small>
       </div>
-      <label>Name<input aria-label="Asset name" bind:value={editName} maxlength="100" required></label>
-      <TagInput value={editTags} onChange={value=>editTags=value}/>
+      <label>Name<input aria-label="Asset name" bind:value={editName} maxlength="100" required disabled={detailsSaving}></label>
+      <TagInput value={editTags} onChange={value=>editTags=value} disabled={detailsSaving}/>
+      {#if detailsMidi}
+        <h3>MIDI SoundFont</h3>
+        {#if soundFonts.length}
+          <SearchSelect label="SoundFont" value={editSoundFont} options={soundFonts} disabled={detailsSaving}
+            onChange={value=>{editSoundFont=value;editSoundFontFile=null;}}/>
+        {/if}
+        <div class="row">
+          <button type="button" disabled={detailsSaving} onclick={()=>editSoundFontPicker.click()}>Choose SF2 file…</button>
+          {#if editSoundFontFile}<small>{editSoundFontFile.name}</small>{/if}
+          <input hidden type="file" aria-label="Replacement SF2 SoundFont file" bind:this={editSoundFontPicker}
+            onchange={event=>chooseEditSoundFont(event.currentTarget)}>
+        </div>
+      {/if}
       {#if shader}
         <h3>Shader parameters</h3>
         <dl class="uniforms">
@@ -290,8 +331,9 @@
           {:else}<dd>No uniforms</dd>{/each}
         </dl>
       {/if}
-      <div class="dialog-actions"><button type="button" onclick={()=>details=null}>Cancel</button>
-        <button class="primary" disabled={!editName.trim()}>Save details</button></div>
+      {#if detailsError}<p class="error" role="alert">{detailsError}</p>{/if}
+      <div class="dialog-actions"><button type="button" disabled={detailsSaving} onclick={()=>details=null}>Cancel</button>
+        <button class="primary" disabled={detailsSaving||!editName.trim()||detailsMidi&&!editSoundFont&&!editSoundFontFile}>Save details</button></div>
     </form>
   </Modal>
 {/if}

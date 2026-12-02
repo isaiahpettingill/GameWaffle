@@ -582,6 +582,17 @@ Use **Play animation once** for a clip that should stop on its last frame.
 The completion event also fires when a finite clip reaches the end of its
 configured repeats.
 
+## Falling off the map
+
+Use **On fall of map** in a sprite script. It runs when the sprite passes below the room and no downward room transition covers its position. For a player, a downward room exit takes priority and the event does not run. After the event, players without a custom respawn rule return to their spawn and other sprites are removed, which also runs **When I am destroyed**. Use the event for effects, score changes, or cleanup before the default behavior.
+
+```ruby
+on fall
+  sound("hit")
+  burst("dust", 8)
+end
+```
+
 ## Respawn rules
 
 Scripted spawns are created in batches across ticks. When the spawn queue is full, the requesting script yields and retries. A room transition clears spawns queued for the room you left. Under load, cloning can also yield. The clone handle is available when the next statement runs.

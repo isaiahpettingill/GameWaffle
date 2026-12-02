@@ -58,9 +58,9 @@ const commandStyles = {release_camera:'camera',fire:'combat',break_entity:'comba
 const eventLabels = {
   start:'room starts', game_startup:'game starts', use_item:'an item is used', restored:'a save loads', tick:'every tick',
   a:'A is pressed', b:'B is pressed', x:'X is pressed', menu:'Start is pressed',
-  begin_contact:'contact begins', end_contact:'contact ends', damage:'I take damage', destroy:'I am destroyed', animation_finished:'animation finishes', menu_selected:'a menu closes',
+  begin_contact:'contact begins', end_contact:'contact ends', damage:'I take damage', destroy:'I am destroyed', fall:'I fall off the map', animation_finished:'animation finishes', menu_selected:'a menu closes',
 };
-const worldEvents = Events.filter(id=>!['init','tick','game_startup','clone_start'].includes(id));
+const worldEvents = Events.filter(id=>!['init','tick','game_startup','clone_start','fall'].includes(id));
 const roomEvents = ['start','restored','menu_selected','use_item',...buttons.slice(4)];
 const tileEvents = worldEvents;
 const eventBlock = 'waffle_event', worldHat = 'waffle_world_event', roomHat='waffle_room_event', inputHat = 'waffle_input_event', receivedHat='waffle_received_event';
@@ -133,6 +133,7 @@ Blockly.defineBlocksWithJsonArray([
   ...Object.keys(messageInputs).map(id=>blockDefinition(id,true)),
   ...Object.values(logic).filter(spec=>!['waffle_call','waffle_function_call','waffle_param'].includes(spec.type)),
   {type:'waffle_tick',message0:'On tick',nextStatement:'waffle',style:'events',tooltip:'Run this stack on each simulation tick.'},
+  {type:'waffle_fall',message0:'On fall of map',nextStatement:'waffle',style:'events',tooltip:'Run this stack when the sprite falls below the room and there is no room transition below.'},
   {type:'waffle_init',message0:'On init',nextStatement:initConnections,style:'events'},
   {type:'waffle_clone_start',message0:'When cloned',nextStatement:'waffle',style:'events'},
   {type:'waffle_game_startup',message0:'On game startup',nextStatement:initConnections,style:'events'},
@@ -531,7 +532,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
         block('scroll_course',{direction:'right'},{speed:36}),block('scroll_section')]:[]),
       block('tick'),block('timer'),block('received_event'),
       block(isTile?'tile_event':isRoom?'room_event':'world_event',{event:isTile?'begin_contact':'start'}),
-      ...(!isRoom&&!isTile?[block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
+      ...(!isRoom&&!isGame&&!isTile?[block('fall'),block('clone_start')]:[])]),block('event_sender'),block('event_entity')],
     control:[{...block('if',null,{condition:false}),extraState:{otherwise:false}},block('match'),block('let',null,{value:0}),block('param',{name:'value'}),
       block('for_range',{name:'i'},{first:1,last:10,step:1}),block('repeat',null,{times:5}),block('while',null,{condition:false}),block('wait_seconds',null,{seconds:1}),block('wait',null,{ticks:1}),
       ...controlTransfers.map(id=>block(id))],
@@ -795,7 +796,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     for(const [key,values] of Object.entries(known))data[key]=[...new Set([...(currentReferences[key]??[]),...values])].sort();
   }
   const blockToolbox=workspace.getToolbox();
-  const roots=new Set([eventBlock,worldHat,roomHat,tileHat,timerHat,inputHat,receivedHat,'waffle_tick','waffle_init','waffle_game_startup','waffle_use','waffle_proc','waffle_fn']);
+  const roots=new Set([eventBlock,worldHat,roomHat,tileHat,timerHat,inputHat,receivedHat,'waffle_tick','waffle_fall','waffle_init','waffle_game_startup','waffle_use','waffle_proc','waffle_fn']);
   const activeRoot=block=>declaresConstant(block)||block.type==='waffle_type_decl'||block.type==='waffle_clone_start'&&!data.roomScript&&!data.tileScript||
     data.gameScript&&(block.type==='waffle_declare'||block.type===legacyResourceDeclaration||collectionRoots.has(block.type)||configRoots.has(block.type)||block.type===controllerHat)||roots.has(block.type)&&(block.type!==receivedHat||block.getFieldValue('event'));
   let projectKeys=keys;
@@ -968,7 +969,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           return {type:controllerHat,id:event,...(position?{x:position[0],y:position[1]}:{}),fields:{edge,player},...(next?{next:{block:next}}:{})};
         }
         const input=inputEvent(event),received=receivedEvent(event),timer=timerEvent(event),[edge,action]=event.split('.');
-        return {type:timer?timerHat:received?receivedHat:input?inputHat:event==='tick'?'waffle_tick':event==='init'?'waffle_init':event==='game_startup'?'waffle_game_startup':data.tileScript&&tileEvents.includes(event)?tileHat:data.roomScript&&roomEvents.includes(event)?roomHat:worldEvents.includes(event)?worldHat:eventBlock,
+        return {type:timer?timerHat:received?receivedHat:input?inputHat:event==='tick'?'waffle_tick':event==='fall'?'waffle_fall':event==='init'?'waffle_init':event==='game_startup'?'waffle_game_startup':data.tileScript&&tileEvents.includes(event)?tileHat:data.roomScript&&roomEvents.includes(event)?roomHat:worldEvents.includes(event)?worldHat:eventBlock,
           id:event,...(position?{x:position[0],y:position[1]}:{}),fields:timer?{mode:edge,seconds:Number(action)/60}:received?{event:action}:input?{edge,action}:['tick','init','game_startup'].includes(event)?{}:{event},...(next ? {next:{block:next}} : {})};
       });
       const add=(key,data)=>{
@@ -1229,7 +1230,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         continue;
       }
       const event = hat.type==='waffle_clone_start'?'clone_start':hat.type===controllerHat?hat.getFieldValue('edge')+'.'+hat.getFieldValue('player'):
-        hat.type===timerHat?hat.getFieldValue('mode')+'.'+Math.round(hat.getFieldValue('seconds')*60):hat.type===receivedHat?'received.'+hat.getFieldValue('event'):hat.type==='waffle_tick'?'tick':hat.type==='waffle_init'?'init':hat.type==='waffle_game_startup'?'game_startup':hat.type===inputHat?hat.getFieldValue('edge')+'.'+hat.getFieldValue('action'):hat.getFieldValue('event');
+        hat.type===timerHat?hat.getFieldValue('mode')+'.'+Math.round(hat.getFieldValue('seconds')*60):hat.type===receivedHat?'received.'+hat.getFieldValue('event'):hat.type==='waffle_tick'?'tick':hat.type==='waffle_fall'?'fall':hat.type==='waffle_init'?'init':hat.type==='waffle_game_startup'?'game_startup':hat.type===inputHat?hat.getFieldValue('edge')+'.'+hat.getFieldValue('action'):hat.getFieldValue('event');
       if (Object.hasOwn(events,event)) throw Error(`Use one stack for “${eventLabels[event]??event}”`);
       const p = hat.getRelativeToSurfaceXY();
       layout[event] = [p.x,p.y];

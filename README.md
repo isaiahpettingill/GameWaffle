@@ -131,7 +131,7 @@ For a linear ramp, call `set_gradient_axis(x1, y1, x2, y2)` and `set_gradient_st
 
 Drop files onto **Assets** or choose **Load asset**. Studio routes each file to its asset folder. For an Aseprite or PNG file, choose a sprite, tileset, bitfont, background, cover, or source image. The prompt shows the relevant import options. PNG fonts expose the glyph grid, and MIDI tracks use an imported SF2 SoundFont.
 
-Select an asset to rename it or edit its tags. Renaming updates the display name and keeps existing script and room references. Use the search, type, and tag filters to find assets.
+Select an asset to rename it, edit its tags, or change the SoundFont used by a MIDI track. Renaming updates the display name and keeps existing script and room references. Use the search, type, and tag filters to find assets.
 
 ## Prepare assets and scripts
 
@@ -504,7 +504,7 @@ end
 
 Each Aseprite tile tag has a script shared by all of its visual variants, including mirrors and rotations. A tag marked `:animated:` seeds an animation command. Add `:inert:` to draw a tile without a physics body, sensor, or fluid effect. Tile scripts can select a frame, advance frames, and set playback. Tiles with physics can also change friction and respond to contact. **Every** and **After** timers take seconds.
 
-Choose **Import MIDI…** in **Assets** and select a `.mid` or `.midi` file. Then choose a project SoundFont or use **Choose SF2 file…** to load one from disk. Studio renders the MIDI track with RustySynth when building the cartridge. Room music and ambience blocks use the same audio picker for MIDI, WAV, Ogg Vorbis, and Opus sources. Use the **Drawing** blocks to set fill and stroke and draw shapes in room or HUD coordinates.
+Choose **Import MIDI…** in **Assets** and select a `.mid` or `.midi` file. Then choose a project SoundFont or use **Choose SF2 file…** to load one from disk. Studio renders the MIDI track with RustySynth when building the cartridge. To change the SoundFont later, open the MIDI asset's **Edit details** dialog and choose another project SoundFont or load a new SF2 file. Room music and ambience blocks use the same audio picker for MIDI, WAV, Ogg Vorbis, and Opus sources. Use the **Drawing** blocks to set fill and stroke and draw shapes in room or HUD coordinates.
 
 ## Collections
 

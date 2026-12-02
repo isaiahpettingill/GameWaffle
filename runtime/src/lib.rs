@@ -1907,6 +1907,7 @@ impl Runtime {
                 && exit.flag.as_ref().is_none_or(|flag| self.flag(flag) == exit.when)
         });
         let auto_scroll = self.scroll_geometry().is_some();
+        let mut fallen = Vec::new();
         for actor in self.actors.values_mut().filter(|a| a.active()) {
             if let Some(body) = actor.body {
                 let body = self.world.body(body);
@@ -1917,11 +1918,16 @@ impl Runtime {
             }
             if actor.p.y > height + PPM * 4.0 && !(actor.player.is_some()
                 && (auto_scroll || down_exit.is_some_and(|exit| exit.includes(actor.p.x)))) {
-                if actor.uses_default_player_respawn() {
-                    actor.teleport(&mut self.world, actor.spawn);
-                } else {
-                    actions.push(Action::Remove(actor.id));
-                }
+                fallen.push(actor.id);
+            }
+        }
+        for id in fallen {
+            self.run(id, "fall", &inputs, &mut actions);
+            let Some(actor) = self.actors.get_mut(&id) else { continue; };
+            if actor.uses_default_player_respawn() {
+                actor.teleport(&mut self.world, actor.spawn);
+            } else {
+                actions.push(Action::Remove(id));
             }
         }
         let mut contacts = std::mem::take(&mut self.contacts.events);

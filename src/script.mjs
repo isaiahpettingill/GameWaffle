@@ -162,7 +162,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
   try {
   let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
   let requiresAbi30=false,requiresAbi31=false,requiresAbi32=false,requiresAbi33=false;
-  let requiresAbi34=false,requiresAbi35=false;
+  let requiresAbi34=false,requiresAbi35=false,requiresAbi36=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -175,6 +175,10 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
       if(event.endsWith('.1'))requiresAbi18=true;
     }
     if(timerEvent(event))requiresAbi12=true;
+    if(event==='fall'){
+      if(registry&&(registry.roomScript||registry.tileScript||registry.gameScript))throw Error('Use On fall of map in an entity script');
+      requiresAbi36=true;
+    }
     if(event==='game_startup'&&registry&&!registry.gameScript)throw Error('Use On game startup in the Game script');
     if(event==='clone_start'){
       if(registry&&(registry.roomScript||registry.tileScript))throw Error('Use When cloned in an entity script');
@@ -913,6 +917,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, requiresAbi34, requiresAbi35, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, requiresAbi34, requiresAbi35, requiresAbi36, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }
