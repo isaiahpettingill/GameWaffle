@@ -1,0 +1,151 @@
+//! Read the source formats accepted by Studio, preserving workspace layout separately.
+
+use crate::{
+    project::{Error, ProjectStore},
+    script::parse_script,
+};
+use serde_json::Value;
+use std::{io, path::Path};
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub struct Source {
+    pub path: String,
+    pub unit: Value,
+    pub text: Option<String>,
+    pub layout: Option<Value>,
+}
+
+pub fn read_script(
+    store: &ProjectStore,
+    preferred: &str,
+    fallback: Option<&str>,
+) -> Result<Option<Source>> {
+    for path in std::iter::once(preferred).chain(fallback) {
+        let bytes = match store.read(path) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        return decode(path, &bytes)
+            .map(Some)
+            .map_err(|error| format!("{path}: {error}").into());
+    }
+    Ok(None)
+}
+
+fn decode(path: &str, bytes: &[u8]) -> Result<Source> {
+    let ext = Path::new(path).extension().and_then(|ext| ext.to_str());
+    let (mut unit, text, layout) = if ext == Some("ws") {
+        let text = std::str::from_utf8(bytes)?;
+        let mut layout = None;
+        let mut source = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            if let Some(data) = line.strip_prefix("#@layout ") {
+                if let Ok(value) = serde_json::from_str(data.trim_end_matches(['\r', '\n'])) {
+                    layout = Some(value);
+                }
+            } else {
+                source.push_str(line);
+            }
+        }
+        let unit = parse_script(&source).map_err(|error| {
+            let line = source
+                .encode_utf16()
+                .take(error.span.start)
+                .filter(|&unit| unit == u16::from(b'\n'))
+                .count()
+                + 1;
+            format!("line {line}: {error}")
+        })?;
+        (unit, Some(source), layout)
+    } else if ext == Some("json5") {
+        let unit = json5::from_str(std::str::from_utf8(bytes)?)?;
+        (unit, None, None)
+    } else {
+        let unit = ciborium::from_reader(bytes)?;
+        (unit, None, None)
+    };
+    let fields = unit.as_object_mut().ok_or("Expected a script object")?;
+    let text = if ext == Some("json5") {
+        fields.remove("source");
+        None
+    } else {
+        text.or_else(|| {
+            fields
+                .remove("source")
+                .and_then(|source| source.as_str().map(str::to_owned))
+        })
+    };
+    let layout = layout.or_else(|| fields.remove("layout"));
+    Ok(Source {
+        path: path.into(),
+        unit,
+        text,
+        layout,
+    })
+}
+
+/// Encode a text-based script with its optional Blockly coordinates.
+pub fn text_with_layout(source: &str, layout: Option<&Value>) -> Result<String> {
+    let mut output: String = source
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("#@layout "))
+        .collect();
+    if let Some(layout) =
+        layout.filter(|value| value.as_object().is_some_and(|layout| !layout.is_empty()))
+    {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str("#@layout ");
+        output.push_str(&serde_json::to_string(layout)?);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn retains_layout_and_falls_back_to_existing_scripts() {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("project.json"), "{}").unwrap();
+        let store = ProjectStore::open(workspace.path()).unwrap();
+        let text = "on tick\nend\n";
+        let layout = json!({"tick":[10,20]});
+        let encoded = text_with_layout(text, Some(&layout)).unwrap();
+        fs::write(workspace.path().join("room.ws"), encoded).unwrap();
+        let script = read_script(&store, "new.ws", Some("room.ws"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(script.path, "room.ws");
+        assert_eq!(script.text.as_deref(), Some(text));
+        assert_eq!(script.layout, Some(layout));
+        assert!(script.unit["events"]["tick"].is_array());
+    }
+
+    #[test]
+    fn reads_json5_and_cbor_authoring_formats() {
+        let source = decode("room.json5", b"{events: { tick: [], }, source: 'stale'}").unwrap();
+        assert_eq!(source.unit, json!({"events":{"tick":[]}}));
+        assert!(source.text.is_none());
+
+        let input = json!({"events": {"tick":[]}, "source":"on tick\nend\n"});
+        let mut data = Vec::new();
+        ciborium::into_writer(&input, &mut data).unwrap();
+        let source = decode("room.cbor", &data).unwrap();
+        assert!(source.text.is_some());
+        assert!(source.unit["events"]["tick"].is_array());
+    }
+}

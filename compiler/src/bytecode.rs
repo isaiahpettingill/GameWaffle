@@ -1,6 +1,9 @@
 //! Bytecode emission for the native WaffleScript compiler.
 
-use crate::expression::variable_name;
+use crate::{
+    expression::variable_name,
+    initial::{Initial, Scope, extract},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::OnceLock};
@@ -205,12 +208,25 @@ pub fn compile_linked_events(
     modules: &Object,
     pixel_units: bool,
 ) -> Result<MapPrograms> {
+    Ok(compile_with_scope(script, modules, pixel_units, None)?.events)
+}
+
+pub struct CompiledScript {
+    pub events: MapPrograms,
+    pub initial: Initial,
+}
+
+pub fn compile_with_scope(
+    script: &Value,
+    modules: &Object,
+    pixel_units: bool,
+    scope: Option<Scope>,
+) -> Result<CompiledScript> {
     let mut programs = MapPrograms::new();
-    let Some(events) = script["events"].as_object() else {
-        return Ok(programs);
-    };
+    let empty = Map::new();
+    let (events, initial) = extract(script["events"].as_object().unwrap_or(&empty), scope)?;
     let mut total_nodes = 0;
-    for (event, body) in events {
+    for (event, body) in events.iter() {
         let mut compiler = Emitter {
             program: Program::default(),
             unit: script,
@@ -232,7 +248,10 @@ pub fn compile_linked_events(
             programs.insert(event.clone(), compiler.program);
         }
     }
-    Ok(programs)
+    Ok(CompiledScript {
+        events: programs,
+        initial,
+    })
 }
 
 pub type MapPrograms = std::collections::BTreeMap<String, Program>;
