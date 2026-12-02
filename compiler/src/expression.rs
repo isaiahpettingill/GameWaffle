@@ -18,7 +18,7 @@ impl fmt::Display for Diagnostic {
 
 impl std::error::Error for Diagnostic {}
 
-type Result<T> = std::result::Result<T, Diagnostic>;
+pub(crate) type Result<T> = std::result::Result<T, Diagnostic>;
 
 pub fn parse_value(source: &str) -> Result<Value> {
     let mut parser = Parser::new(source);
@@ -29,14 +29,14 @@ pub fn parse_value(source: &str) -> Result<Value> {
     Ok(value)
 }
 
-struct Parser<'a> {
-    tokens: Vec<Token<'a>>,
-    cursor: usize,
+pub(crate) struct Parser<'a> {
+    pub(crate) tokens: Vec<Token<'a>>,
+    pub(crate) cursor: usize,
     end: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         Self {
             tokens: lex(source).collect(),
             cursor: 0,
@@ -44,15 +44,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn peek(&self) -> Option<&Token<'a>> {
+    pub(crate) fn peek(&self) -> Option<&Token<'a>> {
         self.tokens.get(self.cursor)
     }
 
-    fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         self.peek().map_or("", |token| token.text)
     }
 
-    fn eat(&mut self, text: &str) -> bool {
+    pub(crate) fn eat(&mut self, text: &str) -> bool {
         if self.text() == text {
             self.cursor += 1;
             true
@@ -61,7 +61,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn need(&mut self, text: &str) -> Result<()> {
+    pub(crate) fn need(&mut self, text: &str) -> Result<()> {
         if self.eat(text) {
             Ok(())
         } else {
@@ -69,7 +69,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn error(&self, message: impl Into<String>) -> Diagnostic {
+    pub(crate) fn error(&self, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
             message: message.into(),
             span: self
@@ -78,7 +78,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expression(&mut self, level: u8, depth: u8) -> Result<Value> {
+    pub(crate) fn expression(&mut self, level: u8, depth: u8) -> Result<Value> {
         if depth >= 128 {
             return Err(self.error("Expression nesting exceeds 128 levels"));
         }
@@ -155,7 +155,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn args(&mut self, depth: u8) -> Result<Vec<Value>> {
+    pub(crate) fn args(&mut self, depth: u8) -> Result<Vec<Value>> {
         self.need("(")?;
         let mut values = Vec::new();
         if !self.eat(")") {
@@ -223,7 +223,7 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
 
-    fn name(&mut self, quoted: bool) -> Result<String> {
+    pub(crate) fn name(&mut self, quoted: bool) -> Result<String> {
         let token = self.text();
         let name = if token.starts_with('`') {
             if !quoted {
@@ -297,7 +297,7 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    fn number(&mut self, negative: bool) -> Result<Value> {
+    pub(crate) fn number(&mut self, negative: bool) -> Result<Value> {
         let token = self
             .peek()
             .filter(|token| token.kind == Kind::Number)
@@ -331,7 +331,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(
         fields
             .into_iter()
@@ -348,7 +348,7 @@ fn ascii_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn variable_name(name: &str) -> bool {
+pub(crate) fn variable_name(name: &str) -> bool {
     name.len() <= 64 && ascii_name(name)
 }
 
