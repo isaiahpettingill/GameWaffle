@@ -1,10 +1,13 @@
 pub mod art;
+pub mod assets;
 pub mod audio;
+pub mod build;
 pub mod bytecode;
 pub mod cartridge;
 pub mod collections;
 pub mod collider;
 pub mod expression;
+pub mod font;
 pub mod game;
 pub mod initial;
 pub mod lexer;
@@ -12,3 +15,4 @@ pub mod modules;
 pub mod project;
 pub mod script;
 pub mod source;
+pub mod world;

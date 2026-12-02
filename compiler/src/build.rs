@@ -1,0 +1,431 @@
+//! Assemble a cartridge from a project on the native compiler path.
+
+use crate::{
+    assets::{self, Assets, Mode, Physics, Sprite},
+    audio::{midi_to_qoa, wav_to_qoa},
+    cartridge,
+    game::GameDeclarations,
+    project::{Error, ProjectStore},
+    world::{Atlas, World},
+};
+use ed25519_dalek::SigningKey;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+type Object = Map<String, Value>;
+const RUNTIME_ABI: u32 = 37;
+
+#[derive(Serialize)]
+pub struct Audio {
+    pub format: String,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Serialize)]
+struct Simulation<'a> {
+    #[serde(flatten)]
+    fields: Object,
+    sprites: &'a BTreeMap<String, Sprite>,
+    rooms: &'a BTreeMap<String, Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Media<'a> {
+    start: &'a str,
+    rooms: &'a BTreeMap<String, Value>,
+    atlases: &'a BTreeMap<String, Atlas>,
+    audio: &'a BTreeMap<String, Audio>,
+    camera: &'a Value,
+    fonts: Object,
+    font_glyphs: &'a BTreeMap<char, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_layout: Option<crate::font::Layout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_fallback_glyphs: Option<&'a BTreeMap<char, usize>>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    minimap: Value,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Card<'a> {
+    name: &'a str,
+    runtime_abi: u32,
+    shareable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locale: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover_art: Option<&'a serde_bytes::Bytes>,
+}
+
+pub fn compile_cartridge(
+    store: &ProjectStore,
+    locale: Option<&str>,
+    key: &SigningKey,
+) -> Result<Vec<u8>> {
+    let manifest = store.read("project.json")?;
+    let project: Value = serde_json::from_slice(&manifest)?;
+    let game = GameDeclarations::load(&project, store)?;
+    if project["shaders"]
+        .as_object()
+        .is_some_and(|entries| !entries.is_empty())
+    {
+        return Err("Custom shaders require the native shader compiler".into());
+    }
+    let mut assets = Assets::compile(&project, store, &game)?;
+    let startup_menu = game
+        .startup
+        .as_ref()
+        .and_then(|script| script.initial.definition.get("startup_menu"))
+        .or_else(|| project.get("startupMenu"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !startup_menu.is_empty()
+        && game
+            .menus
+            .get(startup_menu)
+            .is_none_or(|menu| menu["fullScreen"] != true)
+    {
+        return Err("Choose a full-screen menu for Startup menu screen".into());
+    }
+    let startup = game.startup.as_ref().map(|script| &script.events);
+    if startup.is_some_and(|program| !program.is_empty()) || !startup_menu.is_empty() {
+        let physics = Physics::compile(&Value::Null, Mode::None, None, &game, "Game script")?;
+        let program = startup.cloned().unwrap_or_default();
+        assets
+            .sprites
+            .insert("@game".into(), assets::helper_sprite(physics, program, 1.0));
+    }
+    let world = World::compile(&project, store, &game, &mut assets)?;
+    let audio = compile_audio(&project["audio"], store)?;
+    for (room, view) in &world.views {
+        for id in [view["music"].as_str(), view["ambience"].as_str()]
+            .into_iter()
+            .flatten()
+        {
+            if !id.is_empty() && !audio.contains_key(id) {
+                return Err(format!("Unknown room audio in {room}: {id}").into());
+            }
+        }
+    }
+    let camera = compile_camera(if game.source.is_some() {
+        &Value::Null
+    } else {
+        &project["camera"]
+    })?;
+    let mode = if game.source.is_some() {
+        "off"
+    } else {
+        project["minimap"].as_str().unwrap_or("off")
+    };
+    let minimap = minimap(&world, mode, game.source.is_some())?;
+    let locale = locale.or_else(|| {
+        (!game.localization.default.is_empty()).then_some(game.localization.default.as_str())
+    });
+    let strings = game.localization.strings(locale)?;
+    let menus = localize_menus(&game.menus, &strings);
+    let items = compile_items(&project["items"], &strings)?;
+    let events: Vec<_> = game.events.keys().collect();
+    let collider_mass = game.collider_mass
+        && (assets
+            .sprites
+            .values()
+            .any(|sprite| sprite.physics.mass.is_some())
+            || world
+                .rooms
+                .values()
+                .filter_map(|room| room["entities"].as_array())
+                .flatten()
+                .any(|entity| entity["physics"]["mass"].is_number()));
+    let fields = json!({"start":world.start,"id":game.save_id,"camera":camera,
+        "pixelUnits":game.pixel_units,"colliderMass":collider_mass,"carryPlayers":world.carry_players,
+        "globals":game.legacy_globals,"initialGlobals":game.initial_globals,"flags":game.flags,
+        "events":events,"controls":game.controls,"collections":game.schema.runtime(),
+        "startupMenu":startup_menu,"items":items,"text":strings,"menus":menus,"minimap":mode,
+        "fonts":world.named_fonts.keys().collect::<Vec<_>>()})
+        .as_object_mut().map(std::mem::take).unwrap();
+    let simulation = Simulation {
+        fields,
+        sprites: &assets.sprites,
+        rooms: &world.rooms,
+    };
+    let media = Media {
+        start: &world.start,
+        rooms: &world.views,
+        atlases: &world.atlases,
+        audio: &audio,
+        camera: &camera,
+        fonts: world
+            .named_fonts
+            .iter()
+            .map(|(id, font)| {
+                (
+                    id.clone(),
+                    json!({"layout":font.layout,"glyphs":font.glyphs}),
+                )
+            })
+            .collect(),
+        font_glyphs: &world.font.glyphs,
+        font_layout: world.font.layout,
+        font_fallback_glyphs: world.font_fallback.as_ref().map(|font| &font.glyphs),
+        minimap,
+    };
+    let card = Card {
+        name: &game.name,
+        runtime_abi: RUNTIME_ABI,
+        shareable: project["shareable"] != false,
+        locale,
+        cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),
+    };
+    Ok(cartridge::encode(&card, &simulation, &media, key)?)
+}
+
+fn compile_audio(value: &Value, store: &ProjectStore) -> Result<BTreeMap<String, Audio>> {
+    let mut audio = BTreeMap::new();
+    let Some(values) = value.as_object() else {
+        return Ok(audio);
+    };
+    for (id, config) in values {
+        assets::validate_id(id, "audio")?;
+        let path = config
+            .as_str()
+            .or(config["source"].as_str())
+            .ok_or("Choose a sound asset")?;
+        let kind = Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let data = store.read(path)?;
+        let (format, data) = match kind.as_str() {
+            "wav" if config["compress"] != false => ("qoa".into(), wav_to_qoa(&data)?),
+            "midi" | "mid" => {
+                let path = config["soundFont"]
+                    .as_str()
+                    .filter(|path| path.to_ascii_lowercase().ends_with(".sf2"))
+                    .ok_or_else(|| format!("Choose a SoundFont (.sf2) for {id}"))?;
+                ("qoa".into(), midi_to_qoa(&data, &store.read(path)?)?)
+            }
+            "wav" | "ogg" | "oga" | "opus" | "qoa" => (kind, data.into_owned()),
+            _ => return Err(format!("Unsupported audio format: {kind}").into()),
+        };
+        audio.insert(id.clone(), Audio { format, data });
+    }
+    Ok(audio)
+}
+
+fn localize(label: &str, strings: &Object) -> String {
+    label
+        .strip_prefix("text.")
+        .and_then(|key| strings.get(key))
+        .and_then(Value::as_str)
+        .unwrap_or(label)
+        .into()
+}
+
+fn localize_menus(menus: &Object, strings: &Object) -> Object {
+    menus
+        .iter()
+        .map(|(id, definition)| {
+            let mut menu = definition.clone();
+            menu["title"] = localize(definition["title"].as_str().unwrap(), strings).into();
+            menu["options"] = definition["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|label| Value::from(localize(label.as_str().unwrap(), strings)))
+                .collect();
+            (id.clone(), menu)
+        })
+        .collect()
+}
+
+fn compile_items(items: &Value, strings: &Object) -> Result<Object> {
+    let mut definitions = Map::new();
+    let Some(items) = items.as_object() else {
+        return Ok(definitions);
+    };
+    for (id, value) in items {
+        if !crate::expression::variable_name(id) {
+            return Err(format!("Invalid item ID {id}").into());
+        }
+        let flag = value["flag"].as_str().filter(|flag| !flag.is_empty());
+        if flag.is_some_and(|flag| !crate::expression::variable_name(flag)) {
+            return Err(format!("Invalid item flag {flag:?}").into());
+        }
+        let label = value["label"].as_str().filter(|label| !label.is_empty());
+        if let Some(key) = label.and_then(|label| label.strip_prefix("text."))
+            && !strings.contains_key(key)
+        {
+            return Err(format!("Add text key {key} for item {id}").into());
+        }
+        let label = label.map(|label| localize(label, strings));
+        definitions.insert(
+            id.clone(),
+            json!({"consumable":value["consumable"]==true,"flag":flag,"label":label}),
+        );
+    }
+    Ok(definitions)
+}
+
+fn compile_camera(value: &Value) -> Result<Value> {
+    let field = |name: &str, default, min, max| {
+        if value[name].is_null() {
+            Ok(default)
+        } else {
+            assets::whole(&value[name], min, max, name)
+        }
+    };
+    let mut camera = json!({"min_width":field("min_width",128,128,512)?,"min_height":field("min_height",128,128,512)?,
+        "max_width":field("max_width",512,128,512)?,"max_height":field("max_height",512,128,512)?,
+        "zoom":field("zoom",2,1,8)?});
+    for (min, max) in [("min_width", "max_width"), ("min_height", "max_height")] {
+        if camera[min].as_i64() > camera[max].as_i64() {
+            return Err("Camera minimum exceeds maximum".into());
+        }
+    }
+    if !value["resolution"].is_null() {
+        let Some([width, height]) = value["resolution"].as_array().map(Vec::as_slice) else {
+            return Err("Set the resolution width and height".into());
+        };
+        camera["resolution"] = json!([
+            assets::whole(width, 64, 512, "screen resolution")?,
+            assets::whole(height, 64, 512, "screen resolution")?
+        ]);
+    }
+    Ok(camera)
+}
+
+fn minimap(world: &World, mode: &str, scripted: bool) -> Result<Value> {
+    if !matches!(mode, "off" | "world" | "explored" | "") {
+        return Err("Choose World, Explored, or Off for the minimap".into());
+    }
+    if !scripted && matches!(mode, "off" | "") {
+        return Ok(Value::Null);
+    }
+    let mut links: HashMap<&str, Vec<(&str, i64, i64)>> = world
+        .rooms
+        .keys()
+        .map(|id| (id.as_str(), Vec::new()))
+        .collect();
+    let mut edges = Vec::new();
+    let mut drawn = HashSet::new();
+    for (id, room) in &world.rooms {
+        if let Some(exits) = room["exits"].as_object() {
+            for (edge, route) in exits {
+                let (dx, dy) = match edge.as_str() {
+                    "left" => (-1, 0),
+                    "right" => (1, 0),
+                    "up" => (0, -1),
+                    "down" => (0, 1),
+                    _ => continue,
+                };
+                for target in route["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    links.get_mut(id.as_str()).unwrap().push((target, dx, dy));
+                    links.get_mut(target).unwrap().push((id, -dx, -dy));
+                    let mut pair = [id.as_str(), target];
+                    pair.sort_unstable();
+                    if id != target && drawn.insert(pair) {
+                        edges.push(pair);
+                    }
+                }
+            }
+        }
+    }
+    let mut occupied = HashSet::new();
+    let mut positions = BTreeMap::new();
+    let mut right = 0;
+    for root in std::iter::once(world.start.as_str()).chain(world.rooms.keys().map(String::as_str))
+    {
+        if positions.contains_key(root) {
+            continue;
+        }
+        let root_x = right;
+        occupied.insert((root_x, 0i64));
+        positions.insert(root, (root_x, 0i64));
+        let mut queue = std::collections::VecDeque::from([root]);
+        while let Some(id) = queue.pop_front() {
+            let (x, y) = positions[id];
+            right = right.max(x + 3);
+            for &(target, dx, dy) in &links[id] {
+                if positions.contains_key(target) {
+                    continue;
+                }
+                let (mut x, mut y) = (x + dx, y + dy);
+                let mut n = 0;
+                while occupied.contains(&(x, y)) {
+                    n += 1;
+                    let delta = if n % 2 == 1 { n } else { -n };
+                    if dx != 0 {
+                        y += delta;
+                    } else {
+                        x += delta;
+                    }
+                }
+                occupied.insert((x, y));
+                positions.insert(target, (x, y));
+                queue.push_back(target);
+            }
+        }
+    }
+    let rooms: BTreeMap<_, _> = positions
+        .into_iter()
+        .map(|(id, (x, y))| (id, [x * 4, y * 4, 3, 3]))
+        .collect();
+    Ok(json!({"mode":mode,"rooms":rooms,"edges":edges}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ciborium::value::Value as Cbor;
+    use miniz_oxide::inflate::decompress_to_vec;
+
+    #[test]
+    fn compiles_and_signs_the_demo_from_its_source_project() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo");
+        let store = ProjectStore::open(&root).unwrap();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let bytes = compile_cartridge(&store, None, &key).unwrap();
+        let header =
+            |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let card_end = 22 + header(14);
+        let cbor = decompress_to_vec(&bytes[card_end..card_end + header(6)]).unwrap();
+        let simulation: Cbor = ciborium::from_reader(cbor.as_slice()).unwrap();
+        let field = |name| {
+            simulation
+                .as_map()
+                .unwrap()
+                .iter()
+                .find(|(key, _)| key.as_text() == Some(name))
+                .map(|(_, value)| value)
+                .unwrap()
+        };
+        assert_eq!(field("start").as_text(), Some("yard"));
+        assert_eq!(field("rooms").as_map().unwrap().len(), 4);
+        assert!(
+            field("sprites")
+                .as_map()
+                .unwrap()
+                .iter()
+                .any(|(key, _)| key.as_text() == Some("guardian"))
+        );
+        let end = bytes.len() - 96;
+        let signature = ed25519_dalek::Signature::from_bytes(bytes[end + 32..].try_into().unwrap());
+        key.verifying_key()
+            .verify_strict(&bytes[..end], &signature)
+            .unwrap();
+    }
+}

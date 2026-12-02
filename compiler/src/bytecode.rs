@@ -7,7 +7,12 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::OnceLock};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    sync::OnceLock,
+};
 
 mod collection;
 
@@ -30,7 +35,7 @@ const REPORTER: u8 = 143;
 const REGISTERS: u8 = 64;
 const MAX_CODE: usize = 60_000;
 
-#[derive(Default, Serialize, Debug)]
+#[derive(Clone, Default, Serialize, Debug)]
 pub struct Program {
     #[serde(rename = "b", with = "serde_bytes")]
     pub code: Vec<u8>,
@@ -169,8 +174,75 @@ struct Member<'a> {
     fields: &'a [Value],
 }
 
+#[derive(Clone, Default)]
+pub struct Usage {
+    pub dependencies: BTreeSet<String>,
+    pub hud_sprites: BTreeSet<String>,
+    pub background_sprites: BTreeSet<String>,
+    pub background_images: BTreeSet<String>,
+    pub fonts: BTreeSet<String>,
+    pub shader_presets: BTreeSet<String>,
+    pub assigns_player: bool,
+    pub script_jump: bool,
+    pub script_gravity: bool,
+    pub script_border: bool,
+    pub tile_sensing: bool,
+}
+
+impl Usage {
+    fn extend(&mut self, other: Self) {
+        self.dependencies.extend(other.dependencies);
+        self.hud_sprites.extend(other.hud_sprites);
+        self.background_sprites.extend(other.background_sprites);
+        self.background_images.extend(other.background_images);
+        self.fonts.extend(other.fonts);
+        self.shader_presets.extend(other.shader_presets);
+        self.assigns_player |= other.assigns_player;
+        self.script_jump |= other.script_jump;
+        self.script_gravity |= other.script_gravity;
+        self.script_border |= other.script_border;
+        self.tile_sensing |= other.tile_sensing;
+    }
+
+    fn command(&mut self, op: &str, row: &Value) {
+        let supplied = |key: &str| {
+            text(row, key)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let (target, name) = match op {
+            "spawn" => (
+                &mut self.dependencies,
+                Some(supplied("sprite").unwrap_or_else(|| "drone".into())),
+            ),
+            "fire_projectile" => (
+                &mut self.dependencies,
+                Some(supplied("projectile").unwrap_or_else(|| "spark".into())),
+            ),
+            "draw_hud_sprite" => (&mut self.hud_sprites, supplied("sprite")),
+            "draw_background_sprite" => (&mut self.background_sprites, supplied("sprite")),
+            "set_room_background_image" => (&mut self.background_images, supplied("image")),
+            "draw_text" | "set_hud_font" => (&mut self.fonts, supplied("font")),
+            "set_room_shader" => (&mut self.shader_presets, supplied("shader")),
+            "reset_room_shader" => (&mut self.shader_presets, Some("none".into())),
+            "set_room_wind" => (&mut self.shader_presets, Some("wind".into())),
+            _ => {
+                self.assigns_player |= op == "assign_entity_player";
+                self.script_jump |= matches!(op, "jump" | "jump_force");
+                self.script_gravity |= op == "apply_gravity";
+                self.script_border |= op == "set_room_border";
+                return;
+            }
+        };
+        if let Some(name) = name {
+            target.insert(name);
+        }
+    }
+}
+
 struct Emitter<'a> {
     program: Program,
+    usage: Usage,
     unit: &'a Value,
     modules: &'a Object,
     parameters: HashMap<String, Rc<Argument<'a>>>,
@@ -220,6 +292,7 @@ pub fn compile_linked_events(
 pub struct CompiledScript {
     pub events: MapPrograms,
     pub initial: Initial,
+    pub usage: Usage,
 }
 
 pub fn compile_with_scope(
@@ -263,9 +336,11 @@ pub fn compile_for_project(
     let empty = Map::new();
     let (events, initial) = extract(script["events"].as_object().unwrap_or(&empty), scope)?;
     let mut total_nodes = 0;
+    let mut usage = Usage::default();
     for (event, body) in events.iter() {
         let mut compiler = Emitter {
             program: Program::default(),
+            usage: Usage::default(),
             unit: script,
             modules,
             parameters: HashMap::new(),
@@ -284,6 +359,7 @@ pub fn compile_for_project(
         compiler.sequence(body, 0, &mut flow)?;
         compiler.patch_all(&flow.returns, compiler.pc())?;
         total_nodes = compiler.nodes;
+        usage.extend(compiler.usage);
         if !compiler.program.code.is_empty() {
             programs.insert(event.clone(), compiler.program);
         }
@@ -291,6 +367,7 @@ pub fn compile_for_project(
     Ok(CompiledScript {
         events: programs,
         initial,
+        usage,
     })
 }
 
@@ -424,8 +501,10 @@ impl<'a> Emitter<'a> {
             let binding = &bindings[parameter];
             if !binding.used.get() {
                 let output = std::mem::take(&mut self.program);
+                let usage = std::mem::take(&mut self.usage);
                 let checked = self.argument(parameter, binding, 0, depth);
                 self.program = output;
+                self.usage = usage;
                 checked?;
             }
         }
@@ -706,6 +785,7 @@ impl<'a> Emitter<'a> {
             && let Some((code, (_, result, params))) = signature(&instructions().reporters, name)
         {
             let inferred = self.typed_arguments(name, args, params, target, depth, usize::MAX)?;
+            self.usage.tile_sensing |= namespace == "tile";
             self.bytes(&[REPORTER, target, code]);
             for offset in 0..3 {
                 self.word(u16::from(if offset < params.len() {
@@ -1402,6 +1482,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn command(&mut self, row: &Value, op: &str, depth: u8) -> Result<()> {
+        self.usage.command(op, row);
         let command = instructions()
             .blocks
             .get(op)

@@ -16,7 +16,7 @@ pub struct Pixels {
 }
 
 impl Pixels {
-    fn owned(bytes: Vec<u8>) -> Self {
+    pub(crate) fn owned(bytes: Vec<u8>) -> Self {
         let range = 0..bytes.len();
         Self {
             bytes: Arc::new(bytes),

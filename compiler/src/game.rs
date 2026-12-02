@@ -23,6 +23,7 @@ pub struct GameDeclarations {
     pub save_id: String,
     pub pixel_units: bool,
     pub collider_mass: bool,
+    pub group_camera: Option<bool>,
     pub flags: Object,
     pub legacy_globals: Object,
     pub initial_globals: BTreeMap<String, String>,
@@ -126,6 +127,11 @@ impl GameDeclarations {
                 .into(),
             pixel_units,
             collider_mass,
+            group_camera: if unit.is_some() {
+                None
+            } else {
+                project["camera"]["groupCamera"].as_bool()
+            },
             flags,
             legacy_globals,
             initial_globals,
