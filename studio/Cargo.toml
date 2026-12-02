@@ -8,7 +8,7 @@ tauri-build = "2"
 base64 = "0.22"
 ciborium = "0.2.2"
 dirs = "6"
-ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["fast", "pem", "pkcs8"] }
 gamewaffle-compiler = { version = "0.1.0", path = "../compiler" }
 gamewaffle-runtime = { path = "../runtime", features = ["web-aot"] }
 getrandom = "0.4"
@@ -24,7 +24,12 @@ url = "2"
 ureq = { version = "3.5", default-features = false, features = ["json", "rustls"] }
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 open = "5"
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 webkit2gtk = "2"
+
+[dev-dependencies]
+tungstenite = "0.29"

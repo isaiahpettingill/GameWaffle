@@ -261,26 +261,7 @@ impl<'a> Parser<'a> {
             };
             return Err(self.error(message));
         };
-        let trim =
-            name.trim_matches(|c: char| (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}');
-        let reason = if trim.is_empty() {
-            Some("Enter a name")
-        } else if name == "__proto__" {
-            Some("__proto__ is reserved by the script file format")
-        } else if name.chars().count() > 64 {
-            Some("Use at most 64 characters")
-        } else if name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        {
-            Some("Names cannot contain control characters or line breaks")
-        } else if name != trim {
-            Some("Remove whitespace from the start and end of the name")
-        } else if name.contains('.') {
-            Some("Periods separate scopes and module names. Remove the period from the name")
-        } else {
-            None
-        };
+        let reason = script_name_error(&name);
         if let Some(reason) = reason {
             return Err(self.error(reason));
         }
@@ -346,6 +327,29 @@ fn ascii_name(name: &str) -> bool {
         .next()
         .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+pub(crate) fn script_name_error(name: &str) -> Option<&'static str> {
+    let trim =
+        name.trim_matches(|c: char| (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}');
+    if trim.is_empty() {
+        Some("Enter a name")
+    } else if name == "__proto__" {
+        Some("__proto__ is reserved by the script file format")
+    } else if name.chars().count() > 64 {
+        Some("Use at most 64 characters")
+    } else if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        Some("Names cannot contain control characters or line breaks")
+    } else if name != trim {
+        Some("Remove whitespace from the start and end of the name")
+    } else if name.contains('.') {
+        Some("Periods separate scopes and module names. Remove the period from the name")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn variable_name(name: &str) -> bool {

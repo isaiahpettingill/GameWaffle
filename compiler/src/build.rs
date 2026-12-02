@@ -32,7 +32,15 @@ struct Simulation<'a> {
     #[serde(flatten)]
     fields: Object,
     sprites: &'a BTreeMap<String, Sprite>,
-    rooms: &'a BTreeMap<String, Value>,
+    rooms: BTreeMap<&'a str, RoomSimulation<'a>>,
+}
+
+#[derive(Serialize)]
+struct RoomSimulation<'a> {
+    #[serde(flatten)]
+    room: &'a Value,
+    #[serde(rename = "tileCells", skip_serializing_if = "Option::is_none")]
+    tile_cells: Option<&'a BTreeMap<u32, Vec<Value>>>,
 }
 
 #[derive(Serialize)]
@@ -194,7 +202,19 @@ fn build(
     let simulation = Simulation {
         fields,
         sprites: &assets.sprites,
-        rooms: &world.rooms,
+        rooms: world
+            .rooms
+            .iter()
+            .map(|(id, room)| {
+                (
+                    id.as_str(),
+                    RoomSimulation {
+                        room,
+                        tile_cells: world.tile_cells.get(id),
+                    },
+                )
+            })
+            .collect(),
     };
     let mut media = Media {
         start: &world.start,
@@ -427,11 +447,12 @@ fn minimap(world: &World, mode: &str, scripted: bool) -> Result<Value> {
     let mut links: HashMap<&str, Vec<(&str, i64, i64)>> = world
         .rooms
         .keys()
+        .filter(|id| !id.starts_with('@'))
         .map(|id| (id.as_str(), Vec::new()))
         .collect();
     let mut edges = Vec::new();
     let mut drawn = HashSet::new();
-    for (id, room) in &world.rooms {
+    for (id, room) in world.rooms.iter().filter(|(id, _)| !id.starts_with('@')) {
         if let Some(exits) = room["exits"].as_object() {
             for (edge, route) in exits {
                 let (dx, dy) = match edge.as_str() {
@@ -461,8 +482,12 @@ fn minimap(world: &World, mode: &str, scripted: bool) -> Result<Value> {
     let mut occupied = HashSet::new();
     let mut positions = BTreeMap::new();
     let mut right = 0;
-    for root in std::iter::once(world.start.as_str()).chain(world.rooms.keys().map(String::as_str))
-    {
+    for root in std::iter::once(world.start.as_str()).chain(
+        links
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+    ) {
         if positions.contains_key(root) {
             continue;
         }

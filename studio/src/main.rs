@@ -51,7 +51,7 @@ fn main() {
         .setup(|app| {
             let exe = std::env::current_exe()?;
             let dir = exe.parent().ok_or("Missing install directory")?;
-            let root = if dir.join("src/server.mjs").is_file() {
+            let root = if dir.join("web-built/site/projects.html").is_file() {
                 dir.to_owned()
             } else {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")

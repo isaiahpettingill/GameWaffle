@@ -15,6 +15,9 @@ use std::{
     sync::OnceLock,
 };
 
+mod validation;
+pub use validation::References;
+
 mod collection;
 mod shaders;
 
@@ -47,6 +50,17 @@ pub struct Program {
     pub integers: Vec<i64>,
     #[serde(rename = "f", skip_serializing_if = "Vec::is_empty")]
     pub reals: Vec<String>,
+    #[serde(skip)]
+    pub debug: Vec<DebugBlock>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DebugBlock {
+    pub from: usize,
+    pub to: usize,
+    pub line: u64,
+    pub file: String,
+    pub op: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,6 +276,7 @@ struct Emitter<'a> {
     global_constants: &'a Object,
     shaders: Option<&'a Definitions>,
     scope: Option<Scope>,
+    references: Option<&'a References>,
 }
 
 #[derive(Clone)]
@@ -329,10 +344,12 @@ pub fn compile_with_scope(
             aliases: &aliases,
             global_constants: &empty,
             shaders: None,
+            references: None,
         },
     )
 }
 
+#[derive(Clone, Copy)]
 pub struct ScriptRegistry<'a> {
     pub pixel_units: bool,
     pub scope: Option<Scope>,
@@ -340,6 +357,7 @@ pub struct ScriptRegistry<'a> {
     pub aliases: &'a Aliases,
     pub global_constants: &'a Object,
     pub shaders: Option<&'a Definitions>,
+    pub references: Option<&'a References>,
 }
 
 pub fn compile_for_project(
@@ -347,6 +365,7 @@ pub fn compile_for_project(
     modules: &Object,
     registry: ScriptRegistry<'_>,
 ) -> Result<CompiledScript> {
+    validation::definition(script, modules, registry)?;
     let ScriptRegistry {
         pixel_units,
         scope,
@@ -354,32 +373,36 @@ pub fn compile_for_project(
         aliases,
         global_constants,
         shaders,
+        references,
     } = registry;
     let mut programs = MapPrograms::new();
     let empty = Map::new();
     let (events, initial) = extract(script["events"].as_object().unwrap_or(&empty), scope)?;
     let mut total_nodes = 0;
     let mut usage = Usage::default();
+    let emitter = |nodes| Emitter {
+        program: Program::default(),
+        usage: Usage::default(),
+        unit: script,
+        modules,
+        parameters: HashMap::new(),
+        active: Vec::new(),
+        stack: 0,
+        nodes,
+        bindings: HashMap::new(),
+        contact: None,
+        each: None,
+        pixel_units,
+        schema,
+        aliases,
+        global_constants,
+        shaders,
+        scope,
+        references,
+    };
     for (event, body) in events.iter() {
-        let mut compiler = Emitter {
-            program: Program::default(),
-            usage: Usage::default(),
-            unit: script,
-            modules,
-            parameters: HashMap::new(),
-            active: Vec::new(),
-            stack: 0,
-            nodes: total_nodes,
-            bindings: HashMap::new(),
-            contact: None,
-            each: None,
-            pixel_units,
-            schema,
-            aliases,
-            global_constants,
-            shaders,
-            scope,
-        };
+        validation::event(event, registry)?;
+        let mut compiler = emitter(total_nodes);
         let mut flow = Flow::default();
         compiler.sequence(body, 0, &mut flow)?;
         compiler.patch_all(&flow.returns, compiler.pc())?;
@@ -387,6 +410,25 @@ pub fn compile_for_project(
         usage.extend(compiler.usage);
         if !compiler.program.code.is_empty() {
             programs.insert(event.clone(), compiler.program);
+        }
+    }
+    if let Some(routines) = script["routines"].as_object() {
+        for (name, routine) in routines {
+            let args = validation::routine(name, routine)?;
+            let mut compiler = emitter(0);
+            let function = !routine["body"].is_array();
+            compiler
+                .invoke(name, &args, function, 0, |compiler, routine| {
+                    if function {
+                        compiler.expression(&routine["result"], 0, 1)?;
+                    } else {
+                        let mut flow = Flow::default();
+                        compiler.sequence(&routine["body"], 1, &mut flow)?;
+                        compiler.patch_all(&flow.returns, compiler.pc())?;
+                    }
+                    Ok(())
+                })
+                .map_err(|error| format!("Routine {name:?}: {error}"))?;
         }
     }
     Ok(CompiledScript {
@@ -697,6 +739,12 @@ impl<'a> Emitter<'a> {
             return Ok(Type::Boolean);
         }
         if let Some(text) = text(value, "text") {
+            if self
+                .references
+                .is_some_and(|catalog| !catalog.resources.contains(text))
+            {
+                return Err(format!("Add text key in Resources: {text}"));
+            }
             let name = self.identifier(text)?;
             self.bytes(&[RESOURCE, target]);
             self.word(name);
@@ -749,6 +797,14 @@ impl<'a> Emitter<'a> {
             ("released", 8, Type::Boolean),
         ] {
             if let Some(id) = text(value, field) {
+                if let Some(catalog) = self.references {
+                    if field == "item" && !catalog.items.contains(id) {
+                        return Err(format!("Register the item: {id}"));
+                    }
+                    if field != "item" && !catalog.controls.contains(id) {
+                        return Err(format!("Map action in the Game script: {id}"));
+                    }
+                }
                 let name = self.identifier(id)?;
                 self.load(target, scope, name);
                 return Ok(ty);
@@ -829,6 +885,9 @@ impl<'a> Emitter<'a> {
             return self.collection_query(name, code, args, target, depth);
         }
         if !imported && let Some(query) = name.strip_prefix("entity.") {
+            if query == "on_tile_top" && self.scope.is_some_and(|scope| scope != Scope::Tile) {
+                return Err("Use the tile top query in a tile script".into());
+            }
             let (code, (_, result, params)) = signature(&instructions().entity_queries, query)
                 .ok_or_else(|| format!("Unknown entity query {query}"))?;
             self.typed_arguments(
@@ -880,7 +939,14 @@ impl<'a> Emitter<'a> {
             );
         }
         if name == "item_key" {
-            if args.len() != 1 || !args[0].as_str().is_some_and(variable_name) {
+            if args.len() != 1
+                || !args[0].as_str().is_some_and(|id| {
+                    variable_name(id)
+                        && self
+                            .references
+                            .is_none_or(|catalog| catalog.items.contains(id))
+                })
+            {
                 return Err("Choose a registered item for item_key".into());
             }
             return self.expression(&args[0], target, depth + 1);
@@ -937,7 +1003,12 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 Some("tile") => {
-                    if !value.as_str().is_some_and(|tile| !tile.is_empty()) {
+                    if !value.as_str().is_some_and(|tile| {
+                        !tile.is_empty()
+                            && self
+                                .references
+                                .is_none_or(|catalog| catalog.tiles.contains(tile))
+                    }) {
                         return Err(format!("Choose a project tile for {name}"));
                     }
                     self.coerce(actual, Type::String, name, register)?;
@@ -1079,6 +1150,8 @@ impl<'a> Emitter<'a> {
         let mut locals = std::collections::HashSet::new();
         for row in rows {
             self.enter(depth)?;
+            let from = self.pc();
+            let file = self.unit["_debug_file"].as_str();
             let op = text(row, "op").unwrap_or_default();
             match op {
                 "set" | "change" => self.assignment(row, op, depth)?,
@@ -1143,6 +1216,17 @@ impl<'a> Emitter<'a> {
                     return Err("Connect one Init properties block directly below On init or On game startup".into());
                 }
                 _ => self.command(row, op, depth)?,
+            }
+            if let (Some(file), Some(line)) = (file, row["_debug_line"].as_u64())
+                && from < self.pc()
+            {
+                self.program.debug.push(DebugBlock {
+                    from,
+                    to: self.pc(),
+                    line,
+                    file: file.into(),
+                    op: op.into(),
+                });
             }
         }
         self.bindings = parent;
@@ -1510,6 +1594,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn command(&mut self, row: &Value, op: &str, depth: u8) -> Result<()> {
+        validation::scope(op, self.scope)?;
+        validation::command(op, row, self.references)?;
         self.usage.command(op, row);
         let command = instructions()
             .blocks

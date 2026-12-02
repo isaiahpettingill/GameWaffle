@@ -275,7 +275,7 @@ Couch players share one screen by default. Games can enable split-screen with au
 To play on a local network with the web player, start a host.
 
 ```sh
-npm run studio:browser -- --cart path/to/game.waffle --lan
+gamewaffle-studio --cart path/to/game.waffle --lan --port 4871
 ```
 
 On each device, open `http://HOST_IP:4871/player.html`. Select the number of players on that device. Then select **Join LAN**. All devices share the same room. The host assigns a total of four player slots.
@@ -298,10 +298,10 @@ Use **Open in default editor** on an `.aseprite` or `.ase` asset to open it in t
 
 Open **Tools → Updates** to check Studio and the desktop runtime. Studio detects the installed versions and the host platform.
 
-Select **File → Export… → Editable project** to copy the project to a single `.waffleproj` file. Studio keeps its files in a virtual filesystem. A save replaces the archive. Use this command to open an archive or a folder after you build Studio.
+Select **File → Export… → Editable project** to copy the project to a single `.waffleproj` file. Studio keeps its files in a virtual filesystem. A save replaces the archive. Desktop Studio runs the compiler and project service in Rust. Use the Studio binary to open an archive or a folder.
 
 ```sh
-node packaging/studio.mjs path/to/game.waffleproj
+gamewaffle-studio --project path/to/game.waffleproj
 ```
 
 Select **File → Export… → Cartridge** to distribute a game. The cartridge contains compiled instructions and room atlases. The player checks an Ed25519 signature before it runs the game. The public key travels with the cartridge. A third party can build and sign a different cartridge.

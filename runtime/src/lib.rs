@@ -23,6 +23,7 @@ pub mod weather;
 
 pub use camera::{Camera, viewport, viewport_zoom};
 pub use model::{ActorView, GameSettings, HudAnchor, HudText, Input, RuntimeEvent, ShadowPlacement, Snapshot, SoundCommand};
+pub use vm::instruction_offsets;
 pub use shader::{RoomShader, ShaderKind, ShaderPass};
 
 use model::*;
@@ -863,9 +864,24 @@ impl Runtime {
         Self::from_game_with_controllers(game, None, connected, None, [640, 480], false, &[], seed)
     }
 
+    /// Validate a project cartridge through startup with the interpreter.
+    pub fn validate_project_cartridge(bytes: &[u8]) -> Result<(), String> {
+        let game = read_cartridge_game(bytes)?;
+        Self::bootstrap(game, None, 1, None, [640, 480], false, &[], 1, false)?;
+        Ok(())
+    }
+
     fn from_game_with_controllers(
-        mut game: Game, room: Option<String>, connected: u8, gamepads: Option<u8>,
+        game: Game, room: Option<String>, connected: u8, gamepads: Option<u8>,
         camera_window: [u32; 2], camera_seams: bool, _aot: &[u8], seed: u32,
+    ) -> Result<Self, String> {
+        Self::bootstrap(game, room, connected, gamepads, camera_window, camera_seams, _aot, seed, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bootstrap(
+        mut game: Game, room: Option<String>, connected: u8, gamepads: Option<u8>,
+        camera_window: [u32; 2], camera_seams: bool, _aot: &[u8], seed: u32, jit: bool,
     ) -> Result<Self, String> {
         game.collections.validate()?;
         if !game.rooms.contains_key(&game.start) {
@@ -884,7 +900,11 @@ impl Runtime {
         }
         room_style::validate(&game)?;
         let (programs, layouts) = decode_programs(&mut game)?;
-        let jit_cache = jit::warm_start(numeric_regions(&programs), _aot);
+        let jit_cache = if jit {
+            jit::warm_start(numeric_regions(&programs), _aot)
+        } else {
+            jit::Cache::default()
+        };
         let control_events = game
             .controls
             .iter()
@@ -991,7 +1011,7 @@ impl Runtime {
             control_fuel: 0,
             resume_cursor: None,
             tick_cursor: None,
-            jit_enabled: jit::SUPPORTED,
+            jit_enabled: jit && jit::SUPPORTED,
             jit_cache,
             jit_runs: 0,
             debug: false,

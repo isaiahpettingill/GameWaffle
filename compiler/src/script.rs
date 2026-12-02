@@ -45,9 +45,24 @@ pub fn parse_script(source: &str) -> Result<Value> {
     Ok(script)
 }
 
+pub fn parse_script_with_locations(source: &str, file: &str) -> Result<Value> {
+    let mut parser = Script::new(source);
+    let mut offset = 0;
+    let mut lines = vec![0];
+    for line in source.split_inclusive('\n') {
+        offset += line.encode_utf16().count();
+        lines.push(offset);
+    }
+    parser.line_offsets = Some(lines);
+    let mut unit = parser.parse()?;
+    unit["_debug_file"] = file.into();
+    Ok(unit)
+}
+
 struct Script<'a> {
     input: Parser<'a>,
     procedures: HashSet<String>,
+    line_offsets: Option<Vec<usize>>,
 }
 
 impl<'a> Script<'a> {
@@ -65,7 +80,11 @@ impl<'a> Script<'a> {
                 }
             }
         }
-        Self { input, procedures }
+        Self {
+            input,
+            procedures,
+            line_offsets: None,
+        }
     }
 
     fn parse(mut self) -> Result<Value> {
@@ -472,7 +491,12 @@ impl<'a> Script<'a> {
         }
         let mut rows = Vec::new();
         while !matches!(self.input.text(), "" | "end" | "else" | "elif" | "}") {
-            rows.push(self.statement(depth + 1)?);
+            let start = self.input.peek().unwrap().span.start;
+            let mut row = self.statement(depth + 1)?;
+            if let Some(offsets) = &self.line_offsets {
+                row["_debug_line"] = offsets.partition_point(|offset| *offset <= start).into();
+            }
+            rows.push(row);
             if self.input.text() != "}" {
                 self.line()?;
             }
@@ -864,7 +888,7 @@ fn is_scope(scope: &str) -> bool {
     )
 }
 
-fn valid_event(name: &str) -> bool {
+pub(crate) fn valid_event(name: &str) -> bool {
     if EVENTS.contains(&name) {
         return true;
     }

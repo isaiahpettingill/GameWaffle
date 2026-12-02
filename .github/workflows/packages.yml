@@ -99,6 +99,11 @@ jobs:
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with: {name: package-Android-Studio, path: GameWaffle-Android-Studio.tar.gz, compression-level: 0, retention-days: 7}
+      - if: github.event_name != 'pull_request'
+        run: tar -czf desktop-assets.tgz LICENSE packaging/dependency-licenses web-built/site web-built/standalone
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with: {name: desktop-assets, path: desktop-assets.tgz, compression-level: 0, retention-days: 1}
   desktop-native:
     needs: version
     if: github.event_name != 'pull_request' && needs.version.outputs.build == 'true' && needs.version.outputs.android_only != 'true'
@@ -114,6 +119,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: bash packaging/linux-deps.sh build
       - run: cargo build --manifest-path player/Cargo.toml --features bundled,libretro --release --locked
+      - run: cargo test --manifest-path studio/Cargo.toml --release --locked
       - run: cargo build --manifest-path studio/Cargo.toml --release --locked
       - name: Collect native binaries
         shell: bash
@@ -146,7 +152,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 24}
       - uses: actions/download-artifact@v4
-        with: {name: package-Android-Studio}
+        with: {name: desktop-assets}
       - uses: actions/download-artifact@v4
         with: {name: 'desktop-native-${{ runner.os }}'}
       - uses: actions/download-artifact@v4
@@ -157,10 +163,13 @@ jobs:
         shell: bash
         run: |
           mkdir stage
-          tar -xzf GameWaffle-Android-Studio.tar.gz -C stage --strip-components=1
+          tar -xzf desktop-assets.tgz -C stage
           tar -xzf desktop-native.tgz -C stage
           mv stage/GameWaffle-Libretro-*.zip .
           node packaging/stage.mjs stage --desktop-only
+          for file in node node.exe node_modules src/server.mjs; do test ! -e "stage/$file"; done
+          test -f stage/web-built/site/projects.html
+          test -f stage/web-built/standalone/player-template.html
       - name: Stage standalone runtime
         shell: bash
         run: |

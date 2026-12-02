@@ -1,9 +1,9 @@
 //! Load game declarations and build the compiler context shared by rooms and entities.
 
 use crate::{
-    bytecode::{CompiledScript, ScriptRegistry, compile_for_project},
+    bytecode::{CompiledScript, References, ScriptRegistry, compile_for_project},
     collections::{self, Aliases, Schema},
-    expression::variable_name,
+    expression::{script_name_error, variable_name},
     initial::Scope,
     modules::load_modules,
     project::{Error, ProjectStore},
@@ -37,6 +37,7 @@ pub struct GameDeclarations {
     pub aliases: Aliases,
     pub startup: Option<CompiledScript>,
     pub shaders: Definitions,
+    references: References,
 }
 
 impl GameDeclarations {
@@ -119,6 +120,34 @@ impl GameDeclarations {
         if constants.len() > 128 {
             return Err("Use up to 128 constants per script".into());
         }
+        let keys = |key: &str| {
+            project[key]
+                .as_object()
+                .into_iter()
+                .flat_map(|entries| entries.keys().cloned())
+                .collect()
+        };
+        let mut fonts: std::collections::BTreeSet<_> = keys("bitfonts");
+        fonts.insert("builtin".into());
+        let resources = localization
+            .tables
+            .get(&localization.default)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|entries| entries.keys().cloned())
+            .collect();
+        let references = References {
+            sprites: keys("sprites"),
+            tiles: keys("tiles"),
+            sounds: keys("audio"),
+            items: keys("items"),
+            fonts,
+            events: events.keys().cloned().collect(),
+            controls: controls.keys().cloned().collect(),
+            menus: menus.keys().cloned().collect(),
+            flags: flags.keys().cloned().collect(),
+            resources,
+        };
         let mut declarations = Self {
             source: None,
             name: project["name"].as_str().unwrap_or("GameWaffle game").into(),
@@ -146,6 +175,7 @@ impl GameDeclarations {
             aliases,
             startup: None,
             shaders: shader::load(project, store)?,
+            references,
         };
         declarations.startup = unit
             .map(|unit| declarations.compile(unit, store, Scope::Game))
@@ -161,9 +191,18 @@ impl GameDeclarations {
         scope: Scope,
     ) -> Result<CompiledScript> {
         let modules = load_modules(unit, store)?;
+        self.compile_linked(unit, &modules, scope)
+    }
+
+    pub fn compile_linked(
+        &self,
+        unit: &Value,
+        modules: &Object,
+        scope: Scope,
+    ) -> Result<CompiledScript> {
         Ok(compile_for_project(
             unit,
-            &modules,
+            modules,
             ScriptRegistry {
                 pixel_units: self.pixel_units,
                 scope: Some(scope),
@@ -171,6 +210,7 @@ impl GameDeclarations {
                 aliases: &self.aliases,
                 global_constants: &self.constants,
                 shaders: Some(&self.shaders),
+                references: Some(&self.references),
             },
         )?)
     }
@@ -367,14 +407,7 @@ fn compile_initial_globals(values: &Object) -> Result<BTreeMap<String, String>> 
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.trim() == name
-        && name != "__proto__"
-        && name.chars().count() <= 64
-        && !name.contains('.')
-        && !name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    script_name_error(name).is_none()
 }
 
 fn audit_variables(values: &Object, flags: bool) -> Result<()> {

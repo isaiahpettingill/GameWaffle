@@ -2,6 +2,7 @@
 
 use crate::{
     editor::{Editor, Reply},
+    lan::Lan,
     releases::{Component, Releases, Target},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -54,6 +55,11 @@ impl Session {
         }
     }
 
+    fn cartridge(&mut self) -> Arc<[u8]> {
+        self.request(&Method::Get, "/game.waffle", &HashMap::new(), &[])
+            .bytes
+    }
+
     fn poll(&mut self) {
         if let Self::Project(editor) = self {
             editor.poll_external_changes();
@@ -68,8 +74,18 @@ pub struct EditorServer {
 
 impl EditorServer {
     pub fn start(root: &Path, project: &Path, home: &Path, launcher: &str) -> Result<Self> {
+        Self::start_with_lan(root, project, home, launcher, None)
+    }
+
+    pub fn start_with_lan(
+        root: &Path,
+        project: &Path,
+        home: &Path,
+        launcher: &str,
+        lan: Option<u16>,
+    ) -> Result<Self> {
         let editor = Session::Project(Box::new(Editor::open(project, home)?));
-        Self::serve(root, home, launcher, editor)
+        Self::serve(root, home, launcher, editor, lan)
     }
 
     pub fn start_cartridge(
@@ -77,13 +93,20 @@ impl EditorServer {
         cartridge: &Path,
         home: &Path,
         launcher: &str,
+        lan: Option<u16>,
     ) -> Result<Self> {
         let bytes = fs::read(cartridge)?;
         gamewaffle_runtime::verify_cartridge(&bytes)?;
-        Self::serve(root, home, launcher, Session::Cartridge(bytes.into()))
+        Self::serve(root, home, launcher, Session::Cartridge(bytes.into()), lan)
     }
 
-    fn serve(root: &Path, home: &Path, launcher: &str, mut session: Session) -> Result<Self> {
+    fn serve(
+        root: &Path,
+        home: &Path,
+        launcher: &str,
+        mut session: Session,
+        lan_port: Option<u16>,
+    ) -> Result<Self> {
         let server = Server::http("127.0.0.1:0")?;
         let address = server
             .server_addr()
@@ -95,6 +118,14 @@ impl EditorServer {
         let bundled = root.join("web-built");
         let launcher = Url::parse(launcher)?;
         let releases = Releases::new(root, home);
+        let mut published = session.cartridge();
+        let lan = lan_port
+            .map(|port| Lan::start(port, bundled.clone(), Arc::clone(&published)))
+            .transpose()?;
+        let lan_origin = lan.as_ref().map(|lan| {
+            eprintln!("Studio LAN player is available on port {}", lan.port);
+            format!("http://127.0.0.1:{}", lan.port)
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         thread::Builder::new()
@@ -116,11 +147,19 @@ impl EditorServer {
                             &origin,
                             &host,
                             &releases,
+                            lan_origin.as_deref(),
                         ),
                         Ok(None) => (),
                         Err(error) => {
                             eprintln!("Studio project server: {error}");
                             break;
+                        }
+                    }
+                    if let Some(lan) = &lan {
+                        let cartridge = session.cartridge();
+                        if !Arc::ptr_eq(&published, &cartridge) {
+                            lan.update(Arc::clone(&cartridge));
+                            published = cartridge;
                         }
                     }
                 }
@@ -135,6 +174,7 @@ impl Drop for EditorServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch(
     mut request: Request,
     session: &mut Session,
@@ -143,6 +183,7 @@ fn dispatch(
     origin: &str,
     host: &str,
     releases: &Releases,
+    lan: Option<&str>,
 ) {
     let header = |name: &'static str| {
         request
@@ -173,6 +214,24 @@ fn dispatch(
     } else {
         path.to_owned()
     };
+    if path == "/player.html"
+        && request.method() == &Method::Get
+        && let Some(origin) = lan
+    {
+        let mut redirect = Url::parse(origin).expect("valid LAN URL");
+        redirect.set_path("/player.html");
+        if !query.is_empty() {
+            redirect.set_query(Some(query));
+        }
+        respond(
+            request,
+            302,
+            "text/plain",
+            Arc::from([]),
+            Some(redirect.as_str()),
+        );
+        return;
+    }
     if path == "/projects" {
         let mut redirect = launcher.clone();
         if !query.is_empty() {
@@ -256,6 +315,7 @@ fn dispatch(
             );
             return;
         }
+        let mut restart = false;
         let reply = match (method, path.as_str()) {
             (Method::Get | Method::Head, "/api/desktop") => {
                 let cart = session.request(&Method::Get, "/game.waffle", &parameters, &[]);
@@ -271,12 +331,18 @@ fn dispatch(
                 }
             }
             (Method::Post, "/api/update") => match release_update(releases, &body) {
-                Ok(reply) => reply,
+                Ok((reply, exit)) => {
+                    restart = exit;
+                    reply
+                }
                 Err(error) => Reply::error(400, error),
             },
             (method, _) => session.request(&method, &path, &parameters, &body),
         };
         respond(request, reply.status, reply.mime, reply.bytes, None);
+        if restart {
+            std::process::exit(0);
+        }
         return;
     }
     if !get {
@@ -312,7 +378,7 @@ struct UpdateRequest {
     install: bool,
 }
 
-fn release_update(releases: &Releases, body: &[u8]) -> Result<Reply> {
+fn release_update(releases: &Releases, body: &[u8]) -> Result<(Reply, bool)> {
     let input: UpdateRequest = serde_json::from_slice(body)?;
     let target = Target::parse(input.target.as_deref())?;
     let update = if input.install {
@@ -320,7 +386,8 @@ fn release_update(releases: &Releases, body: &[u8]) -> Result<Reply> {
     } else {
         releases.check(input.component, target)?
     };
-    Reply::json(&update)
+    let restart = cfg!(windows) && input.install && input.component == Component::Studio;
+    Ok((Reply::json(&update)?, restart))
 }
 
 fn standalone(path: &Path, cartridge: &[u8]) -> Result<String> {
@@ -345,7 +412,7 @@ fn standalone(path: &Path, cartridge: &[u8]) -> Result<String> {
     Ok(template)
 }
 
-fn bundled_file(bundled: &Path, request: &str) -> Option<(PathBuf, &'static str)> {
+pub(crate) fn bundled_file(bundled: &Path, request: &str) -> Option<(PathBuf, &'static str)> {
     let name = request.strip_prefix('/')?;
     let relative = if name.is_empty() { "index.html" } else { name };
     if relative.split('/').any(|part| {
@@ -437,6 +504,38 @@ mod tests {
         let mut bytes = Vec::new();
         client.read_to_end(&mut bytes).unwrap();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn standalone_embeds_native_cartridge_and_aot_companion() {
+        use gamewaffle_compiler::{build::compile_cartridge, project::ProjectStore};
+        let temp = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "name":"Standalone test","start":"room","rooms":{"room":{"cols":24,"rows":16}},
+        });
+        fs::write(temp.path().join("project.json"), manifest.to_string()).unwrap();
+        fs::create_dir(temp.path().join("scripts")).unwrap();
+        fs::write(
+            temp.path().join("scripts/game.ws"),
+            "global x = 1.0\non tick\n  global_real.x = (((((global_real.x * 1.25 + 0.25) * 1.5 + 0.5) * 2.0 + 0.25) * 0.75 + 1.0))\nend\n",
+        )
+        .unwrap();
+        let project = ProjectStore::open(temp.path()).unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+        let bytes = compile_cartridge(&project, None, &key).unwrap();
+        let template = temp.path().join("player-template.html");
+        fs::write(
+            &template,
+            "__GAMEWAFFLE_CARTRIDGE_BASE64__\n__GAMEWAFFLE_AOT_BASE64__",
+        )
+        .unwrap();
+        let output = standalone(&template, &bytes).unwrap();
+        let mut lines = output.lines();
+        assert_eq!(STANDARD.decode(lines.next().unwrap()).unwrap(), bytes);
+        let aot = STANDARD.decode(lines.next().unwrap()).unwrap();
+        assert!(aot.starts_with(b"GW-AOT\x03"));
+        assert_eq!(&aot[7..71], &bytes[bytes.len() - 64..]);
+        assert!(aot[71..].starts_with(b"\0asm"));
     }
 
     #[test]

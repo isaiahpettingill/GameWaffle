@@ -12,6 +12,8 @@ UninstPage instfiles
 Section
   SetOutPath "$INSTDIR"
   File /r "..\stage\*"
+  Delete "$INSTDIR\node.exe"
+  RMDir /r "$INSTDIR\node_modules"
   CreateDirectory "$SMPROGRAMS\GameWaffle"
   CreateShortcut "$SMPROGRAMS\GameWaffle\Studio.lnk" "$INSTDIR\gamewaffle-studio.exe"
   CreateShortcut "$SMPROGRAMS\GameWaffle\Player.lnk" "$INSTDIR\gamewaffle-player.exe"

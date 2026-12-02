@@ -1,16 +1,15 @@
 use crate::starter_project::{self, Error};
+use gamewaffle_studio::http::EditorServer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{MAIN_SEPARATOR, Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     thread,
     time::Duration,
@@ -41,9 +40,51 @@ impl Launcher {
             .ok_or("Missing launcher address")?
             .port();
         let mut state = State::new(root, port)?;
-        let direct = args.iter().any(|arg| arg == "--project" || arg == "--cart");
-        let url = if direct {
-            let session = Session::start(&state.root, &state.origin, args)?;
+        let option = |key: &str| -> Result<Option<PathBuf>> {
+            args.iter()
+                .position(|arg| arg == key)
+                .map(|index| {
+                    let path = args
+                        .get(index + 1)
+                        .filter(|arg| !arg.to_string_lossy().starts_with("--"))
+                        .ok_or_else(|| format!("Choose a path for {key}"))?;
+                    Ok(std::path::absolute(path)?)
+                })
+                .transpose()
+        };
+        let lan = if args.iter().any(|arg| arg == "--lan") {
+            let port = args
+                .iter()
+                .position(|arg| arg == "--port")
+                .and_then(|index| args.get(index + 1))
+                .map(|arg| arg.to_string_lossy().parse::<u16>())
+                .transpose()
+                .map_err(|_| "Choose a valid LAN port")?
+                .unwrap_or(0);
+            Some(port)
+        } else {
+            None
+        };
+        let direct = if let Some(cart) = option("--cart")? {
+            Some(EditorServer::start_cartridge(
+                &state.root,
+                &cart,
+                &state.home,
+                &state.origin,
+                lan,
+            )?)
+        } else if let Some(project) = option("--project")? {
+            Some(EditorServer::start_with_lan(
+                &state.root,
+                &project,
+                &state.home,
+                &state.origin,
+                lan,
+            )?)
+        } else {
+            None
+        };
+        let url = if let Some(session) = direct {
             let url = session.url.clone();
             state.direct = Some(session);
             url
@@ -91,8 +132,8 @@ struct State {
     home: PathBuf,
     settings_path: PathBuf,
     settings: Settings,
-    sessions: HashMap<PathBuf, Session>,
-    direct: Option<Session>,
+    sessions: HashMap<PathBuf, EditorServer>,
+    direct: Option<EditorServer>,
 }
 
 impl State {
@@ -287,17 +328,18 @@ impl State {
     }
 
     fn open(&mut self, path: PathBuf, name: String) -> Result<Value> {
-        self.sessions
-            .retain(|_, session| matches!(session.process.try_wait(), Ok(None)));
+        let path = path.canonicalize()?;
         let url = match self.sessions.entry(path.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().url.clone(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let args = ["--project".into(), path.as_os_str().to_owned()];
-                entry
-                    .insert(Session::start(&self.root, &self.origin, args)?)
-                    .url
-                    .clone()
-            }
+            std::collections::hash_map::Entry::Vacant(entry) => entry
+                .insert(EditorServer::start(
+                    &self.root,
+                    &path,
+                    &self.home,
+                    &self.origin,
+                )?)
+                .url
+                .clone(),
         };
         if let Some(parent) = path
             .parent()
@@ -385,113 +427,4 @@ fn reply(request: Request, status: u16, mime: &str, body: Vec<u8>) {
                 Header::from_bytes("X-Content-Type-Options", "nosniff").expect("valid header"),
             ),
     );
-}
-
-// The desktop project compiler still runs in this child while its APIs are being ported.
-struct Session {
-    process: Child,
-    url: String,
-}
-
-impl Session {
-    fn start(
-        root: &Path,
-        origin: &str,
-        args: impl IntoIterator<Item = std::ffi::OsString>,
-    ) -> Result<Self> {
-        let bundled = root.join(if cfg!(windows) { "node.exe" } else { "node" });
-        let executable = if bundled.is_file() {
-            &bundled
-        } else {
-            Path::new("node")
-        };
-        let mut command = Command::new(executable);
-        command
-            .current_dir(root)
-            .args(["src/server.mjs", "--port", "0"])
-            .args(args)
-            .env("GW_PARENT_PIPE", "1")
-            .env("GAMEWAFFLE_LAUNCHER", origin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut session = Self {
-            process: command.spawn()?,
-            url: String::new(),
-        };
-        let stdout = session
-            .process
-            .stdout
-            .take()
-            .ok_or("Missing Studio output")?;
-        let mut stderr = session
-            .process
-            .stderr
-            .take()
-            .ok_or("Missing Studio error log")?;
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let startup_log = Arc::clone(&log);
-        let error_reader = thread::spawn(move || {
-            let mut buffer = [0; 1024];
-            while let Ok(length) = stderr.read(&mut buffer) {
-                if length == 0 {
-                    break;
-                }
-                let chunk = &buffer[..length];
-                let _ = io::stderr().write_all(chunk);
-                if let Ok(mut log) = startup_log.lock() {
-                    log.extend_from_slice(chunk);
-                    let excess = log.len().saturating_sub(2000);
-                    log.drain(..excess);
-                }
-            }
-        });
-        let (send, receive) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let mut port_sender = Some(send);
-            for line in BufReader::new(stdout)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Some(port) = line
-                    .strip_prefix("GameWaffle listening on http://localhost:")
-                    .and_then(|port| port.parse::<u16>().ok())
-                {
-                    if let Some(sender) = port_sender.take() {
-                        let _ = sender.send(port);
-                    }
-                } else {
-                    eprintln!("{line}");
-                }
-            }
-        });
-        let port = match receive.recv_timeout(Duration::from_secs(90)) {
-            Ok(port) => port,
-            Err(_) => {
-                drop(session);
-                let _ = error_reader.join();
-                let log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let text = String::from_utf8_lossy(&log);
-                return Err(if text.trim().is_empty() {
-                    "Could not start the project editor. Check the Studio log.".into()
-                } else {
-                    text.trim().to_owned().into()
-                });
-            }
-        };
-        session.url = format!("http://127.0.0.1:{port}");
-        Ok(session)
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
 }

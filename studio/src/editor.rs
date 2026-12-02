@@ -1,13 +1,16 @@
 //! The desktop editor's native project API and compilation state.
 
 use crate::{names, uploads};
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{SigningKey, pkcs8::DecodePrivateKey};
 use gamewaffle_compiler::{
     build::{EditorBuild, compile_cartridge, compile_editor},
     font,
     format::format_script,
+    game::GameDeclarations,
+    initial::Scope,
     modules::load_modules_for,
     project::{Changes, Error, ProjectStore},
+    script::parse_script_with_locations,
     seeds,
     source::{read_script, read_tile_source, text_with_layout},
 };
@@ -19,7 +22,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use tempfile::NamedTempFile;
 use tiny_http::Method;
@@ -85,6 +88,7 @@ impl Build {
             room_authoring,
             shader_definitions,
         } = compile_editor(store, key)?;
+        gamewaffle_runtime::Runtime::validate_project_cartridge(&cartridge)?;
         let mut data = Vec::new();
         ciborium::into_writer(&thumbnails, &mut data)?;
         let preview_key = format!("{:x}", Sha256::digest(&data));
@@ -97,6 +101,27 @@ impl Build {
             shader_definitions,
         })
     }
+}
+
+fn signing_key() -> Result<SigningKey> {
+    static KEY: OnceLock<SigningKey> = OnceLock::new();
+    if let Some(key) = KEY.get() {
+        return Ok(key.clone());
+    }
+    let key = if let Some(path) = std::env::var_os("GAMEWAFFLE_SIGNING_KEY") {
+        let data = fs::read(path)?;
+        if data.starts_with(b"-----BEGIN") {
+            SigningKey::from_pkcs8_pem(std::str::from_utf8(&data)?)
+        } else {
+            SigningKey::from_pkcs8_der(&data)
+        }
+        .map_err(|_| "Use an Ed25519 PKCS#8 cartridge signing key")?
+    } else {
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random)?;
+        SigningKey::from_bytes(&random)
+    };
+    Ok(KEY.get_or_init(|| key).clone())
 }
 
 pub struct Editor {
@@ -144,7 +169,10 @@ impl DirectoryState {
         let mut state = Self {
             files: HashMap::new(),
         };
-        for file in store.list("")? {
+        let mut sources = files(store, "assets")?;
+        sources.extend(files(store, "scripts")?);
+        sources.push(MANIFEST.into());
+        for file in sources {
             if let Some(stamp) = FileStamp::read(&store.root().join(&file)) {
                 state.files.insert(file, stamp);
             }
@@ -156,9 +184,7 @@ impl DirectoryState {
 impl Editor {
     pub fn open(project: &Path, home: &Path) -> Result<Self> {
         let store = ProjectStore::open(project)?;
-        let mut random = [0u8; 32];
-        getrandom::fill(&mut random)?;
-        let key = SigningKey::from_bytes(&random);
+        let key = signing_key()?;
         let build = Build::compile(&store, &key)?;
         let directory = if store.is_archive() {
             None
@@ -334,9 +360,12 @@ impl Editor {
                 &path["/api/recovery/".len()..],
                 data,
             ),
-            (_, path) if ScriptPath::parse(path).is_some() => {
-                self.script(method, ScriptPath::parse(path).unwrap(), data)
-            }
+            (_, path) if ScriptPath::parse(path).is_some() => self.script(
+                method,
+                ScriptPath::parse(path).unwrap(),
+                data,
+                parameters.contains_key("debug"),
+            ),
             _ => Ok(Reply::error(404, "Unknown editor route")),
         }
     }
@@ -869,7 +898,86 @@ impl Editor {
         )
     }
 
-    fn script(&mut self, method: &Method, script: ScriptPath<'_>, data: &[u8]) -> Result<Reply> {
+    fn script_trace(
+        &self,
+        project: &Value,
+        script: ScriptPath<'_>,
+        file: &str,
+        unit: &Value,
+    ) -> Result<Reply> {
+        let formatted;
+        let text = if let Some(text) = unit["source"].as_str() {
+            text
+        } else {
+            formatted = format_script(unit)?;
+            &formatted
+        };
+        let mut sources = HashMap::from([(
+            file.to_owned(),
+            text.lines().map(str::to_owned).collect::<Vec<_>>(),
+        )]);
+        let unit = parse_script_with_locations(text, file)?;
+        let mut modules = load_modules_for(&unit, &self.store, None)?;
+        for (id, module) in &mut modules {
+            let file = format!("scripts/modules/{id}.ws");
+            let bytes = self.store.read(&file)?;
+            let text = std::str::from_utf8(&bytes)?;
+            *module = parse_script_with_locations(text, &file)?;
+            sources.insert(file, text.lines().map(str::to_owned).collect());
+        }
+        let declarations = GameDeclarations::load(project, &self.store)?;
+        let scope = match script {
+            ScriptPath::Game => Scope::Game,
+            ScriptPath::Room(_) => Scope::Room,
+            ScriptPath::Tile(_) => Scope::Tile,
+            _ => Scope::Entity,
+        };
+        let compiled = declarations.compile_linked(&unit, &modules, scope)?;
+        let mut output = Object::new();
+        for (event, program) in &compiled.events {
+            let mut lines = Vec::new();
+            for offset in gamewaffle_runtime::instruction_offsets(&program.code)? {
+                let opcode = program.code[offset];
+                let label = program
+                    .debug
+                    .iter()
+                    .find(|line| (line.from..line.to).contains(&offset));
+                let op = match opcode {
+                    10 => "constant",
+                    11 => "load",
+                    12 => "store",
+                    13 => "calculate",
+                    14 => "branch",
+                    15 => "jump",
+                    16 => "wait",
+                    17 => "real",
+                    47 => "string",
+                    48 => "localized text",
+                    49 => "text command",
+                    50 => "entity query",
+                    _ => label.map_or("command", |line| line.op.as_str()),
+                };
+                if let Some(line) = label {
+                    let text = sources[&line.file]
+                        .get(line.line.saturating_sub(1) as usize)
+                        .map_or("", |line| line.trim());
+                    lines.push(json!({"file":line.file,"line":line.line,"text":text,"op":op}));
+                } else {
+                    lines.push(json!({"file":file,"line":1,"text":"","op":op}));
+                }
+            }
+            output.insert(event.clone(), lines.into());
+        }
+        Reply::json(&output)
+    }
+
+    fn script(
+        &mut self,
+        method: &Method,
+        script: ScriptPath<'_>,
+        data: &[u8],
+        debug: bool,
+    ) -> Result<Reply> {
         let mut project = self.project()?;
         let (preferred, fallback) = script.paths(&project)?;
         let stored = if let ScriptPath::Tile(id) = script {
@@ -885,6 +993,10 @@ impl Editor {
         };
         match *method {
             Method::Get => {
+                let file = stored
+                    .as_ref()
+                    .map_or(preferred.as_str(), |source| source.path.as_str())
+                    .to_owned();
                 let mut unit = stored
                     .map(|source| {
                         let mut unit = source.unit;
@@ -926,6 +1038,9 @@ impl Editor {
                         )
                         .into();
                     }
+                }
+                if debug {
+                    return self.script_trace(&project, script, &file, &unit);
                 }
                 Reply::json(&unit)
             }
@@ -1350,6 +1465,44 @@ mod tests {
         ));
         assert!(!project.join(asset).exists());
         assert!(editor.project().unwrap()["sprites"]["duck"].is_null());
+    }
+
+    #[test]
+    fn runs_procedural_rooms_and_preserves_source_debug_locations() {
+        let (folder, project) = fixture();
+        let mut editor = Editor::open(&project, folder.path()).unwrap();
+        let mut manifest = editor.project().unwrap();
+        manifest["rooms"]["first"]["cols"] = 24.into();
+        manifest["rooms"]["first"]["view"] = "top_down".into();
+        manifest["rooms"]["first"]["generation"] = json!({
+            "kind":"roguelike","columns":2,"rows":2,"templates":[{"room":"first","rotations":[0,90]}],
+        });
+        manifest["rooms"]["run"] = json!({
+            "cols":24,"rows":16,"view":"platformer","entities":[],"layers":[],
+            "generation":{"kind":"scroll","direction":"right","templates":[]}
+        });
+        json_reply(send(&mut editor, Method::Put, "/api/project", manifest));
+        let script = "# Start here\non tick\n  wait(1)\nend\n";
+        let response = send(
+            &mut editor,
+            Method::Put,
+            "/api/room-script/first",
+            json!({"source":script}),
+        );
+        json_reply(response);
+        let parameters = HashMap::from([("debug".into(), String::new())]);
+        let trace =
+            json_reply(editor.request(&Method::Get, "/api/room-script/first", &parameters, &[]));
+        assert_eq!(trace["tick"][1]["line"], 3);
+        assert_eq!(trace["tick"][1]["op"], "wait");
+        assert_eq!(trace["tick"][1]["text"], "wait(1)");
+        let response = editor.request(&Method::Get, "/game.waffle", &HashMap::new(), &[]);
+        for room in ["first", "run"] {
+            let mut runtime =
+                gamewaffle_runtime::Runtime::from_cartridge(&response.bytes, Some(room.into()))
+                    .unwrap();
+            runtime.advance_buttons(0, 2).unwrap();
+        }
     }
 
     #[test]

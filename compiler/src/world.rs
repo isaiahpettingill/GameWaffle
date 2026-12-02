@@ -2,6 +2,7 @@
 
 mod effects;
 mod seams;
+mod styles;
 
 use crate::{
     art::{self, Pixels},
@@ -33,6 +34,7 @@ pub struct Atlas {
 
 pub struct World {
     pub rooms: BTreeMap<String, Value>,
+    pub tile_cells: BTreeMap<String, BTreeMap<u32, Vec<Value>>>,
     pub views: BTreeMap<String, Value>,
     pub atlases: BTreeMap<String, Atlas>,
     pub authoring: BTreeMap<String, Value>,
@@ -104,6 +106,8 @@ impl World {
             scripts.insert(id.clone(), source);
         }
         let map = seams::Map::new(rooms, &scripts, &start, size)?;
+        let plan = styles::plan(rooms, &scripts, size)?;
+        let encounters = styles::encounters(&project["encounters"], &assets.sprites)?;
         let mut player_types = BTreeSet::new();
         if assigns_player {
             player_types.extend(assets.entity_settings.keys().cloned());
@@ -129,7 +133,7 @@ impl World {
                 }
             }
         }
-        let carry_players = rooms.len() > 1 && !player_types.is_empty();
+        let carry_players = (rooms.len() > 1 || !plan.roots.is_empty()) && !player_types.is_empty();
         let mut global_images = Images::new();
         for name in &hud {
             include_sprite(assets, &mut global_images, name, &mut HashSet::new())?;
@@ -194,6 +198,7 @@ impl World {
         global_images.insert("ui/font".into(), default.art.clone());
         let mut world = Self {
             rooms: BTreeMap::new(),
+            tile_cells: BTreeMap::new(),
             views: BTreeMap::new(),
             atlases: BTreeMap::new(),
             authoring: BTreeMap::new(),
@@ -204,11 +209,12 @@ impl World {
             font_fallback: fallback,
             shader_assets,
         };
-        for (id, room) in rooms {
+        let mut compiled = BTreeMap::new();
+        for (id, original) in rooms {
             let source = scripts[id].clone();
             let room = RoomBuilder::build(
                 id,
-                room,
+                original,
                 source,
                 size,
                 game,
@@ -220,7 +226,87 @@ impl World {
                 script_border,
                 rooms,
                 &map,
+                &encounters,
+                0,
             )?;
+            compiled.insert(id.clone(), room);
+        }
+        for (id, copy) in &plan.rooms {
+            let original = styles::rotate(&rooms[&copy.source], size, copy.turns)?;
+            let mut source = scripts[&copy.source].clone();
+            source.exits.clear();
+            let room = RoomBuilder::build(
+                id,
+                &original,
+                source,
+                size,
+                game,
+                assets,
+                global_images.clone(),
+                &player_types,
+                carry_players,
+                tile_sensing,
+                script_border,
+                rooms,
+                &map,
+                &encounters,
+                copy.turns,
+            )?;
+            compiled.insert(id.clone(), room);
+        }
+        for (id, generation) in plan.roots {
+            compiled.get_mut(&id).unwrap().room["generation"] = generation.clone();
+            if generation["kind"] == "roguelike" {
+                let templates = std::iter::once(id.as_str()).chain(
+                    list(&generation, "candidates")
+                        .iter()
+                        .flat_map(|candidate| list(candidate, "rooms"))
+                        .filter_map(Value::as_str),
+                );
+                for template in templates {
+                    let room = compiled.get_mut(template).unwrap();
+                    if room.room["portals"].is_null() {
+                        room.room["portals"] = styles::portals(&room.room, &assets.sprites);
+                    }
+                }
+                let room = compiled.get_mut(&id).unwrap();
+                room.authoring["portals"] = room.room["portals"].clone();
+                continue;
+            }
+            let sections: Vec<_> = list(&generation, "sections")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let originals: Vec<_> = sections
+                .iter()
+                .map(|id| {
+                    let source = &compiled[*id];
+                    (source.room.clone(), source.images.clone())
+                })
+                .collect();
+            for (index, section) in sections.iter().enumerate() {
+                let previous = (index + sections.len() - 1) % sections.len();
+                let next = (index + 1) % sections.len();
+                let room = compiled.get_mut(*section).unwrap();
+                styles::stitch(
+                    room,
+                    (&originals[previous].0, &originals[previous].1),
+                    (&originals[next].0, &originals[next].1),
+                    generation["direction"].as_str().unwrap(),
+                    &assets.frames,
+                )?;
+                let mut neighbors = Vec::new();
+                for neighbor in [sections[previous], sections[next]] {
+                    if neighbor != *section && !neighbors.contains(&neighbor) {
+                        neighbors.push(neighbor);
+                    }
+                }
+                room.room["neighbors"] = json!(neighbors);
+                room.view["neighbors"] = json!(neighbors);
+                layout_key(&mut room.room)?;
+            }
+        }
+        for (id, room) in compiled {
             let atlas = art::pack_atlas(
                 room.images
                     .iter()
@@ -240,7 +326,12 @@ impl World {
             );
             world.views.insert(id.clone(), room.view);
             world.rooms.insert(id.clone(), room.room);
-            world.authoring.insert(id.clone(), room.authoring);
+            if !room.tile_cells.is_empty() {
+                world.tile_cells.insert(id.clone(), room.tile_cells);
+            }
+            if rooms.contains_key(&id) {
+                world.authoring.insert(id, room.authoring);
+            }
         }
         Ok(world)
     }
@@ -277,6 +368,7 @@ fn read_room(
 
 struct RoomBuilder {
     images: Images,
+    tile_cells: BTreeMap<u32, Vec<Value>>,
     room: Value,
     view: Value,
     authoring: Value,
@@ -329,18 +421,9 @@ impl RoomBuilder {
         script_border: bool,
         all_rooms: &Object,
         map: &seams::Map,
+        encounters: &BTreeMap<String, Value>,
+        turns: u8,
     ) -> Result<Self> {
-        if !room["generation"].is_null()
-            || authored
-                .script
-                .as_ref()
-                .is_some_and(|script| script.initial.generation.is_some())
-        {
-            return Err(format!(
-                "{id}: procedural rooms require the native room-generation compiler"
-            )
-            .into());
-        }
         let limit = i64::from(4096 / size);
         let dimensions = Dimensions {
             cols: assets::whole(&room["cols"], 1, limit, "room columns")? as u32,
@@ -460,7 +543,7 @@ impl RoomBuilder {
             let source = init
                 .and_then(|init| init.instances.get(&name))
                 .and_then(Value::as_object);
-            let entry = source.map_or_else(
+            let mut entry = source.map_or_else(
                 || entity.clone(),
                 |source| assets::placement(entity, source),
             );
@@ -468,6 +551,34 @@ impl RoomBuilder {
                 .as_str()
                 .ok_or("Choose an entity to place")?;
             include_sprite(assets, &mut images, sprite, &mut used)?;
+            if !entry["encounter"].is_null() {
+                if !entry["player"].is_null() {
+                    return Err(format!("Do not randomize a player placement: {name}").into());
+                }
+                let choices = entry["encounter"]
+                    .as_str()
+                    .and_then(|table| encounters.get(table));
+                let choices = if let Some(choices) = choices {
+                    choices.clone()
+                } else {
+                    styles::encounter(
+                        &entry["encounter"],
+                        &assets.sprites,
+                        &format!("{id}: {name}"),
+                    )?
+                };
+                for target in choices
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|entry| entry["sprite"].as_str())
+                {
+                    include_sprite(assets, &mut images, target, &mut used)?;
+                }
+                entry["encounter"] = choices;
+            } else if let Some(entry) = entry.as_object_mut() {
+                entry.shift_remove("encounter");
+            }
             geometry.place_entity(id, &name, entry, dimensions, game, assets)?;
         }
         for (index, layer) in list(room, "layers").iter().enumerate() {
@@ -489,6 +600,7 @@ impl RoomBuilder {
                 &mut images,
                 &mut used,
                 sensing,
+                turns,
             )?;
         }
         let exits = compile_exits(id, &authored.exits, all_rooms, &game.flags)?;
@@ -521,6 +633,7 @@ impl RoomBuilder {
             &spans,
             game,
         )?;
+        let generation = init.and_then(|init| init.generation.clone());
         let host = authored.script.take().and_then(|script| {
             if script.events.is_empty() {
                 return None;
@@ -547,7 +660,7 @@ impl RoomBuilder {
         let mut fields = json!({
             "scriptHost":host,"cols":cols,"rows":rows,"gravity":gravity,"view":kind,
             "entities":geometry.entities,"solids":geometry.solids,"blockers":geometry.blockers,
-            "tileCells":geometry.tile_cells,"exits":runtime_exits,"cameraZoom":camera_zoom,
+            "exits":runtime_exits,"cameraZoom":camera_zoom,
             "groupCameraOverride":settings["groupCamera"],
             "group_camera":settings["groupCamera"].as_bool().or(game.group_camera).unwrap_or(false)
         });
@@ -555,13 +668,14 @@ impl RoomBuilder {
             .as_object_mut()
             .unwrap()
             .extend(std::mem::take(fields.as_object_mut().unwrap()));
-        let layout = json!({"size":size,"gravity":gravity,"cols":cols,"rows":rows,
-            "solids":simulation["solids"],"entities":simulation["entities"],"scriptHost":simulation["scriptHost"]});
-        let key = Sha256::digest(serde_json::to_vec(&layout)?);
-        simulation["layoutKey"] = format!("{key:x}").into();
-        let authoring = json!({"view":kind,"exits":exits,"collision":geometry.collision,"players":geometry.players});
+        layout_key(&mut simulation)?;
+        let mut authoring = json!({"view":kind,"exits":exits,"collision":geometry.collision,"players":geometry.players});
+        if let Some(generation) = generation {
+            authoring["generation"] = generation;
+        }
         Ok(Self {
             images,
+            tile_cells: geometry.tile_cells,
             room: simulation,
             view,
             authoring,
@@ -610,12 +724,6 @@ impl Geometry {
         } else if entry["spawnWhenConnected"] == true {
             return Err(format!(
                 "Assign a player slot to {name} before using spawn_when_connected"
-            )
-            .into());
-        }
-        if !entry["encounter"].is_null() {
-            return Err(format!(
-                "{room}: encounter placements require the native room-generation compiler"
             )
             .into());
         }
@@ -675,11 +783,12 @@ impl Geometry {
         index: usize,
         layer: &Value,
         dimensions: Dimensions,
-        assets: &Assets<'_>,
+        assets: &mut Assets<'_>,
         game: &GameDeclarations,
         images: &mut Images,
         used: &mut HashSet<String>,
         sense: bool,
+        turns: u8,
     ) -> Result<()> {
         let order = layer["order"].as_i64().unwrap_or(index as i64);
         if !(-10000..=10000).contains(&order) {
@@ -704,8 +813,10 @@ impl Geometry {
                 .tiles
                 .get(id)
                 .ok_or_else(|| format!("Unknown tile: {id}"))?;
+            let sample_x = cell[4].as_u64().unwrap_or(u64::from(x)) as usize;
+            let sample_y = cell[5].as_u64().unwrap_or(u64::from(y)) as usize;
             let variant = cell[3].as_u64().map_or(
-                (x as usize * 37 + y as usize * 17) % tile.authored_variants,
+                (sample_x * 37 + sample_y * 17) % tile.authored_variants,
                 |variant| variant as usize,
             );
             let clip = tile
@@ -719,7 +830,11 @@ impl Geometry {
             }
             let gates = conditions([layer, &tile.settings], &game.flags)?;
             let gated = !gates.as_array().unwrap().is_empty();
-            let host = tile.hosts.get(variant);
+            let host = tile.hosts.get(variant).cloned();
+            let clip = clip
+                .iter()
+                .map(|frame| styles::rotated_frame(&mut assets.frames, frame, turns))
+                .collect::<Result<Vec<_>>>()?;
             let baked = host.is_none()
                 && !gated
                 && matches!(physics.mode, Mode::None | Mode::Static)
@@ -741,8 +856,23 @@ impl Geometry {
                 Value::Null
             };
             let [center_x, center_y] = dimensions.center(x, y);
-            if let Some(host) = host {
-                include_sprite(assets, images, host, used)?;
+            if let Some(host) = host.as_ref() {
+                let host = if turns == 0 {
+                    host.clone()
+                } else {
+                    let rotated = format!("{host}/rotate{turns}");
+                    if !assets.sprites.contains_key(&rotated) {
+                        let mut sprite = assets.sprites[host].clone();
+                        for clip in sprite.clips.values_mut() {
+                            for frame in &mut clip.frames {
+                                *frame = styles::rotated_frame(&mut assets.frames, frame, turns)?;
+                            }
+                        }
+                        assets.sprites.insert(rotated.clone(), sprite);
+                    }
+                    rotated
+                };
+                include_sprite(assets, images, &host, used)?;
                 let mut placed = physics.clone();
                 if placed.mode == Mode::None && !tile.inert {
                     placed.mode = Mode::Sensor;
@@ -764,7 +894,7 @@ impl Geometry {
                 });
                 chunk.blit(&assets.frames[&clip[0].image], x * size, y * size);
             } else {
-                for frame in clip {
+                for frame in &clip {
                     include_frame(assets, images, frame)?;
                 }
                 let mut placed = physics.clone();
@@ -1022,6 +1152,14 @@ fn add_script_images(assets: &mut Assets<'_>, images: &mut Images, usage: &Usage
             },
         );
     }
+    Ok(())
+}
+
+fn layout_key(room: &mut Value) -> Result<()> {
+    let layout = json!({"size":room["size"],"gravity":room["gravity"],"cols":room["cols"],"rows":room["rows"],
+        "solids":room["solids"],"entities":room["entities"],"scriptHost":room["scriptHost"]});
+    let key = Sha256::digest(serde_json::to_vec(&layout)?);
+    room["layoutKey"] = format!("{key:x}").into();
     Ok(())
 }
 

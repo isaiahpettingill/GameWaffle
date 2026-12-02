@@ -43,7 +43,7 @@ pub struct Frame {
     pub ms: u16,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Clip {
     pub frames: Vec<Frame>,
     pub repeat: u16,
@@ -198,7 +198,7 @@ impl Physics {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sprite {
     pub clips: BTreeMap<String, Clip>,

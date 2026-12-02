@@ -21,14 +21,14 @@ pub struct DrawnShape {
     pub h: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Collider {
     Polygon { points: Vec<[f64; 2]> },
     Circle { center: [f64; 2], radius: f64 },
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Colliders {
     #[serde(skip_serializing_if = "Vec::is_empty")]

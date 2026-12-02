@@ -527,7 +527,7 @@ pub struct HealthBarView {
     pub fraction: f32,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RuntimeEvent {
     ScriptError {
@@ -547,7 +547,7 @@ pub enum RuntimeEvent {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SoundCommand {
     Play { entity: u32, sound: String },
