@@ -209,19 +209,18 @@ fn dispatch(
     }
     let request_url = request.url();
     let (path, query) = request_url.split_once('?').unwrap_or((request_url, ""));
-    let path = if path == "/" && matches!(session, Session::Cartridge(_)) {
-        "/player.html".to_owned()
-    } else {
-        path.to_owned()
-    };
-    if path == "/player.html"
-        && request.method() == &Method::Get
-        && let Some(origin) = lan
+    let path = path.to_owned();
+    let open_cartridge = path == "/" && matches!(session, Session::Cartridge(_));
+    if matches!(request.method(), Method::Get | Method::Head)
+        && (open_cartridge || path == "/player.html" && lan.is_some())
     {
-        let mut redirect = Url::parse(origin).expect("valid LAN URL");
+        let mut redirect = Url::parse(lan.unwrap_or(origin)).expect("valid Studio URL");
         redirect.set_path("/player.html");
         if !query.is_empty() {
             redirect.set_query(Some(query));
+        }
+        if open_cartridge {
+            redirect.query_pairs_mut().append_pair("play", "1");
         }
         respond(
             request,
@@ -423,12 +422,11 @@ pub(crate) fn bundled_file(bundled: &Path, request: &str) -> Option<(PathBuf, &'
     }) {
         return None;
     }
-    let root = if relative == "gamewaffle-player.html" {
-        bundled.join("standalone")
-    } else {
-        bundled.join("site")
+    let path = match relative {
+        "gamewaffle-player.html" => bundled.join("standalone").join(relative),
+        "offline.html" => bundled.join("standalone/player.html"),
+        _ => bundled.join("site").join(relative),
     };
-    let path = root.join(relative);
     let mime = match path.extension()?.to_str()? {
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
@@ -504,6 +502,32 @@ mod tests {
         let mut bytes = Vec::new();
         client.read_to_end(&mut bytes).unwrap();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn opening_a_cartridge_loads_it_in_the_player() {
+        use gamewaffle_compiler::{build::compile_cartridge, project::ProjectStore};
+        let temp = tempfile::tempdir().unwrap();
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo");
+        let store = ProjectStore::open(&demo).unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let bytes = compile_cartridge(&store, None, &key).unwrap();
+        let cart = temp.path().join("game.waffle");
+        fs::write(&cart, &bytes).unwrap();
+        let server = EditorServer::start_cartridge(
+            temp.path(),
+            &cart,
+            temp.path(),
+            "http://127.0.0.1:7000",
+            None,
+        )
+        .unwrap();
+        let address = server.url.trim_start_matches("http://");
+        let response = exchange(address, "/?room=yard", "GET", None, "");
+        assert!(response.starts_with("HTTP/1.1 302"));
+        assert!(response.contains("/player.html?room=yard&play=1"));
+        let response = exchange(address, "/api/project", "GET", None, "");
+        assert!(response.starts_with("HTTP/1.1 403"));
     }
 
     #[test]

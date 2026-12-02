@@ -92,6 +92,7 @@ pub struct EditorBuild {
     pub thumbnails: Thumbnails,
     pub room_authoring: BTreeMap<String, Value>,
     pub shader_definitions: BTreeMap<String, Value>,
+    pub entity_behavior: BTreeMap<String, (bool, bool)>,
 }
 
 #[derive(Serialize)]
@@ -265,6 +266,16 @@ fn build(
     } else {
         Vec::new()
     };
+    let entity_behavior = if editor {
+        assets
+            .sprites
+            .iter()
+            .filter(|(id, _)| !id.starts_with('@'))
+            .map(|(id, sprite)| (id.clone(), (sprite.script_gravity, sprite.script_jump)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let shader_definitions = game.shaders.into_iter().map(|(id, shader)| {
         let data = Value::Object(shader.descriptor);
         (id,json!({"title":data["title"],"uniformSize":data["uniformSize"],"parameters":data["parameters"]}))
@@ -275,6 +286,7 @@ fn build(
         thumbnails,
         room_authoring: world.authoring,
         shader_definitions,
+        entity_behavior,
     })
 }
 

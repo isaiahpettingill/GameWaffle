@@ -13,6 +13,8 @@ Section
   SetOutPath "$INSTDIR"
   File /r "..\stage\*"
   Delete "$INSTDIR\node.exe"
+  Delete "$INSTDIR\src\server.mjs"
+  Delete "$INSTDIR\packaging\studio.mjs"
   RMDir /r "$INSTDIR\node_modules"
   CreateDirectory "$SMPROGRAMS\GameWaffle"
   CreateShortcut "$SMPROGRAMS\GameWaffle\Studio.lnk" "$INSTDIR\gamewaffle-studio.exe"

@@ -77,6 +77,7 @@ struct Build {
     preview_key: String,
     room_authoring: std::collections::BTreeMap<String, Value>,
     shader_definitions: std::collections::BTreeMap<String, Value>,
+    entity_behavior: std::collections::BTreeMap<String, (bool, bool)>,
 }
 
 impl Build {
@@ -87,6 +88,7 @@ impl Build {
             thumbnails,
             room_authoring,
             shader_definitions,
+            entity_behavior,
         } = compile_editor(store, key)?;
         gamewaffle_runtime::Runtime::validate_project_cartridge(&cartridge)?;
         let mut data = Vec::new();
@@ -99,6 +101,7 @@ impl Build {
             preview_key,
             room_authoring,
             shader_definitions,
+            entity_behavior,
         })
     }
 }
@@ -378,7 +381,32 @@ impl Editor {
         Reply::json(&self.description(self.project()?)?)
     }
 
+    fn describe_behavior(&self, mut project: Value) -> Value {
+        let players: std::collections::HashSet<_> = project["rooms"]
+            .as_object()
+            .into_iter()
+            .flat_map(|rooms| rooms.values())
+            .flat_map(|room| room["entities"].as_array().into_iter().flatten())
+            .filter(|entity| entity["standardMovement"] == true)
+            .filter_map(|entity| entity["sprite"].as_str().map(str::to_owned))
+            .collect();
+        if let Some(sprites) = project["sprites"].as_object_mut() {
+            for (id, entity) in sprites {
+                if let Some(&(gravity, jump)) = self.build.entity_behavior.get(id) {
+                    if entity["gravityMode"].is_null() {
+                        entity["gravityMode"] = if gravity { "script" } else { "room" }.into();
+                    }
+                    if players.contains(id) && entity["legacyBuiltInJump"].is_null() {
+                        entity["legacyBuiltInJump"] = (!jump).into();
+                    }
+                }
+            }
+        }
+        project
+    }
+
     fn description(&self, project: Value) -> Result<Value> {
+        let project = self.describe_behavior(project);
         let mut backgrounds = Object::new();
         if let Some(rooms) = project["rooms"].as_object() {
             for (id, room) in rooms {
@@ -583,19 +611,32 @@ impl Editor {
     }
 
     fn commit(&mut self, changes: Changes) -> Result<()> {
+        self.commit_validated(changes, None)
+    }
+
+    fn commit_validated(&mut self, changes: Changes, module: Option<&str>) -> Result<()> {
         let key = &self.key;
         let paths: Vec<_> = changes.keys().cloned().collect();
-        let build = self
-            .store
-            .save_validated(changes, |draft| Build::compile(draft, key))?;
+        let build = self.store.save_validated(changes, |draft| {
+            if let Some(module) = module {
+                let project = serde_json::from_slice(&draft.read(MANIFEST)?)?;
+                let declarations = GameDeclarations::load(&project, draft)?;
+                declarations.validate_module(module, draft)?;
+            }
+            Build::compile(draft, key)
+        })?;
         self.sync_directory(&paths);
         self.update(build);
         Ok(())
     }
 
     fn commit_edit(&mut self, changes: Changes) -> Result<String> {
+        self.commit_edit_validated(changes, None)
+    }
+
+    fn commit_edit_validated(&mut self, changes: Changes, module: Option<&str>) -> Result<String> {
         let records = self.history.plan(&self.store, &changes)?;
-        self.commit(changes)?;
+        self.commit_validated(changes, module)?;
         Ok(self.history.record(records))
     }
 
@@ -979,6 +1020,9 @@ impl Editor {
         debug: bool,
     ) -> Result<Reply> {
         let mut project = self.project()?;
+        if method == &Method::Put && !matches!(script, ScriptPath::Module(_)) {
+            project = self.describe_behavior(project);
+        }
         let (preferred, fallback) = script.paths(&project)?;
         let stored = if let ScriptPath::Tile(id) = script {
             read_tile_source(
@@ -1072,12 +1116,15 @@ impl Editor {
                     script.default_path()
                 };
                 let persisted = text_with_layout(text, unit.get("layout"))?;
-                script.update_project(&mut project, &file);
-                let changes = Changes::from([
-                    (file.clone(), Some(persisted.into_bytes())),
-                    (MANIFEST.into(), Some(manifest_bytes(&project)?)),
-                ]);
-                let edit = self.commit_edit(changes)?;
+                let mut changes = Changes::from([(file.clone(), Some(persisted.into_bytes()))]);
+                let module = if let ScriptPath::Module(id) = script {
+                    Some(id)
+                } else {
+                    script.update_project(&mut project, &file);
+                    changes.insert(MANIFEST.into(), Some(manifest_bytes(&project)?));
+                    None
+                };
+                let edit = self.commit_edit_validated(changes, module)?;
                 Reply::json(
                     &json!({"ok":true,"path":file,"source":text,"edit":edit,"roomAuthoring":self.build.room_authoring}),
                 )
@@ -1503,6 +1550,58 @@ mod tests {
                     .unwrap();
             runtime.advance_buttons(0, 2).unwrap();
         }
+    }
+
+    #[test]
+    fn rejects_invalid_unused_modules_before_writing() {
+        let (folder, project) = fixture();
+        let mut editor = Editor::open(&project, folder.path()).unwrap();
+        let invalid = send(
+            &mut editor,
+            Method::Put,
+            "/api/module/unused",
+            json!({"source":"proc helper()\n  emit_event(\"unknown\")\nend\n"}),
+        );
+        assert_eq!(invalid.status, 400);
+        assert!(!project.join("scripts/modules/unused.ws").exists());
+        let valid = send(
+            &mut editor,
+            Method::Put,
+            "/api/module/unused",
+            json!({"source":"proc helper()\n  wait(1)\nend\n"}),
+        );
+        json_reply(valid);
+        assert!(project.join("scripts/modules/unused.ws").exists());
+    }
+
+    #[test]
+    fn tile_sensing_cells_load_with_integer_keys() {
+        let (folder, project) = fixture();
+        let mut editor = Editor::open(&project, folder.path()).unwrap();
+        let mut manifest = editor.project().unwrap();
+        let demo =
+            ProjectStore::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo")).unwrap();
+        let demo_manifest: Value = serde_json::from_slice(&demo.read(MANIFEST).unwrap()).unwrap();
+        let original = demo_manifest["tiles"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap();
+        let original_source = original["source"].as_str().unwrap();
+        let extension = uploads::extension(original_source);
+        let asset = format!("assets/tiles/ground.{extension}");
+        manifest["tileSize"] = demo_manifest["tileSize"].clone();
+        manifest["tiles"]["ground"] = original.clone();
+        manifest["tiles"]["ground"]["source"] = asset.clone().into();
+        manifest["rooms"]["first"]["layers"] =
+            json!([{"name":"Ground","collidable":true,"cells":[[0,1,"ground",0]]}]);
+        let changes=Changes::from([
+            (MANIFEST.into(),Some(manifest_bytes(&manifest).unwrap())),
+            (asset,Some(demo.read(original_source).unwrap().into_owned())),
+            ("scripts/rooms/first.ws".into(),Some(b"on tick\n  if tile.touching_kind(0, \"solid\", \"any\")\n    wait(1)\n  end\nend\n".to_vec())),
+        ]);
+        editor.commit(changes).unwrap();
     }
 
     #[test]

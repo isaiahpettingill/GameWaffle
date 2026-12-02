@@ -194,18 +194,43 @@ impl GameDeclarations {
         self.compile_linked(unit, &modules, scope)
     }
 
+    pub fn validate_module(&self, id: &str, store: &ProjectStore) -> Result<()> {
+        let modules = load_modules(&serde_json::json!({"imports":[id]}), store)?;
+        let unit = &modules[id];
+        if !unit["collections"].is_null()
+            || unit["declarations"].as_object().is_some_and(|groups| {
+                groups
+                    .values()
+                    .any(|group| group.as_object().is_some_and(|entries| !entries.is_empty()))
+            })
+        {
+            return Err("Move game declarations into the Game script".into());
+        }
+        self.compile_with_scope(unit, &modules, None)?;
+        Ok(())
+    }
+
     pub fn compile_linked(
         &self,
         unit: &Value,
         modules: &Object,
         scope: Scope,
     ) -> Result<CompiledScript> {
+        self.compile_with_scope(unit, modules, Some(scope))
+    }
+
+    fn compile_with_scope(
+        &self,
+        unit: &Value,
+        modules: &Object,
+        scope: Option<Scope>,
+    ) -> Result<CompiledScript> {
         Ok(compile_for_project(
             unit,
             modules,
             ScriptRegistry {
                 pixel_units: self.pixel_units,
-                scope: Some(scope),
+                scope,
                 schema: &self.schema,
                 aliases: &self.aliases,
                 global_constants: &self.constants,
