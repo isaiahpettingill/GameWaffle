@@ -60,6 +60,22 @@ pub fn read_bitfont(config: &Value, store: &ProjectStore, assets: &mut Assets<'_
     }
 }
 
+pub fn inspect(config: &Value, extension: &str, bytes: &[u8]) -> Result<Value> {
+    let font = match extension {
+        "yaff" => yaff(bytes)?,
+        "ase" | "aseprite" => aseprite(&art::read_art(extension, bytes, None)?)?,
+        "png" => sheet(&art::read_art(extension, bytes, None)?, config)?,
+        _ => return Err("Choose a YAFF, Aseprite, or PNG font source".into()),
+    };
+    let mut description = font
+        .layout
+        .map(serde_json::to_value)
+        .transpose()?
+        .unwrap_or_else(|| serde_json::json!({}));
+    description["glyphCount"] = font.glyphs.len().into();
+    Ok(description)
+}
+
 pub fn legacy(assets: &mut Assets<'_>, file: &str, characters: &str) -> Result<Font> {
     let image = assets.art(file, false)?;
     let characters: Vec<_> = characters.chars().collect();

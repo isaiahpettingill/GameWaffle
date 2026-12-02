@@ -1,11 +1,15 @@
 //! The desktop editor's native project API and compilation state.
 
+use crate::{names, uploads};
 use ed25519_dalek::SigningKey;
 use gamewaffle_compiler::{
     build::{EditorBuild, compile_cartridge, compile_editor},
+    font,
     format::format_script,
+    modules::load_modules_for,
     project::{Changes, Error, ProjectStore},
-    source::{read_script, text_with_layout},
+    seeds,
+    source::{read_script, read_tile_source, text_with_layout},
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -32,6 +36,12 @@ pub struct Reply {
 }
 
 impl Reply {
+    fn binary(value: &impl Serialize) -> Result<Self> {
+        let mut data = Vec::new();
+        ciborium::into_writer(value, &mut data)?;
+        Ok(Self::new(200, "application/octet-stream", data))
+    }
+
     pub fn json(value: &impl Serialize) -> Result<Self> {
         Ok(Self::new(
             200,
@@ -40,7 +50,7 @@ impl Reply {
         ))
     }
 
-    fn new(status: u16, mime: &'static str, bytes: impl Into<Arc<[u8]>>) -> Self {
+    pub(crate) fn new(status: u16, mime: &'static str, bytes: impl Into<Arc<[u8]>>) -> Self {
         Self {
             status,
             mime,
@@ -48,7 +58,7 @@ impl Reply {
         }
     }
 
-    fn error(status: u16, error: impl std::fmt::Display) -> Self {
+    pub(crate) fn error(status: u16, error: impl std::fmt::Display) -> Self {
         Self::new(
             status,
             "application/json",
@@ -98,6 +108,49 @@ pub struct Editor {
     source_error: String,
     recovery: PathBuf,
     history: History,
+    directory: Option<DirectoryState>,
+    external_edits: HashMap<String, ExternalEdit>,
+}
+
+struct ExternalEdit {
+    _directory: tempfile::TempDir,
+    file: PathBuf,
+    saved: Vec<u8>,
+    observed: Option<FileStamp>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    modified: std::time::SystemTime,
+    bytes: u64,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let file = fs::metadata(path).ok()?;
+        Some(Self {
+            modified: file.modified().ok()?,
+            bytes: file.len(),
+        })
+    }
+}
+
+struct DirectoryState {
+    files: HashMap<String, FileStamp>,
+}
+
+impl DirectoryState {
+    fn scan(store: &ProjectStore) -> Result<Self> {
+        let mut state = Self {
+            files: HashMap::new(),
+        };
+        for file in store.list("")? {
+            if let Some(stamp) = FileStamp::read(&store.root().join(&file)) {
+                state.files.insert(file, stamp);
+            }
+        }
+        Ok(state)
+    }
 }
 
 impl Editor {
@@ -107,6 +160,11 @@ impl Editor {
         getrandom::fill(&mut random)?;
         let key = SigningKey::from_bytes(&random);
         let build = Build::compile(&store, &key)?;
+        let directory = if store.is_archive() {
+            None
+        } else {
+            Some(DirectoryState::scan(&store)?)
+        };
         let id = format!("{:x}", Sha256::digest(project.to_string_lossy().as_bytes()));
         Ok(Self {
             store,
@@ -117,6 +175,8 @@ impl Editor {
             source_error: String::new(),
             recovery: home.join(".gamewaffle/recovery").join(id),
             history: History::default(),
+            directory,
+            external_edits: HashMap::new(),
         })
     }
 
@@ -147,10 +207,81 @@ impl Editor {
             (&Method::Get, "/api/project") => self.describe(),
             (&Method::Put, "/api/project") => {
                 let value: Value = serde_json::from_slice(data)?;
-                let changes = Changes::from([(MANIFEST.into(), Some(manifest_bytes(&value)?))]);
+                let changes = self.project_changes(&value)?;
                 self.commit(changes)?;
                 Reply::json(&json!({"ok":true,"roomAuthoring":self.build.room_authoring}))
             }
+            (&Method::Post, "/api/open-asset") => {
+                if data.len() > 8192 {
+                    return Err("Choose a project asset".into());
+                }
+                let input: Value = serde_json::from_slice(data)?;
+                let path = input["path"].as_str().ok_or("Choose a project asset")?;
+                self.open_asset(path)?;
+                Reply::json(&json!({"ok":true}))
+            }
+            (&Method::Post, "/api/assets") => self.upload(ciborium::from_reader(data)?),
+            (&Method::Post, "/api/import") => self.import(parameters, data),
+            (&Method::Post, "/api/shaders/preview") => {
+                if data.len() > 65536 {
+                    return Err("Shader graph exceeds 64 KiB".into());
+                }
+                Reply::json(
+                    &gamewaffle_compiler::shader::compile_graph(&serde_json::from_slice(data)?)?
+                        .preview,
+                )
+            }
+            (&Method::Post, "/api/shaders") => {
+                if data.len() > 65536 {
+                    return Err("Shader graph exceeds 64 KiB".into());
+                }
+                self.save_shader(&serde_json::from_slice(data)?)
+            }
+            (&Method::Post, "/api/bitfont") => {
+                let config: Value = serde_json::from_slice(data)?;
+                let path = config["source"]
+                    .as_str()
+                    .filter(|file| file.starts_with("assets/"))
+                    .ok_or("Choose a YAFF, Aseprite, or PNG font source")?;
+                Reply::json(&font::inspect(
+                    &config,
+                    &uploads::extension(path),
+                    &self.store.read(path)?,
+                )?)
+            }
+            (&Method::Post, "/api/tile-previews") => Reply::binary(&uploads::tile_previews(
+                &serde_json::from_slice(data)?,
+                &self.store,
+            )?),
+            (&Method::Get, "/api/room-art") => {
+                let file = parameters.get("path").ok_or("Choose a project image")?;
+                let mut frame = 0;
+                let mut sheet = Value::Null;
+                if let Some(value) = parameters.get("frame") {
+                    frame = value
+                        .parse()
+                        .map_err(|_| "Choose an available image frame")?;
+                    sheet = self.project()?["assetInfo"][file]["sheet"].clone();
+                }
+                let png = uploads::project_art(file, &self.store, &sheet)?.frame_png(frame)?;
+                Ok(Reply::new(200, "image/png", png))
+            }
+            (&Method::Post, "/api/modules") => {
+                let input: Value = serde_json::from_slice(data)?;
+                Reply::json(&load_modules_for(
+                    &input,
+                    &self.store,
+                    input["moduleName"].as_str(),
+                )?)
+            }
+            (&Method::Post, path) if path.starts_with("/api/room-copy/") => self.room_copy(
+                &path["/api/room-copy/".len()..],
+                &serde_json::from_slice(data)?,
+            ),
+            (&Method::Post, path) if path.starts_with("/api/room-player/") => self.room_player(
+                &path["/api/room-player/".len()..],
+                &serde_json::from_slice(data)?,
+            ),
             (&Method::Get, "/api/archive") => Ok(Reply::new(
                 200,
                 "application/octet-stream",
@@ -215,7 +346,10 @@ impl Editor {
     }
 
     fn describe(&self) -> Result<Reply> {
-        let project = self.project()?;
+        Reply::json(&self.description(self.project()?)?)
+    }
+
+    fn description(&self, project: Value) -> Result<Value> {
         let mut backgrounds = Object::new();
         if let Some(rooms) = project["rooms"].as_object() {
             for (id, room) in rooms {
@@ -296,11 +430,108 @@ impl Editor {
             }).unwrap_or_else(|error|json!({"error":error.to_string(),"tags":[]}));
             Some((file.clone(),description))
         }).collect();
-        Reply::json(
-            &json!({"path":self.display_path,"project":project,"gameScript":script,
+        Ok(
+            json!({"path":self.display_path,"project":project,"gameScript":script,
             "revision":self.revision,"previewKey":self.build.preview_key,"roomAuthoring":self.build.room_authoring,
             "roomBackgrounds":backgrounds,"shaderDefinitions":self.build.shader_definitions,"assets":assets,"art":art}),
         )
+    }
+
+    fn open_asset(&mut self, path: &str) -> Result<()> {
+        if !uploads::listed(&uploads::extension(path))
+            || !files(&self.store, "assets")?
+                .iter()
+                .any(|file| file == path)
+        {
+            return Err("Choose an asset from the project".into());
+        }
+        let file = if self.store.is_archive() {
+            if !self.external_edits.contains_key(path) {
+                let directory = tempfile::Builder::new()
+                    .prefix("gamewaffle-art-")
+                    .tempdir()?;
+                let file = directory
+                    .path()
+                    .join(Path::new(path).file_name().ok_or("Missing asset name")?);
+                let saved = self.store.read(path)?.into_owned();
+                fs::write(&file, &saved)?;
+                let observed = FileStamp::read(&file);
+                self.external_edits.insert(
+                    path.into(),
+                    ExternalEdit {
+                        _directory: directory,
+                        file,
+                        saved,
+                        observed,
+                    },
+                );
+            }
+            self.external_edits[path].file.clone()
+        } else {
+            let file = self.store.root().join(path).canonicalize()?;
+            if !file.starts_with(self.store.root())
+                || uploads::extension(path) != uploads::extension(&file.to_string_lossy())
+            {
+                return Err("Choose a project asset with a matching extension".into());
+            }
+            file
+        };
+        open::that_detached(file)?;
+        Ok(())
+    }
+
+    pub(crate) fn poll_external_changes(&mut self) {
+        if let Err(error) = self.refresh_external_changes() {
+            self.source_error = error.to_string();
+        }
+    }
+
+    fn refresh_external_changes(&mut self) -> Result<()> {
+        if let Some(directory) = &mut self.directory {
+            let next = DirectoryState::scan(&self.store)?;
+            if next.files != directory.files {
+                self.directory = Some(next);
+                self.reload()?;
+            }
+        }
+        let mut pending = Vec::new();
+        for (path, edit) in &mut self.external_edits {
+            let observed = FileStamp::read(&edit.file);
+            if observed == edit.observed || observed.is_none() {
+                continue;
+            }
+            let bytes = fs::read(&edit.file)?;
+            edit.observed = observed;
+            if bytes == edit.saved {
+                continue;
+            }
+            if self.store.read(path)?.as_ref() != edit.saved {
+                return Err(format!(
+                    "The project also changed this asset. Your edit is still at {}",
+                    edit.file.display()
+                )
+                .into());
+            }
+            pending.push((path.clone(), bytes));
+        }
+        for (path, bytes) in pending {
+            self.commit(Changes::from([(path.clone(), Some(bytes.clone()))]))
+                .map_err(|error| format!("{path}: {error}"))?;
+            self.external_edits.get_mut(&path).unwrap().saved = bytes;
+        }
+        Ok(())
+    }
+
+    fn sync_directory(&mut self, paths: &[String]) {
+        if let Some(directory) = &mut self.directory {
+            for path in paths {
+                if let Some(stamp) = FileStamp::read(&self.store.root().join(path)) {
+                    directory.files.insert(path.clone(), stamp);
+                } else {
+                    directory.files.remove(path);
+                }
+            }
+        }
     }
 
     fn reload(&mut self) -> Result<()> {
@@ -324,17 +555,334 @@ impl Editor {
 
     fn commit(&mut self, changes: Changes) -> Result<()> {
         let key = &self.key;
+        let paths: Vec<_> = changes.keys().cloned().collect();
         let build = self
             .store
             .save_validated(changes, |draft| Build::compile(draft, key))?;
+        self.sync_directory(&paths);
         self.update(build);
         Ok(())
+    }
+
+    fn commit_edit(&mut self, changes: Changes) -> Result<String> {
+        let records = self.history.plan(&self.store, &changes)?;
+        self.commit(changes)?;
+        Ok(self.history.record(records))
+    }
+
+    fn project_changes(&self, project: &Value) -> Result<Changes> {
+        let old = self.project()?;
+        let mut changes = Changes::from([(MANIFEST.into(), Some(manifest_bytes(project)?))]);
+        let configure = read_script(&self.store, "scripts/modules/room_defaults.ws", None)?
+            .is_some_and(|source| {
+                source.unit["routines"]["configure"]["body"].is_array()
+                    && source.unit["routines"]["configure"]["params"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+            });
+        if let Some(rooms) = project["rooms"].as_object() {
+            for (id, room) in rooms {
+                if old["rooms"].get(id).is_none() && room["script"].is_null() {
+                    let path = ScriptPath::Room(id).default_path();
+                    if !valid_id(id) {
+                        return Err("Invalid room name".into());
+                    }
+                    // A removed room can be restored through manifest undo. Keep its script.
+                    if read_optional(&self.store, &path)?.is_some() {
+                        continue;
+                    }
+                    let mut unit = seeds::room(room, &project["roomDefaults"]);
+                    if configure {
+                        unit["imports"] = json!(["room_defaults"]);
+                        unit["events"]["init"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"op":"call","name":"room_defaults.configure","args":[]}));
+                    }
+                    changes.insert(path, Some(format_script(&unit)?.into_bytes()));
+                }
+            }
+        }
+        if let Some(tiles) = project["tiles"].as_object() {
+            for (id, tile) in tiles {
+                if old["tiles"].get(id).is_none()
+                    && tile["script"].is_null()
+                    && seeds::animated(tile)
+                {
+                    if !valid_id(id) {
+                        return Err("Invalid tile name".into());
+                    }
+                    let path = ScriptPath::Tile(id).default_path();
+                    if read_optional(&self.store, &path)?.is_none() {
+                        changes.insert(path, Some(format_script(&seeds::tile(tile))?.into_bytes()));
+                    }
+                }
+            }
+        }
+        Ok(changes)
+    }
+
+    fn upload(&mut self, input: uploads::Upload) -> Result<Reply> {
+        let mut project = self.project()?;
+        let (path, mut changes) =
+            uploads::prepare(&mut project, &files(&self.store, "assets")?, input)?;
+        changes.insert(MANIFEST.into(), Some(manifest_bytes(&project)?));
+        let edit = self.commit_edit(changes)?;
+        let mut output = self.description(project)?;
+        output["path"] = path.into();
+        output["edit"] = edit.into();
+        Reply::json(&output)
+    }
+
+    fn save_shader(&mut self, input: &Value) -> Result<Reply> {
+        let title = uploads::title(input["name"].as_str().unwrap_or_default())?;
+        let graph = &input["graph"];
+        let shader = gamewaffle_compiler::shader::compile_graph(graph)?;
+        let mut project = self.project()?;
+        let (id, path) = if let Some(id) = input["id"].as_str() {
+            let old = &project["shaders"][id];
+            let file = old["source"]
+                .as_str()
+                .filter(|source| {
+                    old["graph"].is_object()
+                        && source.starts_with("assets/shaders/")
+                        && source.ends_with(".spv")
+                })
+                .ok_or("Choose a shader created in Studio")?;
+            (id.to_owned(), file.to_owned())
+        } else {
+            let imports: std::collections::HashSet<_> = files(&self.store, "assets")?
+                .into_iter()
+                .map(|file| file.to_lowercase())
+                .collect();
+            let base = format!("assets/shaders/{}", names::basename(title));
+            let file = names::unique(&base, '-', ".spv", |file| imports.contains(file));
+            (
+                names::resource(title, "shader", &[&project["shaders"]]),
+                file,
+            )
+        };
+        project["shaders"][&id] = json!({"source":path,"title":title,"graph":graph});
+        project["assetInfo"][&path]["kind"] = "shader".into();
+        project["assetInfo"][&path]["name"] = title.into();
+        let changes = Changes::from([
+            (path.clone(), Some(shader.spirv)),
+            (MANIFEST.into(), Some(manifest_bytes(&project)?)),
+        ]);
+        let edit = self.commit_edit(changes)?;
+        let mut reply = self.description(project)?;
+        reply["id"] = id.into();
+        reply["path"] = path.into();
+        reply["edit"] = edit.into();
+        Reply::json(&reply)
+    }
+
+    fn import(&mut self, parameters: &HashMap<String, String>, data: &[u8]) -> Result<Reply> {
+        let name = parameters.get("name").ok_or("Choose a file to upload")?;
+        let kind = parameters.get("kind").map(String::as_str).unwrap_or("");
+        let (stem, extension) = uploads::filename(name)?;
+        let ext = extension.as_str();
+        let limit = if ext == "sf2" { 64 } else { 32 };
+        if data.is_empty() || data.len() > limit * 1024 * 1024 {
+            return Err(format!("Choose a file up to {limit} MiB").into());
+        }
+        let original;
+        let data = match kind {
+            "font" if uploads::font_source(ext) => {
+                original = ciborium::from_reader::<uploads::FontImport, _>(data)?;
+                font::inspect(&original.font_config, ext, &original.data)?;
+                &original.data[..]
+            }
+            "cover" | "background" if uploads::image(ext) => {
+                let image = gamewaffle_compiler::art::read_art(ext, data, None)?;
+                if kind == "cover" && parameters.get("preview").is_some_and(|value| value == "1") {
+                    return Ok(Reply::new(200, "image/png", image.frame_png(0)?));
+                }
+                data
+            }
+            "font" | "cover" | "background" => {
+                return Err("Choose a file that matches the asset type".into());
+            }
+            _ if uploads::audio(ext) || matches!(ext, "png" | "ase" | "aseprite") => data,
+            _ => return Err("Select an image or sound file".into()),
+        };
+        let folder = match kind {
+            "font" => "fonts",
+            "cover" => "covers",
+            "background" => "backgrounds",
+            _ if uploads::audio(ext) => "audio",
+            "tile" => "tiles",
+            _ => "sprites",
+        };
+        let name = if matches!(kind, "font" | "cover" | "background")
+            || matches!(ext, "mid" | "midi" | "sf2")
+        {
+            format!("{}.{ext}", names::basename(stem))
+        } else {
+            name.to_owned()
+        };
+        let base = format!("assets/{folder}/{name}");
+        let files: HashMap<_, _> = files(&self.store, "assets")?
+            .into_iter()
+            .map(|file| (file.to_lowercase(), file))
+            .collect();
+        let mut path = base.clone();
+        let mut digest = String::new();
+        for index in 0.. {
+            let Some(existing) = files.get(&path.to_lowercase()) else {
+                break;
+            };
+            if self.store.read(existing)?.as_ref() == data {
+                return Reply::json(&json!({"path":existing}));
+            }
+            if digest.is_empty() {
+                digest = format!("{:x}", Sha256::digest(data));
+                digest.truncate(12);
+            }
+            let (stem, ext) = base.rsplit_once('.').unwrap();
+            path = if index == 0 {
+                format!("{stem}-{digest}.{ext}")
+            } else {
+                format!("{stem}-{digest}-{index}.{ext}")
+            };
+        }
+        let changes = Changes::from([(path.clone(), Some(data.to_vec()))]);
+        let records = self.history.plan(&self.store, &changes)?;
+        self.store.save(changes)?;
+        self.sync_directory(std::slice::from_ref(&path));
+        self.revision += 1;
+        let edit = self.history.record(records);
+        Reply::json(&json!({"path":path,"edit":edit}))
+    }
+
+    fn room_copy(&mut self, source: &str, input: &Value) -> Result<Reply> {
+        let title = uploads::title(input["name"].as_str().unwrap_or_default())?;
+        if !valid_id(source) {
+            return Err("Choose a room to duplicate".into());
+        }
+        let mut project = self.project()?;
+        let original = project["rooms"][source]
+            .as_object()
+            .ok_or("Choose a room to duplicate")?;
+        let mut copy = original.clone();
+        copy.insert("title".into(), title.into());
+        for key in ["mapPosition", "generation", "script"] {
+            copy.shift_remove(key);
+        }
+        let id = names::resource(title, "room", &[&project["rooms"]]);
+        let (path, fallback) = ScriptPath::Room(source).paths(&project)?;
+        let mut changes = Changes::new();
+        if let Some(source) = read_script(&self.store, &path, fallback.as_deref())? {
+            let extension = uploads::extension(&source.path);
+            let new = format!("scripts/rooms/{id}.{extension}");
+            changes.insert(
+                new.clone(),
+                Some(self.store.read(&source.path)?.into_owned()),
+            );
+            copy.insert("script".into(), new.into());
+        }
+        project["rooms"][&id] = copy.into();
+        changes.insert(MANIFEST.into(), Some(manifest_bytes(&project)?));
+        let edit = self.commit_edit(changes)?;
+        Reply::json(
+            &json!({"id":id,"project":project,"edit":edit,"roomAuthoring":self.build.room_authoring}),
+        )
+    }
+
+    fn room_player(&mut self, id: &str, input: &Value) -> Result<Reply> {
+        if !valid_id(id) {
+            return Err("Choose a room".into());
+        }
+        let slot = input["slot"]
+            .as_u64()
+            .filter(|slot| (1..=4).contains(slot))
+            .ok_or("Choose player 1 through 4")?;
+        let placement = &input["placement"];
+        let name = placement["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or("Name the player instance")?;
+        let sprite = placement["sprite"]
+            .as_str()
+            .ok_or("Choose an entity type")?;
+        let mut project = self.project()?;
+        if !project["rooms"][id].is_object() || project["sprites"].get(sprite).is_none() {
+            return Err("Choose a room and entity type".into());
+        }
+        let script = ScriptPath::Room(id);
+        let (preferred, fallback) = script.paths(&project)?;
+        let stored = read_script(&self.store, &preferred, fallback.as_deref())?;
+        let layout = stored.as_ref().and_then(|source| source.layout.clone());
+        let mut unit = stored.map_or_else(
+            || seeds::room(&project["rooms"][id], &Value::Null),
+            |source| source.unit,
+        );
+        let events = &mut unit["events"];
+        if !events["init"].is_array() {
+            events["init"] = json!([]);
+        }
+        let init = events["init"].as_array_mut().unwrap();
+        if init
+            .first()
+            .is_none_or(|row| row["op"] != "init_properties")
+        {
+            init.insert(0, json!({"op":"init_properties","body":[]}));
+        }
+        let body = init[0]["body"]
+            .as_array_mut()
+            .ok_or("Expected a list of initial properties")?;
+        for (field, value) in [
+            ("player", Value::from(slot)),
+            ("spawn_when_connected", Value::Bool(true)),
+        ] {
+            body.retain(|row| {
+                !(row["op"] == "instance_property"
+                    && row["name"] == field
+                    && row["instance"] == name)
+            });
+            body.push(json!({"op":"instance_property","instance":name,"name":field,"value":value}));
+        }
+        let entities = &mut project["rooms"][id]["entities"];
+        if entities.is_null() {
+            *entities = json!([]);
+        }
+        entities
+            .as_array_mut()
+            .ok_or("Choose a room with entity placements")?
+            .push(json!({"name":name,"sprite":sprite,"x":placement["x"],"y":placement["y"]}));
+        let path = if prefer_native_text(&preferred) {
+            preferred
+        } else {
+            script.default_path()
+        };
+        script.update_project(&mut project, &path);
+        let changes = Changes::from([
+            (
+                path,
+                Some(text_with_layout(&format_script(&unit)?, layout.as_ref())?.into_bytes()),
+            ),
+            (MANIFEST.into(), Some(manifest_bytes(&project)?)),
+        ]);
+        let edit = self.commit_edit(changes)?;
+        Reply::json(
+            &json!({"room":project["rooms"][id],"edit":edit,"roomAuthoring":self.build.room_authoring}),
+        )
     }
 
     fn script(&mut self, method: &Method, script: ScriptPath<'_>, data: &[u8]) -> Result<Reply> {
         let mut project = self.project()?;
         let (preferred, fallback) = script.paths(&project)?;
-        let stored = read_script(&self.store, &preferred, fallback.as_deref())?;
+        let stored = if let ScriptPath::Tile(id) = script {
+            read_tile_source(
+                &self.store,
+                id,
+                &project["tiles"][id],
+                &preferred,
+                fallback.as_deref(),
+            )?
+        } else {
+            read_script(&self.store, &preferred, fallback.as_deref())?
+        };
         match *method {
             Method::Get => {
                 let mut unit = stored
@@ -348,12 +896,35 @@ impl Editor {
                         }
                         unit
                     })
-                    .unwrap_or_else(|| json!({"events":{},"routines":{},"imports":[]}));
+                    .unwrap_or_else(|| match script {
+                        ScriptPath::Game => seeds::game(&project),
+                        ScriptPath::Room(id) => {
+                            seeds::room(&project["rooms"][id], &project["roomDefaults"])
+                        }
+                        ScriptPath::Entity(id) => seeds::entity(&project["sprites"][id]),
+                        ScriptPath::Tile(id) => seeds::tile(&project["tiles"][id]),
+                        ScriptPath::Module(_) => json!({"events":{},"routines":{},"imports":[]}),
+                    });
                 if matches!(script, ScriptPath::Game) {
+                    let mut inherited = Object::new();
                     for key in ["menus", "controls"] {
-                        if unit["declarations"].get(key).is_none() && !project[key].is_null() {
+                        if unit["declarations"].get(key).is_none()
+                            && project[key]
+                                .as_object()
+                                .is_some_and(|values| !values.is_empty())
+                        {
+                            inherited.insert(key.into(), project[key].clone());
                             unit["declarations"][key] = project[key].clone();
                         }
+                    }
+                    if !inherited.is_empty()
+                        && let Some(source) = unit["source"].as_str()
+                    {
+                        unit["source"] = format!(
+                            "{}\n{source}",
+                            format_script(&json!({"declarations":inherited}))?
+                        )
+                        .into();
                     }
                 }
                 Reply::json(&unit)
@@ -391,9 +962,7 @@ impl Editor {
                     (file.clone(), Some(persisted.into_bytes())),
                     (MANIFEST.into(), Some(manifest_bytes(&project)?)),
                 ]);
-                let records = self.history.plan(&self.store, &changes)?;
-                self.commit(changes)?;
-                let edit = self.history.record(records);
+                let edit = self.commit_edit(changes)?;
                 Reply::json(
                     &json!({"ok":true,"path":file,"source":text,"edit":edit,"roomAuthoring":self.build.room_authoring}),
                 )
@@ -725,6 +1294,62 @@ mod tests {
             String::from_utf8_lossy(&response.bytes)
         );
         serde_json::from_slice(&response.bytes).unwrap()
+    }
+
+    #[test]
+    fn adds_new_room_defaults_and_imports_undoable_art() {
+        let (folder, project) = fixture();
+        let mut editor = Editor::open(&project, folder.path()).unwrap();
+        let mut manifest = editor.project().unwrap();
+        manifest["roomDefaults"] = json!({"cameraZoom":3});
+        manifest["rooms"]["second"] = json!({"cols":12,"rows":12,"entities":[],"layers":[]});
+        json_reply(send(&mut editor, Method::Put, "/api/project", manifest));
+        let unit = json_reply(send(
+            &mut editor,
+            Method::Get,
+            "/api/room-script/second",
+            Value::Null,
+        ));
+        assert!(
+            unit["events"]["init"][0]["body"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["op"] == "camera_zoom" && row["zoom"] == 3)
+        );
+
+        #[derive(Serialize)]
+        struct Upload<'a> {
+            kind: &'a str,
+            filename: &'a str,
+            name: &'a str,
+            data: &'a serde_bytes::Bytes,
+        }
+        let original = include_bytes!("../../compiler/data/builtin-font.png");
+        let upload = Upload {
+            kind: "sprite",
+            filename: "duck.png",
+            name: "Dück!",
+            data: serde_bytes::Bytes::new(original),
+        };
+        let mut body = Vec::new();
+        ciborium::into_writer(&upload, &mut body).unwrap();
+        let reply =
+            json_reply(editor.request(&Method::Post, "/api/assets", &HashMap::new(), &body));
+        let asset = reply["path"].as_str().unwrap();
+        assert_eq!(asset, "assets/sprites/duck.png");
+        assert_eq!(reply["project"]["sprites"]["duck"]["source"], asset);
+        let parameters = HashMap::from([("path".to_owned(), asset.to_owned())]);
+        let preview = editor.request(&Method::Get, "/api/room-art", &parameters, &[]);
+        assert_eq!(preview.mime, "image/png");
+        json_reply(send(
+            &mut editor,
+            Method::Post,
+            "/api/file-history",
+            json!({"id":reply["edit"],"back":true}),
+        ));
+        assert!(!project.join(asset).exists());
+        assert!(editor.project().unwrap()["sprites"]["duck"].is_null());
     }
 
     #[test]

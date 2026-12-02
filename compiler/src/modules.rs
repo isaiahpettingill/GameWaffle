@@ -11,8 +11,17 @@ use std::collections::HashSet;
 type Result<T> = std::result::Result<T, Error>;
 
 pub fn load_modules(unit: &Value, store: &ProjectStore) -> Result<Map<String, Value>> {
+    load_modules_for(unit, store, None)
+}
+
+pub fn load_modules_for(
+    unit: &Value,
+    store: &ProjectStore,
+    root: Option<&str>,
+) -> Result<Map<String, Value>> {
     let mut modules = Map::new();
-    load(unit, store, &mut modules, &mut HashSet::new(), 0)?;
+    let mut visiting = root.into_iter().map(str::to_owned).collect();
+    load(unit, store, &mut modules, &mut visiting, 0)?;
     Ok(modules)
 }
 

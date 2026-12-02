@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-const RUNTIME_ABI: u32 = 37;
+pub const RUNTIME_ABI: u32 = 37;
 
 #[derive(Serialize)]
 pub struct Audio {

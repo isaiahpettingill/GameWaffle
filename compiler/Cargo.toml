@@ -8,7 +8,7 @@ license = "0BSD"
 ciborium = "0.2.2"
 ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
 gamewaffle-asset-codec = { path = "../asset-codec", default-features = false }
-gamewaffle-shader-tools = { path = "../shader-tools" }
+gamewaffle-shader-tools = { path = "../shader-tools", features = ["compile"] }
 indexmap = { version = "2", features = ["serde"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 json5 = "0.4"

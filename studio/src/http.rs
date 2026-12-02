@@ -1,7 +1,12 @@
 //! Loopback-only HTTP adapter for the native editor API and bundled webview UI.
 
-use crate::editor::{Editor, Reply};
+use crate::{
+    editor::{Editor, Reply},
+    releases::{Component, Releases, Target},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use gamewaffle_compiler::project::Error;
+use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
@@ -20,6 +25,42 @@ use url::Url;
 type Result<T> = std::result::Result<T, Error>;
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 
+enum Session {
+    Project(Box<Editor>),
+    Cartridge(Arc<[u8]>),
+}
+
+impl Session {
+    fn request(
+        &mut self,
+        method: &Method,
+        path: &str,
+        parameters: &HashMap<String, String>,
+        body: &[u8],
+    ) -> Reply {
+        match self {
+            Self::Project(editor) => editor.request(method, path, parameters, body),
+            Self::Cartridge(bytes)
+                if matches!(path, "/game.waffle" | "/demo.waffle" | "/lan.waffle")
+                    && matches!(method, Method::Get | Method::Head) =>
+            {
+                if parameters.contains_key("locale") {
+                    Reply::error(400, "Choose the export language from the source project")
+                } else {
+                    Reply::new(200, "application/octet-stream", Arc::clone(bytes))
+                }
+            }
+            Self::Cartridge(_) => Reply::error(403, "Open the source project to use the editor"),
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Self::Project(editor) = self {
+            editor.poll_external_changes();
+        }
+    }
+}
+
 pub struct EditorServer {
     pub url: String,
     stop: Arc<AtomicBool>,
@@ -27,7 +68,22 @@ pub struct EditorServer {
 
 impl EditorServer {
     pub fn start(root: &Path, project: &Path, home: &Path, launcher: &str) -> Result<Self> {
-        let mut editor = Editor::open(project, home)?;
+        let editor = Session::Project(Box::new(Editor::open(project, home)?));
+        Self::serve(root, home, launcher, editor)
+    }
+
+    pub fn start_cartridge(
+        root: &Path,
+        cartridge: &Path,
+        home: &Path,
+        launcher: &str,
+    ) -> Result<Self> {
+        let bytes = fs::read(cartridge)?;
+        gamewaffle_runtime::verify_cartridge(&bytes)?;
+        Self::serve(root, home, launcher, Session::Cartridge(bytes.into()))
+    }
+
+    fn serve(root: &Path, home: &Path, launcher: &str, mut session: Session) -> Result<Self> {
         let server = Server::http("127.0.0.1:0")?;
         let address = server
             .server_addr()
@@ -38,16 +94,29 @@ impl EditorServer {
         let origin = url.clone();
         let bundled = root.join("web-built");
         let launcher = Url::parse(launcher)?;
+        let releases = Releases::new(root, home);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         thread::Builder::new()
             .name("native-project-editor".into())
             .spawn(move || {
+                let mut next_poll = std::time::Instant::now();
                 while !stopping.load(Ordering::Relaxed) {
+                    let now = std::time::Instant::now();
+                    if now >= next_poll {
+                        session.poll();
+                        next_poll = now + Duration::from_millis(500);
+                    }
                     match server.recv_timeout(Duration::from_millis(200)) {
-                        Ok(Some(request)) => {
-                            dispatch(request, &mut editor, &bundled, &launcher, &origin, &host)
-                        }
+                        Ok(Some(request)) => dispatch(
+                            request,
+                            &mut session,
+                            &bundled,
+                            &launcher,
+                            &origin,
+                            &host,
+                            &releases,
+                        ),
                         Ok(None) => (),
                         Err(error) => {
                             eprintln!("Studio project server: {error}");
@@ -68,11 +137,12 @@ impl Drop for EditorServer {
 
 fn dispatch(
     mut request: Request,
-    editor: &mut Editor,
+    session: &mut Session,
     bundled: &Path,
     launcher: &Url,
     origin: &str,
     host: &str,
+    releases: &Releases,
 ) {
     let header = |name: &'static str| {
         request
@@ -98,7 +168,11 @@ fn dispatch(
     }
     let request_url = request.url();
     let (path, query) = request_url.split_once('?').unwrap_or((request_url, ""));
-    let path = path.to_owned();
+    let path = if path == "/" && matches!(session, Session::Cartridge(_)) {
+        "/player.html".to_owned()
+    } else {
+        path.to_owned()
+    };
     if path == "/projects" {
         let mut redirect = launcher.clone();
         if !query.is_empty() {
@@ -115,6 +189,41 @@ fn dispatch(
     }
     let method = request.method().clone();
     let get = matches!(method, Method::Get | Method::Head);
+    if path == "/export.html" && get {
+        let parameters: HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        let reply = session.request(&Method::Get, "/game.waffle", &parameters, &[]);
+        if reply.status != 200 {
+            respond(request, reply.status, reply.mime, reply.bytes, None);
+            return;
+        }
+        match standalone(
+            &bundled.join("standalone/player-template.html"),
+            &reply.bytes,
+        ) {
+            Ok(html) => respond(
+                request,
+                200,
+                "text/html; charset=utf-8",
+                html.into_bytes().into(),
+                None,
+            ),
+            Err(error) => respond(
+                request,
+                400,
+                "application/json",
+                json_error(&error.to_string()),
+                None,
+            ),
+        }
+        return;
+    }
+    if path.starts_with("/api/") && matches!(session, Session::Cartridge(_)) {
+        let reply = Reply::error(403, "Open the source project to use the editor");
+        respond(request, reply.status, reply.mime, reply.bytes, None);
+        return;
+    }
     if path.starts_with("/api/")
         || matches!(
             path.as_str(),
@@ -124,14 +233,19 @@ fn dispatch(
         let parameters: HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect();
+        let limit = if matches!(path.as_str(), "/api/assets" | "/api/import") {
+            65 * 1024 * 1024
+        } else {
+            MAX_BODY
+        };
         let mut body = Vec::new();
         if !get
             && (request
                 .as_reader()
-                .take(MAX_BODY + 1)
+                .take(limit + 1)
                 .read_to_end(&mut body)
                 .is_err()
-                || body.len() as u64 > MAX_BODY)
+                || body.len() as u64 > limit)
         {
             respond(
                 request,
@@ -142,7 +256,26 @@ fn dispatch(
             );
             return;
         }
-        let reply: Reply = editor.request(&method, &path, &parameters, &body);
+        let reply = match (method, path.as_str()) {
+            (Method::Get | Method::Head, "/api/desktop") => {
+                let cart = session.request(&Method::Get, "/game.waffle", &parameters, &[]);
+                if cart.status == 200 {
+                    match Target::parse(parameters.get("target").map(String::as_str))
+                        .and_then(|target| releases.desktop(&cart.bytes, target))
+                    {
+                        Ok(zip) => Reply::new(200, "application/zip", zip),
+                        Err(error) => Reply::error(400, error),
+                    }
+                } else {
+                    cart
+                }
+            }
+            (Method::Post, "/api/update") => match release_update(releases, &body) {
+                Ok(reply) => reply,
+                Err(error) => Reply::error(400, error),
+            },
+            (method, _) => session.request(&method, &path, &parameters, &body),
+        };
         respond(request, reply.status, reply.mime, reply.bytes, None);
         return;
     }
@@ -169,6 +302,47 @@ fn dispatch(
             None,
         );
     }
+}
+
+#[derive(Deserialize)]
+struct UpdateRequest {
+    component: Component,
+    target: Option<String>,
+    #[serde(default)]
+    install: bool,
+}
+
+fn release_update(releases: &Releases, body: &[u8]) -> Result<Reply> {
+    let input: UpdateRequest = serde_json::from_slice(body)?;
+    let target = Target::parse(input.target.as_deref())?;
+    let update = if input.install {
+        releases.update(input.component, target)?
+    } else {
+        releases.check(input.component, target)?
+    };
+    Reply::json(&update)
+}
+
+fn standalone(path: &Path, cartridge: &[u8]) -> Result<String> {
+    let template = fs::read_to_string(path).map_err(|error| {
+        format!("Build the standalone player before exporting a web game: {error}")
+    })?;
+    let aot = gamewaffle_runtime::compile_aot_scripts(cartridge)?;
+    let replacements = [
+        (
+            "__GAMEWAFFLE_CARTRIDGE_BASE64__",
+            STANDARD.encode(cartridge),
+        ),
+        ("__GAMEWAFFLE_AOT_BASE64__", STANDARD.encode(aot)),
+    ];
+    let mut template = template;
+    for (marker, bytes) in replacements {
+        if template.matches(marker).count() != 1 {
+            return Err("The standalone player template has an invalid cartridge marker".into());
+        }
+        template = template.replacen(marker, &bytes, 1);
+    }
+    Ok(template)
 }
 
 fn bundled_file(bundled: &Path, request: &str) -> Option<(PathBuf, &'static str)> {

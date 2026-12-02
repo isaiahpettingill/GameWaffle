@@ -7,7 +7,7 @@ use crate::{
     game::GameDeclarations,
     initial::Scope,
     project::{Error, ProjectStore},
-    source::read_script,
+    source::{read_script, read_tile_source},
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -496,20 +496,13 @@ impl<'a> Assets<'a> {
         let preferred = format!("scripts/tiles/{id}.ws");
         let fallback = format!("scripts/tiles/{id}.cbor");
         let path = authored["script"].as_str();
-        let mut source = read_script(
+        let source = read_tile_source(
             self.store,
+            id,
+            authored,
             path.unwrap_or(&preferred),
             path.is_none().then_some(&fallback),
         )?;
-        if source.is_none() && path.is_none() {
-            for index in 0..variants.len() {
-                let legacy = format!("scripts/tiles/{id}/{index}.cbor");
-                if let Some(unit) = read_script(self.store, &legacy, None)? {
-                    source = Some(unit);
-                    break;
-                }
-            }
-        }
         let script = source
             .map(|source| self.game.compile(&source.unit, self.store, Scope::Tile))
             .transpose()?;

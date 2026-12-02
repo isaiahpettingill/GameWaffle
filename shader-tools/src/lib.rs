@@ -231,6 +231,15 @@ fn reflection(data: &[u8]) -> Result<Shader, String> {
             (3, 0, AddressSpace::Uniform, TypeInner::Struct { members, span }) if *span > 0 && *span <= MAX_UNIFORMS => {
                 if shader.uniform_size != 0 { return Err("Use one uniform block".into()); }
                 shader.uniform_size = span.next_multiple_of(16);
+                // The WGSL writer wraps a uniform struct in a single SPIR-V block member.
+                // Its inner fields retain the same byte offsets.
+                let members = match members.as_slice() {
+                    [outer] if outer.offset == 0 => match &module.types[outer.ty].inner {
+                        TypeInner::Struct { members, .. } => members,
+                        _ => members,
+                    },
+                    _ => members,
+                };
                 for (index, member) in members.iter().enumerate() {
                     let (scalar, lanes) = match module.types[member.ty].inner {
                         TypeInner::Scalar(scalar) => (scalar, 1),
@@ -301,3 +310,8 @@ pub fn inspect_spirv(data: &[u8]) -> Result<String, String> {
     let shader = reflection(data)?;
     serde_json::to_string(&shader).map_err(|error| error.to_string())
 }
+
+#[cfg(feature = "compile")]
+mod compile;
+#[cfg(feature = "compile")]
+pub use compile::compile_fragment;

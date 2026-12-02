@@ -154,7 +154,7 @@ impl Scope {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Initial {
     pub physics: Object,
     pub definition: Object,

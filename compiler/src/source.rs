@@ -40,6 +40,57 @@ pub fn read_script(
     Ok(None)
 }
 
+/// Promote the first edited legacy variant while keeping a generated seed as fallback.
+pub fn read_tile_source(
+    store: &ProjectStore,
+    id: &str,
+    tile: &Value,
+    preferred: &str,
+    fallback: Option<&str>,
+) -> Result<Option<Source>> {
+    let shared = read_script(store, preferred, fallback)?;
+    if shared.is_some() || tile["script"].is_string() {
+        return Ok(shared);
+    }
+    let prefix = format!("scripts/tiles/{id}/");
+    let files = match store.list(prefix.trim_end_matches('/')) {
+        Ok(files) => files,
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut variants: Vec<_> = files
+        .into_iter()
+        .filter_map(|path| {
+            let index = path
+                .strip_prefix(&prefix)?
+                .strip_suffix(".cbor")?
+                .parse::<u32>()
+                .ok()?;
+            Some((index, path))
+        })
+        .collect();
+    variants.sort_unstable();
+    let seed = crate::format::format_script(&crate::seeds::tile(tile))?;
+    let mut first = None;
+    for (_, path) in variants {
+        if let Some(source) = read_script(store, &path, None)? {
+            if crate::format::format_script(&source.unit)? != seed {
+                return Ok(Some(source));
+            }
+            if first.is_none() {
+                first = Some(source);
+            }
+        }
+    }
+    Ok(first)
+}
+
 fn decode(path: &str, bytes: &[u8]) -> Result<Source> {
     let ext = Path::new(path).extension().and_then(|ext| ext.to_str());
     let (mut unit, text, layout) = if ext == Some("ws") {

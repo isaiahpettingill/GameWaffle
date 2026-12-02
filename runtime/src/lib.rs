@@ -103,7 +103,7 @@ fn decode_programs(game: &mut Game) -> Result<(SpritePrograms, vm::Layouts), Str
     Ok((programs, layouts))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "web-aot"))]
 const AOT_VERSION: &[u8] = b"GW-AOT\x03";
 
 fn numeric_regions(programs: &SpritePrograms) -> impl Iterator<Item = &jit::Region> + Clone {
@@ -111,8 +111,8 @@ fn numeric_regions(programs: &SpritePrograms) -> impl Iterator<Item = &jit::Regi
 }
 
 /// Build the companion module without starting the game or running its scripts.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen]
+#[cfg(any(target_arch = "wasm32", feature = "web-aot"))]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn compile_aot_scripts(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut game = read_cartridge_game(bytes)?;
     let (programs, _) = decode_programs(&mut game)?;

@@ -1,5 +1,8 @@
 //! Load and reflect compiled shader assets for the native project compiler.
 
+mod graph;
+pub use graph::{CompiledGraph, compile_graph};
+
 use crate::{
     expression::variable_name,
     project::{Error, ProjectStore},
@@ -26,6 +29,14 @@ fn binary<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.serialize_bytes(bytes)
 }
+
+pub fn preset_definition(id: &str) -> Option<Value> {
+    let catalogs: &Value = PRESET_CATALOG
+        .get_or_init(|| serde_json::from_str(include_str!("../data/shader-presets.json")).unwrap());
+    catalogs.get(id).cloned()
+}
+
+static PRESET_CATALOG: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
 
 pub fn load(project: &Value, store: &ProjectStore) -> Result<Definitions> {
     let mut shaders = BTreeMap::new();

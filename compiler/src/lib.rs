@@ -15,6 +15,7 @@ pub mod lexer;
 pub mod modules;
 pub mod project;
 pub mod script;
+pub mod seeds;
 pub mod shader;
 pub mod source;
 pub mod world;

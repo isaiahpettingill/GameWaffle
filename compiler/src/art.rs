@@ -241,6 +241,25 @@ fn slice_sheet(width: u32, height: u32, rgba: &[u8], sheet: &Sheet) -> Result<Ar
 }
 
 impl Art {
+    pub fn transformed_frame_png(&self, frame: usize, flags: u8) -> Result<Vec<u8>> {
+        if flags == 0 {
+            return self.frame_png(frame);
+        }
+        let index = self
+            .frames
+            .get(frame)
+            .ok_or("Choose an available image frame")?;
+        let (width, height, pixels) = transform(
+            Image {
+                width: self.width,
+                height: self.height,
+                rgba: index.pixels.rgba(),
+            },
+            flags,
+        );
+        encode_png(width, height, pixels.rgba())
+    }
+
     pub fn frame_png(&self, frame: usize) -> Result<Vec<u8>> {
         let frame = self
             .frames

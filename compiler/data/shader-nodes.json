@@ -1,0 +1,591 @@
+{
+  "uv": {
+    "label": "UV coordinates",
+    "type": "vec2",
+    "ports": []
+  },
+  "time": {
+    "label": "Time",
+    "type": "float",
+    "ports": []
+  },
+  "resolution": {
+    "label": "Resolution",
+    "type": "vec2",
+    "ports": []
+  },
+  "screen": {
+    "label": "Sample screen",
+    "type": "vec4",
+    "ports": [
+      {
+        "name": "UV",
+        "type": "vec2",
+        "fallback": "uv"
+      }
+    ],
+    "emit": "texture(screen, $0$)"
+  },
+  "float": {
+    "label": "Number",
+    "type": "float",
+    "value": "float",
+    "ports": []
+  },
+  "vec2": {
+    "label": "Vector",
+    "type": "vec2",
+    "value": "vec2",
+    "ports": []
+  },
+  "color": {
+    "label": "Color",
+    "type": "vec4",
+    "value": "color",
+    "ports": []
+  },
+  "boolean": {
+    "label": "Boolean",
+    "type": "bool",
+    "value": "boolean",
+    "ports": []
+  },
+  "parameter": {
+    "label": "Number parameter",
+    "type": "float",
+    "value": "float",
+    "ports": []
+  },
+  "vector_parameter": {
+    "label": "Vector parameter",
+    "type": "vec2",
+    "value": "vec2",
+    "ports": []
+  },
+  "color_parameter": {
+    "label": "Color parameter",
+    "type": "vec4",
+    "value": "color",
+    "ports": []
+  },
+  "add": {
+    "label": "Add",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "($0$ + $1$)"
+  },
+  "subtract": {
+    "label": "Subtract",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "($0$ - $1$)"
+  },
+  "multiply": {
+    "label": "Multiply",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "($0$ * $1$)"
+  },
+  "divide": {
+    "label": "Divide",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "($0$ / $1$)"
+  },
+  "modulo": {
+    "label": "Modulo",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "mod($0$, $1$)"
+  },
+  "min": {
+    "label": "Minimum",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "min($0$, $1$)"
+  },
+  "max": {
+    "label": "Maximum",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "max($0$, $1$)"
+  },
+  "pow": {
+    "label": "Power",
+    "type": "number",
+    "ports": [
+      {
+        "name": "A",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "pow($0$, $1$)"
+  },
+  "sin": {
+    "label": "Sine",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "sin($0$)"
+  },
+  "cos": {
+    "label": "Cosine",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "cos($0$)"
+  },
+  "abs": {
+    "label": "Absolute value",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "abs($0$)"
+  },
+  "sqrt": {
+    "label": "Square root",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "sqrt($0$)"
+  },
+  "floor": {
+    "label": "Floor",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "floor($0$)"
+  },
+  "fract": {
+    "label": "Fractional part",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "fract($0$)"
+  },
+  "mix": {
+    "label": "Mix",
+    "type": "number",
+    "ports": [
+      {
+        "name": "From",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "To",
+        "type": "number",
+        "fallback": 1
+      },
+      {
+        "name": "Amount",
+        "type": "float",
+        "fallback": 0.5
+      }
+    ],
+    "emit": "mix($0$, $1$, $2$)"
+  },
+  "clamp": {
+    "label": "Clamp",
+    "type": "number",
+    "ports": [
+      {
+        "name": "Value",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "Minimum",
+        "type": "number",
+        "fallback": 0
+      },
+      {
+        "name": "Maximum",
+        "type": "number",
+        "fallback": 1
+      }
+    ],
+    "emit": "clamp($0$, $1$, $2$)"
+  },
+  "step": {
+    "label": "Step",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Edge",
+        "type": "float",
+        "fallback": 0.5
+      },
+      {
+        "name": "Value",
+        "type": "float",
+        "fallback": 0
+      }
+    ],
+    "emit": "step($0$, $1$)"
+  },
+  "smoothstep": {
+    "label": "Smooth step",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Start",
+        "type": "float",
+        "fallback": 0
+      },
+      {
+        "name": "End",
+        "type": "float",
+        "fallback": 1
+      },
+      {
+        "name": "Value",
+        "type": "float",
+        "fallback": 0
+      }
+    ],
+    "emit": "smoothstep($0$, $1$, $2$)"
+  },
+  "combine": {
+    "label": "Make vector",
+    "type": "vec2",
+    "ports": [
+      {
+        "name": "X",
+        "type": "float",
+        "fallback": 0
+      },
+      {
+        "name": "Y",
+        "type": "float",
+        "fallback": 0
+      }
+    ],
+    "emit": "vec2($0$, $1$)"
+  },
+  "rgba": {
+    "label": "Make color",
+    "type": "vec4",
+    "ports": [
+      {
+        "name": "Red",
+        "type": "float",
+        "fallback": 0
+      },
+      {
+        "name": "Green",
+        "type": "float",
+        "fallback": 0
+      },
+      {
+        "name": "Blue",
+        "type": "float",
+        "fallback": 0
+      },
+      {
+        "name": "Alpha",
+        "type": "float",
+        "fallback": 1
+      }
+    ],
+    "emit": "vec4($0$, $1$, $2$, $3$)"
+  },
+  "x": {
+    "label": "X / red",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Vector",
+        "type": "vector",
+        "fallback": [
+          0,
+          0
+        ]
+      }
+    ],
+    "emit": "$0$.x"
+  },
+  "y": {
+    "label": "Y / green",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Vector",
+        "type": "vector",
+        "fallback": [
+          0,
+          0
+        ]
+      }
+    ],
+    "emit": "$0$.y"
+  },
+  "z": {
+    "label": "Blue",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Vector",
+        "type": "vec4",
+        "fallback": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "emit": "$0$.z"
+  },
+  "w": {
+    "label": "Alpha",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Vector",
+        "type": "vec4",
+        "fallback": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "emit": "$0$.w"
+  },
+  "length": {
+    "label": "Length",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Vector",
+        "type": "vector",
+        "fallback": [
+          0,
+          0
+        ]
+      }
+    ],
+    "emit": "length($0$)"
+  },
+  "normalize": {
+    "label": "Normalize",
+    "type": "vec2",
+    "ports": [
+      {
+        "name": "Vector",
+        "type": "vec2",
+        "fallback": [
+          1,
+          0
+        ]
+      }
+    ],
+    "emit": "normalize($0$)"
+  },
+  "dot": {
+    "label": "Dot product",
+    "type": "float",
+    "ports": [
+      {
+        "name": "A",
+        "type": "vec2",
+        "fallback": [
+          0,
+          0
+        ]
+      },
+      {
+        "name": "B",
+        "type": "vec2",
+        "fallback": [
+          0,
+          0
+        ]
+      }
+    ],
+    "emit": "dot($0$, $1$)"
+  },
+  "luminance": {
+    "label": "Luminance",
+    "type": "float",
+    "ports": [
+      {
+        "name": "Color",
+        "type": "vec4",
+        "fallback": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "emit": "dot($0$.rgb, vec3(0.2126, 0.7152, 0.0722))"
+  },
+  "noise": {
+    "label": "Soft noise",
+    "type": "float",
+    "ports": [
+      {
+        "name": "UV",
+        "type": "vec2",
+        "fallback": "uv"
+      }
+    ],
+    "emit": "waffle_noise($0$)"
+  },
+  "less": {
+    "label": "Less than",
+    "type": "bool",
+    "ports": [
+      {
+        "name": "A",
+        "type": "float",
+        "fallback": 0
+      },
+      {
+        "name": "B",
+        "type": "float",
+        "fallback": 0.5
+      }
+    ],
+    "emit": "($0$ < $1$)"
+  },
+  "select": {
+    "label": "Select",
+    "type": "number",
+    "ports": [
+      {
+        "name": "If",
+        "type": "bool",
+        "fallback": false
+      },
+      {
+        "name": "Then",
+        "type": "number",
+        "fallback": 1
+      },
+      {
+        "name": "Else",
+        "type": "number",
+        "fallback": 0
+      }
+    ],
+    "emit": "($0$ ? $1$ : $2$)"
+  }
+}

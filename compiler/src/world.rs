@@ -1,5 +1,8 @@
 //! Compile room placements, tile layers, and frame atlases.
 
+mod effects;
+mod seams;
+
 use crate::{
     art::{self, Pixels},
     assets::{self, Assets, Frame, FrameArt, Mode, Physics},
@@ -41,6 +44,7 @@ pub struct World {
     pub shader_assets: BTreeSet<String>,
 }
 
+#[derive(Clone)]
 struct Authored {
     script: Option<CompiledScript>,
     exits: Object,
@@ -99,6 +103,7 @@ impl World {
             }
             scripts.insert(id.clone(), source);
         }
+        let map = seams::Map::new(rooms, &scripts, &start, size)?;
         let mut player_types = BTreeSet::new();
         if assigns_player {
             player_types.extend(assets.entity_settings.keys().cloned());
@@ -200,7 +205,7 @@ impl World {
             shader_assets,
         };
         for (id, room) in rooms {
-            let source = scripts.remove(id).expect("loaded room script");
+            let source = scripts[id].clone();
             let room = RoomBuilder::build(
                 id,
                 room,
@@ -214,6 +219,7 @@ impl World {
                 tile_sensing,
                 script_border,
                 rooms,
+                &map,
             )?;
             let atlas = art::pack_atlas(
                 room.images
@@ -322,6 +328,7 @@ impl RoomBuilder {
         tile_sensing: bool,
         script_border: bool,
         all_rooms: &Object,
+        map: &seams::Map,
     ) -> Result<Self> {
         if !room["generation"].is_null()
             || authored
@@ -333,11 +340,6 @@ impl RoomBuilder {
                 "{id}: procedural rooms require the native room-generation compiler"
             )
             .into());
-        }
-        if settings_have_shader(room, authored.script.as_ref()) {
-            return Err(
-                format!("{id}: legacy room effects require the native shader compiler").into(),
-            );
         }
         let limit = i64::from(4096 / size);
         let dimensions = Dimensions {
@@ -490,15 +492,35 @@ impl RoomBuilder {
             )?;
         }
         let exits = compile_exits(id, &authored.exits, all_rooms, &game.flags)?;
-        geometry.borders(settings, dimensions, top_down, scope_border, &exits, game)?;
-        let runtime_exits: Object = exits
-            .iter()
-            .map(|(edge, exit)| {
-                let mut entry = exit.clone();
+        let mut spans = BTreeMap::new();
+        let mut runtime_exits = Object::new();
+        let mut neighbors = Vec::new();
+        for (edge, exit) in &exits {
+            let mut entry = exit.clone();
+            if let Some(target) = seams::neighbor(exit).filter(|target| *target != id) {
+                let span = map.span(id, edge, target);
+                spans.insert(edge.as_str(), span);
+                let Some(span) = span else {
+                    continue;
+                };
+                entry["seamSpan"] = json!([span.offset, span.start, span.end]);
+                if !neighbors.contains(&target) {
+                    neighbors.push(target);
+                }
+            } else {
                 entry["crossThrough"] = true.into();
-                (edge.clone(), entry)
-            })
-            .collect();
+            }
+            runtime_exits.insert(edge.clone(), entry);
+        }
+        geometry.borders(
+            settings,
+            dimensions,
+            top_down,
+            scope_border,
+            &exits,
+            &spans,
+            game,
+        )?;
         let host = authored.script.take().and_then(|script| {
             if script.events.is_empty() {
                 return None;
@@ -515,10 +537,11 @@ impl RoomBuilder {
         } else {
             None
         };
+        let effects = effects::legacy(&settings["shader"], &mut images)?;
         let view = json!({
             "title": room["title"].as_str().unwrap_or(id), "width":width,"height":height,"size":size,"baked":geometry.baked,
             "background":settings["background"].as_str().unwrap_or("#101a23"), "music":settings["music"], "ambience":settings["ambience"],
-            "cameraHeight":camera_height,"ySort":y_sort,"seams":{},"neighbors":[],"ripple":null,"shader":null,"hd":0
+            "cameraHeight":camera_height,"ySort":y_sort,"seams":{},"neighbors":neighbors,"ripple":effects.ripple,"shader":effects.shader,"hd":effects.hd
         });
         let mut simulation = view.clone();
         let mut fields = json!({
@@ -785,6 +808,7 @@ impl Geometry {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn borders(
         &mut self,
         settings: &Value,
@@ -792,6 +816,7 @@ impl Geometry {
         top_down: bool,
         scripted: bool,
         exits: &Object,
+        seams: &BTreeMap<&str, Option<seams::Span>>,
         game: &GameDeclarations,
     ) -> Result<()> {
         let border = settings["border"].as_str().unwrap_or_else(|| {
@@ -814,46 +839,49 @@ impl Geometry {
             let initial = border == "closed" || (border == "sides" && side);
             let length = if side { height } else { width };
             let extra = if side { size * 8.0 } else { 0.0 };
-            let wall = || {
+            let wall = |from: f64, to: f64| {
+                let center = (from + to) / 2.0;
+                let extent = to - from;
                 if side {
-                    json!({"x":if edge=="left"{-size/2.0}else{width+size/2.0},"y":length/2.0,"width":size,"height":length+2.0*extra,"physics":physics})
+                    json!({"x":if edge=="left"{-size/2.0}else{width+size/2.0},"y":center,"width":size,"height":extent,"physics":physics})
                 } else {
-                    json!({"x":length/2.0,"y":if edge=="up"{-size/2.0}else{height+size/2.0},"width":length,"height":size,"physics":physics})
+                    json!({"x":center,"y":if edge=="up"{-size/2.0}else{height+size/2.0},"width":extent,"height":size,"physics":physics})
                 }
             };
-            if !exits.contains_key(edge) {
-                if initial || scripted {
-                    let mut solid = wall();
+            let span = if let Some(span) = seams.get(edge) {
+                span.map(|span| (span.start as f64, span.end as f64))
+            } else {
+                exits.contains_key(edge).then_some((0.0, length))
+            };
+            if initial || scripted {
+                let mut append = |from, to| {
+                    let mut solid = wall(from, to);
                     if scripted {
                         solid["border"] = if side { 1.into() } else { 2.into() };
                         solid["disabled"] = (!initial).into();
                     }
                     self.solids.push(solid);
+                };
+                if let Some((from, to)) = span {
+                    if from > 0.0 {
+                        append(-extra, from);
+                    }
+                    if to < length {
+                        append(to, length + extra);
+                    }
+                } else {
+                    append(-extra, length + extra);
                 }
-            } else if let Some(flag) = exits[edge]["flag"].as_str() {
-                let mut solid = wall();
-                if side {
-                    solid["height"] = length.into();
-                }
+            }
+            if let Some((from, to)) = span
+                && let Some(flag) = exits.get(edge).and_then(|exit| exit["flag"].as_str())
+            {
+                let mut solid = wall(from, to);
                 solid["seamGate"] = json!([flag, exits[edge]["when"]]);
                 self.solids.push(solid);
             }
         }
         Ok(())
-    }
-}
-
-fn settings_have_shader(room: &Value, script: Option<&CompiledScript>) -> bool {
-    if let Some(script) = script {
-        script
-            .usage
-            .shader_presets
-            .iter()
-            .any(|preset| preset != "none")
-    } else {
-        room["shader"]["kind"]
-            .as_str()
-            .is_some_and(|kind| kind != "none")
     }
 }
 
@@ -976,6 +1004,9 @@ fn include_sprite(
 }
 
 fn add_script_images(assets: &mut Assets<'_>, images: &mut Images, usage: &Usage) -> Result<()> {
+    for kind in &usage.shader_presets {
+        effects::preset(kind, images)?;
+    }
     for id in &usage.background_sprites {
         include_sprite(assets, images, id, &mut HashSet::new())?;
     }

@@ -295,6 +295,7 @@ pub fn compile_linked_events(
     Ok(compile_with_scope(script, modules, pixel_units, None)?.events)
 }
 
+#[derive(Clone)]
 pub struct CompiledScript {
     pub events: MapPrograms,
     pub initial: Initial,

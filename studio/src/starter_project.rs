@@ -1,4 +1,5 @@
 use gamewaffle_compiler::project::{create_archive, read_manifest};
+use gamewaffle_studio::names::basename;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -6,7 +7,6 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
@@ -18,44 +18,6 @@ pub fn title(path: &Path) -> Result<Option<String>> {
         .as_str()
         .filter(|name| !name.is_empty())
         .map(str::to_owned))
-}
-
-fn basename(name: &str) -> String {
-    let mut stem = String::new();
-    let mut separator = false;
-    for c in name
-        .nfkd()
-        .flat_map(char::to_lowercase)
-        .filter(|c| !is_combining_mark(*c))
-    {
-        if c.is_ascii_alphanumeric() {
-            if separator && !stem.is_empty() {
-                stem.push('-');
-            }
-            stem.push(c);
-            if stem.len() >= 56 {
-                stem.truncate(56);
-                break;
-            }
-            separator = false;
-        } else {
-            separator = true;
-        }
-    }
-    if stem.ends_with('-') {
-        stem.pop();
-    }
-    if stem.is_empty() {
-        return "game".into();
-    }
-    let reserved = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-        || (stem.len() == 4
-            && (stem.starts_with("com") || stem.starts_with("lpt"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
-        stem.push_str("-game");
-    }
-    stem
 }
 
 pub fn create(

@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license = "0BSD"
 
+[features]
+compile = ["naga/wgsl-in", "naga/spv-out"]
+
 [dependencies]
 naga = { version = "=30.0.2", features = ["spv-in", "wgsl-out", "msl-out"] }
 serde = { version = "1", features = ["derive"] }

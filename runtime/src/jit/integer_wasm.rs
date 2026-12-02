@@ -1,4 +1,4 @@
-use super::{ACTOR_SLOT, BUTTONS_SLOT, InputMode, IntOp, SCRATCH_SLOTS, Step, backend::unsigned};
+use super::{ACTOR_SLOT, BUTTONS_SLOT, InputMode, IntOp, SCRATCH_SLOTS, Step, wasm_binary::unsigned};
 
 fn load(slot: u16, body: &mut Vec<u8>) {
     body.extend([0x20, 0, 0x29, 3]); // i64.load
