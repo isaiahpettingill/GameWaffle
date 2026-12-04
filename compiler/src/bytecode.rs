@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
     sync::OnceLock,
 };
@@ -275,6 +275,7 @@ struct Emitter<'a> {
     aliases: &'a Aliases,
     global_constants: &'a Object,
     shaders: Option<&'a Definitions>,
+    unavailable_shaders: Option<&'a BTreeMap<String, String>>,
     scope: Option<Scope>,
     references: Option<&'a References>,
 }
@@ -344,6 +345,7 @@ pub fn compile_with_scope(
             aliases: &aliases,
             global_constants: &empty,
             shaders: None,
+            unavailable_shaders: None,
             references: None,
         },
     )
@@ -357,6 +359,7 @@ pub struct ScriptRegistry<'a> {
     pub aliases: &'a Aliases,
     pub global_constants: &'a Object,
     pub shaders: Option<&'a Definitions>,
+    pub unavailable_shaders: Option<&'a BTreeMap<String, String>>,
     pub references: Option<&'a References>,
 }
 
@@ -373,6 +376,7 @@ pub fn compile_for_project(
         aliases,
         global_constants,
         shaders,
+        unavailable_shaders,
         references,
     } = registry;
     let mut programs = MapPrograms::new();
@@ -397,6 +401,7 @@ pub fn compile_for_project(
         aliases,
         global_constants,
         shaders,
+        unavailable_shaders,
         scope,
         references,
     };

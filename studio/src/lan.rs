@@ -249,6 +249,9 @@ async fn cartridge(State(state): State<Shared>) -> Response {
     } else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if data.is_empty() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     response("application/octet-stream", Bytes::from_owner(data))
 }
 

@@ -62,9 +62,9 @@ impl Session {
         }
     }
 
-    fn cartridge(&mut self) -> Arc<[u8]> {
-        self.request(&Method::Get, "/game.waffle", &HashMap::new(), &[])
-            .bytes
+    fn cartridge(&mut self) -> Option<Arc<[u8]>> {
+        let reply = self.request(&Method::Get, "/game.waffle", &HashMap::new(), &[]);
+        (reply.status == 200).then_some(reply.bytes)
     }
 
     fn poll(&mut self) {
@@ -91,7 +91,7 @@ impl EditorServer {
         launcher: &str,
         lan: Option<u16>,
     ) -> Result<Self> {
-        let editor = Session::Project(Box::new(Editor::open(project, home)?));
+        let editor = Session::Project(Box::new(Editor::open_background(project, home)?));
         Self::serve(root, home, launcher, editor, lan)
     }
 
@@ -125,9 +125,9 @@ impl EditorServer {
         let bundled = root.join("web-built");
         let launcher = Url::parse(launcher)?;
         let releases = Releases::new(root, home);
-        let mut published = session.cartridge();
+        let mut published = lan_port.and_then(|_| session.cartridge());
         let lan = lan_port
-            .map(|port| Lan::start(port, bundled.clone(), Arc::clone(&published)))
+            .map(|port| Lan::start(port, bundled.clone(), published.clone().unwrap_or_default()))
             .transpose()?;
         let lan_origin = lan.as_ref().map(|lan| {
             eprintln!("Studio LAN player is available on port {}", lan.port);
@@ -163,10 +163,11 @@ impl EditorServer {
                         }
                     }
                     if let Some(lan) = &lan {
-                        let cartridge = session.cartridge();
-                        if !Arc::ptr_eq(&published, &cartridge) {
+                        if let Some(cartridge) = session.cartridge()
+                            && published.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &cartridge))
+                        {
                             lan.update(Arc::clone(&cartridge));
-                            published = cartridge;
+                            published = Some(cartridge);
                         }
                     }
                 }
@@ -600,6 +601,15 @@ mod tests {
             "",
         );
         assert!(result.starts_with("HTTP/1.1 403"), "{result}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = exchange(host, "/api/status", "GET", None, "");
+            if status.contains("\"building\":false") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{status}");
+            thread::sleep(Duration::from_millis(10));
+        }
         let result = exchange(host, "/api/rebuild", "POST", Some(&process.url), "");
         assert!(result.starts_with("HTTP/1.1 200"), "{result}");
         let result = exchange(host, "/projects?action=open", "GET", None, "");

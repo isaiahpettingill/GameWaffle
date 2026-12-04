@@ -73,6 +73,12 @@ fn stock_shaders() -> Result<Definitions> {
 }
 
 pub fn load(project: &Value, store: &ProjectStore) -> Result<Definitions> {
+    load_with_fallbacks(project, store, None)
+}
+
+pub(crate) fn load_with_fallbacks(
+    project: &Value, store: &ProjectStore, mut unavailable: Option<&mut BTreeMap<String, String>>,
+) -> Result<Definitions> {
     let mut shaders = stock_shaders()?;
     if let Some(entries) = project["shaders"].as_object() {
         for (id, shader) in entries {
@@ -85,16 +91,26 @@ pub fn load(project: &Value, store: &ProjectStore) -> Result<Definitions> {
                 .filter(|_| variable_name(id))
                 .ok_or_else(|| format!("Choose a SPIR-V asset for shader {id}"))?;
             let title = shader["title"].as_str().unwrap_or(id);
-            let mut definition = if !shader["graph"].is_null() {
+            let result = if !shader["graph"].is_null() {
                 graph_shader(&shader["graph"])
             } else {
-                let bytes = store.read(file)?.into_owned();
-                inspect(&bytes).map(|descriptor| Shader {
-                    descriptor,
-                    spirv: Arc::new(bytes),
+                store.read(file).and_then(|bytes| {
+                    let bytes = bytes.into_owned();
+                    let descriptor = inspect(&bytes)?;
+                    Ok(Shader { descriptor, spirv: Arc::new(bytes) })
                 })
-            }
-            .map_err(|error| format!("Shader {title}: {error}"))?;
+            };
+            let mut definition = match result {
+                Ok(definition) => definition,
+                Err(error) => {
+                    let message = format!("Shader {title}: {error}");
+                    if let Some(unavailable) = unavailable.as_mut() {
+                        unavailable.insert(id.clone(), message);
+                        continue;
+                    }
+                    return Err(message.into());
+                }
+            };
             definition.descriptor.insert("title".into(), title.into());
             shaders.insert(id.clone(), definition);
         }

@@ -1665,13 +1665,22 @@ await projectSearch.fill('maker');
 await moveMaker.waitFor();
 await projectSearch.clear();
 await moveMaker.waitFor({state:'hidden'});
+await createFolder(entityTree.getByRole('button',{name:'New folder in Entities'}),'Archive');
+await characters.click();
+const archiveFolder=entityTree.getByRole('button',{name:'Archive',exact:true});
+await entityTree.getByRole('button',{name:'Players',exact:true}).dragTo(archiveFolder);
+await entityTree.getByRole('button',{name:'Players',exact:true}).click();
+await moveMaker.waitFor();
+await entityTree.getByRole('button',{name:'maker',exact:true}).dragTo(characters);
+await moveMaker.waitFor();
 await views.getByRole('button',{name:'Assets',exact:true}).click();
 await createFolder(assetLibrary.getByRole('button',{name:'New folder…',exact:true}),'Scenery');
 await until('Sidebar placements and asset folders saved',async()=>{
   const project=await readProject();
-  return project.sidebarPlacement?.entity?.maker==='Characters/Players'&&project.assetFolders?.includes('Scenery');
+  return project.sidebarPlacement?.entity?.maker==='Characters'&&
+    project.assetFolders?.includes('Archive/Players')&&project.assetFolders?.includes('Scenery');
 });
-console.log('Passed sidebar folder tree, collapsed folder search, and folder creation dialogs');
+console.log('Passed sidebar drag and drop, collapsed folder search, and folder creation dialogs');
 await authoring.close();
 console.log('Passed authoring, Blocks/Text round trips, shader node canvas and wiring, Shaders tab imports, and room gradient scripts');
 

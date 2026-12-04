@@ -10,6 +10,7 @@ use crate::{
     bytecode::{CompiledScript, Usage},
     font::{self, Font},
     game::GameDeclarations,
+    generated_cache::GeneratedCache,
     initial::Scope,
     project::{Error, ProjectStore},
     source::read_script,
@@ -25,11 +26,30 @@ type Object = Map<String, Value>;
 type Images = IndexMap<String, FrameArt>;
 const DIRECTIONS: [&str; 4] = ["left", "right", "up", "down"];
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Atlas {
     pub entries: BTreeMap<String, [u32; 4]>,
     #[serde(with = "serde_bytes")]
     pub png: Vec<u8>,
+}
+
+fn room_atlas(images: &Images) -> Result<Atlas> {
+    static CACHE: GeneratedCache<Atlas> = GeneratedCache::new(48 * 1024 * 1024);
+    let mut hash = Sha256::new();
+    for (name, frame) in images {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update(frame.width.to_le_bytes());
+        hash.update(frame.height.to_le_bytes());
+        hash.update(frame.pixels.rgba());
+    }
+    CACHE.get_or_build(hash.finalize().into(), || {
+        let atlas = art::pack_atlas(images.iter().map(|(name, image)| (name.as_str(), image.image())))?;
+        let entries: BTreeMap<_, _> = atlas.entries.iter()
+            .map(|entry| (entry.id.to_owned(), entry.rect)).collect();
+        let bytes = atlas.png.len() + entries.keys().map(|name| name.len() + 64).sum::<usize>();
+        Ok((Atlas { entries, png: atlas.png }, bytes))
+    })
 }
 
 pub struct World {
@@ -166,15 +186,16 @@ impl World {
             let config = project["bitfonts"]
                 .get(default_id)
                 .ok_or("Choose an installed bitfont")?;
-            let font = font::read_bitfont(config, store, assets)?;
+            let font = use_font(font::read_bitfont(config, store, assets), assets, default_id, &builtin)?;
             named_fonts.insert(default_id.into(), font.clone());
             font
         } else if let Some(source) = project["font"].as_str().filter(|_| default_id != "builtin") {
-            font::legacy(
+            let result = font::legacy(
                 assets,
                 source,
                 project["fontCharacters"].as_str().unwrap_or_default(),
-            )?
+            );
+            use_font(result, assets, source, &builtin)?
         } else {
             builtin.clone()
         };
@@ -183,7 +204,7 @@ impl World {
                 let font = if id == "builtin" {
                     builtin.clone()
                 } else {
-                    font::read_bitfont(&project["bitfonts"][id], store, assets)?
+                    use_font(font::read_bitfont(&project["bitfonts"][id], store, assets), assets, id, &builtin)?
                 };
                 named_fonts.insert(id.clone(), font);
             }
@@ -307,23 +328,7 @@ impl World {
             }
         }
         for (id, room) in compiled {
-            let atlas = art::pack_atlas(
-                room.images
-                    .iter()
-                    .map(|(name, image)| (name.as_str(), image.image())),
-            )?;
-            let entries = atlas
-                .entries
-                .iter()
-                .map(|entry| (entry.id.to_owned(), entry.rect))
-                .collect();
-            world.atlases.insert(
-                id.clone(),
-                Atlas {
-                    entries,
-                    png: atlas.png,
-                },
-            );
+            world.atlases.insert(id.clone(), room_atlas(&room.images)?);
             world.views.insert(id.clone(), room.view);
             world.rooms.insert(id.clone(), room.room);
             if !room.tile_cells.is_empty() {
@@ -334,6 +339,16 @@ impl World {
             }
         }
         Ok(world)
+    }
+}
+
+fn use_font(result: Result<Font>, assets: &mut Assets<'_>, name: &str, builtin: &Font) -> Result<Font> {
+    match result {
+        Err(error) if assets.warnings.is_some() => {
+            assets.warn(name, error);
+            Ok(builtin.clone())
+        }
+        other => other,
     }
 }
 
@@ -819,6 +834,7 @@ impl Geometry {
                 (sample_x * 37 + sample_y * 17) % tile.authored_variants,
                 |variant| variant as usize,
             );
+            let variant = if assets.warnings.is_some() && variant >= tile.variants.len() { 0 } else { variant };
             let clip = tile
                 .variants
                 .get(variant)

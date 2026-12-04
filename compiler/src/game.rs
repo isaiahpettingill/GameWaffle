@@ -37,11 +37,16 @@ pub struct GameDeclarations {
     pub aliases: Aliases,
     pub startup: Option<CompiledScript>,
     pub shaders: Definitions,
+    pub(crate) unavailable_shaders: BTreeMap<String, String>,
     references: References,
 }
 
 impl GameDeclarations {
     pub fn load(project: &Value, store: &ProjectStore) -> Result<Self> {
+        Self::load_with_fallbacks(project, store, false)
+    }
+
+    pub(crate) fn load_with_fallbacks(project: &Value, store: &ProjectStore, tolerate: bool) -> Result<Self> {
         let explicit = project["gameScript"].as_str();
         let mut source = read_script(
             store,
@@ -148,6 +153,7 @@ impl GameDeclarations {
             flags: flags.keys().cloned().collect(),
             resources,
         };
+        let mut unavailable_shaders = BTreeMap::new();
         let mut declarations = Self {
             source: None,
             name: project["name"].as_str().unwrap_or("GameWaffle game").into(),
@@ -174,7 +180,8 @@ impl GameDeclarations {
             schema,
             aliases,
             startup: None,
-            shaders: shader::load(project, store)?,
+            shaders: shader::load_with_fallbacks(project, store, tolerate.then_some(&mut unavailable_shaders))?,
+            unavailable_shaders,
             references,
         };
         declarations.startup = unit
@@ -235,6 +242,7 @@ impl GameDeclarations {
                 aliases: &self.aliases,
                 global_constants: &self.constants,
                 shaders: Some(&self.shaders),
+                unavailable_shaders: Some(&self.unavailable_shaders),
                 references: Some(&self.references),
             },
         )?)

@@ -93,6 +93,7 @@ pub struct EditorBuild {
     pub room_authoring: BTreeMap<String, Value>,
     pub shader_definitions: BTreeMap<String, Value>,
     pub entity_behavior: BTreeMap<String, (bool, bool)>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -112,23 +113,54 @@ pub fn compile_cartridge(
     locale: Option<&str>,
     key: &SigningKey,
 ) -> Result<Vec<u8>> {
-    Ok(build(store, locale, key, false)?.cartridge)
+    Ok(build(store, locale, key, None)?.cartridge)
 }
 
 pub fn compile_editor(store: &ProjectStore, key: &SigningKey) -> Result<EditorBuild> {
-    build(store, None, key, true)
+    compile_editor_with_previews(store, key, &|_| Ok(()))
+}
+
+pub fn compile_editor_with_previews(
+    store: &ProjectStore,
+    key: &SigningKey,
+    previews: &dyn Fn(&Thumbnails) -> Result<()>,
+) -> Result<EditorBuild> {
+    build(store, None, key, Some(previews))
 }
 
 fn build(
     store: &ProjectStore,
     locale: Option<&str>,
     key: &SigningKey,
-    editor: bool,
+    previews: Option<&dyn Fn(&Thumbnails) -> Result<()>>,
 ) -> Result<EditorBuild> {
     let manifest = store.read("project.json")?;
     let project: Value = serde_json::from_slice(&manifest)?;
-    let game = GameDeclarations::load(&project, store)?;
-    let mut assets = Assets::compile(&project, store, &game)?;
+    let tolerate = previews.is_some();
+    let audio = || compile_audio(&project["audio"], store, tolerate);
+    #[cfg(not(target_arch = "wasm32"))]
+    if previews.is_some() && project["audio"].as_object().is_some_and(|audio| !audio.is_empty()) {
+        return std::thread::scope(|scope| {
+            let audio = scope.spawn(audio);
+            assemble(store, locale, key, &project, previews, || {
+                audio.join().map_err(|_| "The audio build worker stopped")?
+            })
+        });
+    }
+    assemble(store, locale, key, &project, previews, audio)
+}
+
+fn assemble(
+    store: &ProjectStore,
+    locale: Option<&str>,
+    key: &SigningKey,
+    project: &Value,
+    previews: Option<&dyn Fn(&Thumbnails) -> Result<()>>,
+    audio: impl FnOnce() -> Result<(BTreeMap<String, Audio>, Vec<String>)>,
+) -> Result<EditorBuild> {
+    let editor = previews.is_some();
+    let game = GameDeclarations::load_with_fallbacks(project, store, editor)?;
+    let mut assets = Assets::compile_with_fallbacks(project, store, &game, editor)?;
     let startup_menu = game
         .startup
         .as_ref()
@@ -152,14 +184,25 @@ fn build(
             .sprites
             .insert("@game".into(), assets::helper_sprite(physics, program, 1.0));
     }
-    let world = World::compile(&project, store, &game, &mut assets)?;
-    let audio = compile_audio(&project["audio"], store)?;
+    let world = World::compile(project, store, &game, &mut assets)?;
+    let thumbnails = if let Some(previews) = previews {
+        let thumbnails = thumbnails(&assets)?;
+        previews(&thumbnails)?;
+        thumbnails
+    } else {
+        Thumbnails::default()
+    };
+    let (audio, mut warnings) = audio()?;
+    warnings.extend(assets.warnings.take().unwrap_or_default());
+    warnings.extend(game.unavailable_shaders.values().cloned());
     for (room, view) in &world.views {
         for id in [view["music"].as_str(), view["ambience"].as_str()]
             .into_iter()
             .flatten()
         {
-            if !id.is_empty() && !audio.contains_key(id) {
+            if !id.is_empty() && !audio.contains_key(id)
+                && !(editor && project["audio"].get(id).is_some())
+            {
                 return Err(format!("Unknown room audio in {room}: {id}").into());
             }
         }
@@ -254,11 +297,6 @@ fn build(
     };
     let prepared = cartridge::prepare(&card, &simulation)?;
     let cartridge = prepared.pack(&media, key)?;
-    let thumbnails = if editor {
-        thumbnails(&assets)?
-    } else {
-        Thumbnails::default()
-    };
     let preview = if editor {
         media.tile_previews = Some(&thumbnails.tile_previews);
         media.sprite_previews = Some(&thumbnails.sprite_previews);
@@ -287,6 +325,7 @@ fn build(
         room_authoring: world.authoring,
         shader_definitions,
         entity_behavior,
+        warnings,
     })
 }
 
@@ -333,38 +372,47 @@ fn thumbnails(assets: &Assets<'_>) -> Result<Thumbnails> {
     Ok(output)
 }
 
-fn compile_audio(value: &Value, store: &ProjectStore) -> Result<BTreeMap<String, Audio>> {
+fn compile_audio(value: &Value, store: &ProjectStore, tolerate: bool) -> Result<(BTreeMap<String, Audio>, Vec<String>)> {
     let mut audio = BTreeMap::new();
+    let mut warnings = Vec::new();
     let Some(values) = value.as_object() else {
-        return Ok(audio);
+        return Ok((audio, warnings));
     };
     for (id, config) in values {
         assets::validate_id(id, "audio")?;
-        let path = config
-            .as_str()
-            .or(config["source"].as_str())
-            .ok_or("Choose a sound asset")?;
-        let kind = Path::new(path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let data = store.read(path)?;
-        let (format, data) = match kind.as_str() {
-            "wav" if config["compress"] != false => ("qoa".into(), wav_to_qoa(&data)?),
-            "midi" | "mid" => {
-                let path = config["soundFont"]
-                    .as_str()
-                    .filter(|path| path.to_ascii_lowercase().ends_with(".sf2"))
-                    .ok_or_else(|| format!("Choose a SoundFont (.sf2) for {id}"))?;
-                ("qoa".into(), midi_to_qoa(&data, &store.read(path)?)?)
-            }
-            "wav" | "ogg" | "oga" | "opus" | "qoa" => (kind, data.into_owned()),
-            _ => return Err(format!("Unsupported audio format: {kind}").into()),
-        };
-        audio.insert(id.clone(), Audio { format, data });
+        match read_audio(config, store, id) {
+            Ok(sound) => { audio.insert(id.clone(), sound); }
+            Err(error) if tolerate => warnings.push(format!("Audio {id}: {error}")),
+            Err(error) => return Err(error),
+        }
     }
-    Ok(audio)
+    Ok((audio, warnings))
+}
+
+fn read_audio(config: &Value, store: &ProjectStore, id: &str) -> Result<Audio> {
+    let path = config
+        .as_str()
+        .or(config["source"].as_str())
+        .ok_or("Choose a sound asset")?;
+    let kind = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let data = store.read(path)?;
+    let (format, data) = match kind.as_str() {
+        "wav" if config["compress"] != false => ("qoa".into(), wav_to_qoa(&data)?),
+        "midi" | "mid" => {
+            let path = config["soundFont"]
+                .as_str()
+                .filter(|path| path.to_ascii_lowercase().ends_with(".sf2"))
+                .ok_or_else(|| format!("Choose a SoundFont (.sf2) for {id}"))?;
+            ("qoa".into(), midi_to_qoa(&data, &store.read(path)?)?)
+        }
+        "wav" | "ogg" | "oga" | "opus" | "qoa" => (kind, data.into_owned()),
+        _ => return Err(format!("Unsupported audio format: {kind}").into()),
+    };
+    Ok(Audio { format, data })
 }
 
 fn localize(label: &str, strings: &Object) -> String {

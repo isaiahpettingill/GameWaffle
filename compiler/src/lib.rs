@@ -10,6 +10,7 @@ pub mod expression;
 pub mod font;
 pub mod format;
 pub mod game;
+mod generated_cache;
 pub mod initial;
 pub mod lexer;
 pub mod modules;

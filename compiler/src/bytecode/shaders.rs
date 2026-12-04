@@ -24,6 +24,12 @@ impl Emitter<'_> {
         let empty = Object::new();
         for pass in passes {
             let name = pass["shader"].as_str().unwrap_or_default();
+            if self
+                .unavailable_shaders
+                .is_some_and(|shaders| shaders.contains_key(name))
+            {
+                continue;
+            }
             let shader = self
                 .shaders
                 .and_then(|shaders| shaders.get(name))

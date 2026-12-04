@@ -74,6 +74,7 @@
   let placementSprite=$state(''), mapTool=$state('select'), addForm=$state(false);
   let revision=-1, checking=false;
   let sourceError=$state(''), scriptBlocker=$state('');
+  let building=$state(false), assetWarnings=$state([]),detailsLoaded=false;
   $effect(()=>{if(!scriptDirty)scriptBlocker='';});
   let backgroundPicker=$state(), importingBackground=$state(false), roomBackgrounds=$state({});
   let coverPicker=$state(), coverEdit=$state.raw(null), coverCrop=$state(normalizeCoverCrop());
@@ -247,7 +248,7 @@
     exportDialog.open();
   }
   async function saveEdits() {
-    if (busy) return false;
+    if (busy||building) return false;
     return await finishScript() && (!dirty || await saveProject());
   }
   async function prepareExport(){
@@ -281,9 +282,9 @@
     return result;
   }
   let previewVersion=0;
-  async function updatePreviews(key) {
+  async function updatePreviews(key, pending) {
     const version=++previewVersion;
-    const response=await fetch('./api/thumbnails',{cache:'no-store'});
+    const response=await (pending??fetch('./api/thumbnails',{cache:'no-store'}));
     if(!response.ok)throw Error('Could not open project preview');
     const next=decodeCbor(new Uint8Array(await response.arrayBuffer()));
     let tiles=next.tilePreviews??{};
@@ -332,27 +333,42 @@
   }
   async function load() {
     try{
-      const value=await request('./api/project');
+      const recovered=draft.read().catch(err=>{error='Recovery: '+err.message;return null;});
+      const value=await request('./api/project?manifest=1');
       for (const map of Object.values(value.project.rooms)) {
         map.entities??=[];
         map.layers??=[];
         const names=instanceNames(map.entities);
         map.entities.forEach((entity,index)=>{entity.name=names[index];});
       }
-      projectPath=value.path;project=value.project;gameScript=value.gameScript; shaderDefinitions=value.shaderDefinitions??{}; roomBackgrounds=value.roomBackgrounds; roomAuthoring=value.roomAuthoring; assets=value.assets; art=value.art; revision=value.revision;
+      projectPath=value.path;project=value.project;building=Boolean(value.building);
       currentProject=savedProject=JSON.stringify(value.project);
-      recovery=await draft.read();
-      if(recovery===savedProject){recovery=null;await draft.write(null);}
       roomId=project.start ?? Object.keys(project.rooms)[0];
       spriteId=Object.keys(project.sprites ?? {})[0] ?? '';
       codeSpriteId=spriteId;
       placementSprite=spriteId;
       tileId=Object.keys(project.tiles ?? {})[0] ?? '';
       layerIndex=chooseInitialLayer(project.rooms[roomId]);
+      status=building?'Building playtest…':'Loading assets…';
+      const previews=value.previewKey?fetch('./api/thumbnails',{cache:'no-store'}).catch(()=>null):null;
+      const [details,draftValue]=await Promise.all([request('./api/project'),recovered]);
+      recovery=draftValue;
+      if(recovery===savedProject){recovery=null;await draft.write(null);}
+      gameScript=details.gameScript;shaderDefinitions=details.shaderDefinitions??{};roomBackgrounds=details.roomBackgrounds??{};
+      roomAuthoring=details.roomAuthoring??{};assets=details.assets??[];art=details.art??{};revision=details.revision;
+      assetWarnings=details.assetWarnings??[];
+      const wasBuilding=building;
+      building=Boolean(details.building);
+      detailsLoaded=true;
+      if(wasBuilding&&!building&&dirty)projectTimer=setTimeout(saveProject,800);
       if(!recovery)importNewTags();
-      await updatePreviews(value.previewKey);
-      status=dirty?'Unsaved project':'Ready';
-    }catch(err){error=err.message;status='Project unavailable';}
+      if(details.previewKey)await updatePreviews(details.previewKey,details.previewKey===value.previewKey?await previews:null);
+      status=building?'Building playtest…':dirty?'Unsaved project':'Ready';
+    }catch(err){
+      error=err.message;
+      status=project?'Could not load project details':'Project unavailable';
+      if(project){detailsLoaded=true;revision=-1;}
+    }
   }
   onMount(()=>{
     load();
@@ -363,14 +379,22 @@
     };
   });
   async function checkAssets(){
-    if(!project||busy||checking)return;
+    if(!detailsLoaded||busy||checking)return;
     checking=true;
     try{
       const state=await request('./api/status');
       sourceError=state.sourceError;
+      assetWarnings=state.assetWarnings??[];
+      const wasBuilding=building;
+      building=Boolean(state.building);
+      if(wasBuilding&&!building){
+        status=sourceError?'Playtest build failed':dirty?'Unsaved project':'Ready';
+        if(dirty)projectTimer=setTimeout(saveProject,800);
+      }
       if(state.revision!==revision){
         const current=await request('./api/project');
         if(busy)return;
+        if(revision===-1)gameScript=current.gameScript;
         if(JSON.stringify(assets)!==JSON.stringify(current.assets))assets=current.assets;
         if(JSON.stringify(art)!==JSON.stringify(current.art)){
           const previousArt=art;
@@ -380,7 +404,7 @@
         if(JSON.stringify(shaderDefinitions)!==JSON.stringify(current.shaderDefinitions))shaderDefinitions=current.shaderDefinitions??{};
         if(JSON.stringify(roomBackgrounds)!==JSON.stringify(current.roomBackgrounds))roomBackgrounds=current.roomBackgrounds;
         roomAuthoring=current.roomAuthoring;
-        if(current.previewKey!==previewKey)await updatePreviews(current.previewKey);
+        if(current.previewKey&&current.previewKey!==previewKey)await updatePreviews(current.previewKey);
         revision=current.revision;
       }
     }catch(err){sourceError=err.message;}finally{checking=false;}
@@ -397,7 +421,7 @@
     }
     currentProject=next;historyVersion++;
     dirty=next!==savedProject;
-    status=dirty?'Unsaved project':'Ready';
+    status=building?'Building playtest…':dirty?'Unsaved project':'Ready';
     draft.write(dirty?next:null);
     clearTimeout(projectTimer);
     if(dirty)projectTimer=setTimeout(saveProject,800);
@@ -627,6 +651,7 @@
     if(event.origin===location.origin && event.source===playtestFrame?.contentWindow && event.data==='gamewaffle:stop-playtest')stopInlinePlaytest();
   }
   async function startInlinePlaytest(){
+    if(building)return;
     if(!await finishScript() || (dirty && !await saveProject()) || tab!=='blocks')return;
     playtestRoom=activeRoomCode?codeRoomId:roomId;
     inlinePlaytest=true;
@@ -786,6 +811,7 @@
   }
   async function saveProject(){
     clearTimeout(projectTimer);
+    if(building)return !dirty;
     if(projectWrite)await projectWrite;
     if(!dirty)return true;
     if(projectWrite)return projectWrite;
@@ -891,7 +917,7 @@
   }
   async function playtest(event){
     event.preventDefault();
-    if(busy)return;
+    if(busy||building)return;
     const url=new URL(event.currentTarget.href);
     url.searchParams.set('playtest','1');
     if(window.__GAMEWAFFLE_STUDIO__){
@@ -1120,15 +1146,41 @@
   function moveSidebarEntry(event){
     event.preventDefault();
     const {kind,id}=sidebarMove;
+    moveSidebarItem(kind,id,moveDestination);
+    sidebarMove=null;
+  }
+  function moveSidebarItem(kind,id,destination){
     if(kind==='tileset'){
-      const info={kind:'tile',...project.assetInfo?.[id],folder:moveDestination};
+      const info={kind:'tile',...project.assetInfo?.[id],folder:destination};
       project.assetInfo={...project.assetInfo,[id]:info};
     }else{
       const placements=project.sidebarPlacement??{};
-      project.sidebarPlacement={...placements,[kind]:{...placements[kind],[id]:moveDestination}};
+      project.sidebarPlacement={...placements,[kind]:{...placements[kind],[id]:destination}};
     }
     mark('move to folder');
-    sidebarMove=null;
+    return true;
+  }
+  function dropSidebarItem(kind,item,destination){
+    if(!item.folder)return moveSidebarItem(kind,item.id,destination);
+    const source=item.id, name=source.split('/').at(-1);
+    const target=destination?destination+'/'+name:name;
+    const contains=path=>path===source||path?.startsWith(source+'/');
+    if(contains(destination)||source===target)return false;
+    const folders=project.assetFolders??[];
+    if(folders.some(path=>path.toLowerCase()===target.toLowerCase())){
+      error='A folder named '+name+' already exists there.';
+      return false;
+    }
+    const move=path=>contains(path)?target+path.slice(source.length):path;
+    project.assetFolders=folders.map(move);
+    if(project.sidebarFolders)project.sidebarFolders=Object.fromEntries(Object.entries(project.sidebarFolders)
+      .map(([category,paths])=>[category,paths.map(move)]));
+    if(project.sidebarPlacement)project.sidebarPlacement=Object.fromEntries(Object.entries(project.sidebarPlacement)
+      .map(([category,items])=>[category,Object.fromEntries(Object.entries(items).map(([id,path])=>[id,move(path)]))]));
+    if(project.assetInfo)project.assetInfo=Object.fromEntries(Object.entries(project.assetInfo)
+      .map(([path,info])=>[path,contains(info.folder)?{...info,folder:move(info.folder)}:info]));
+    mark('move folder');
+    return true;
   }
   function editLibraryAsset(asset,{name,tags,folder=asset.folder,soundFont}){
     const renamed=name!==asset.name,retagged=JSON.stringify(tags)!==JSON.stringify(asset.tags);
@@ -1217,7 +1269,7 @@
   <div class="row actions">
 
     <span class="status" role="status" title={scriptStatus||status}>{scriptStatus||status}</span>
-    <a class="button primary" href="./player.html?playtest=1" onclick={playtest}><Play size={14}/>Play game</a>
+    <a class="button primary" href={building?undefined:'./player.html?playtest=1'} aria-disabled={building||undefined} onclick={playtest}><Play size={14}/>Play game</a>
   </div>
 </header>
 <nav class="studio-menus" aria-label="Application menu">
@@ -1291,6 +1343,12 @@
   </section>
 {/if}
 {#if scriptBlocker || error || sourceError}<p role="alert" class="error banner">{scriptBlocker || error || sourceError}</p>{/if}
+{#if assetWarnings.length}
+  <details class="banner">
+    <summary>{assetWarnings.length} asset {assetWarnings.length===1?'problem':'problems'} in playtest</summary>
+    <ul>{#each assetWarnings as warning}<li>{warning}</li>{/each}</ul>
+  </details>
+{/if}
 {#if debugging}<Debugger room={roomId} onClose={()=>debugging=false}/>
 {:else if recovery}
   <section class="row card" role="alert"><strong>Unsaved project edits</strong>
@@ -1319,7 +1377,8 @@
           {@render sidebarNewFolder('room','Rooms')}
         </div>
         <SidebarFolderTree entries={sidebarRooms} folders={project.sidebarFolders?.room??[]} query={filter}
-          onMove={entry=>openSidebarMove('room',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'room',parent}}>
+          onMove={entry=>openSidebarMove('room',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'room',parent}}
+          onDrop={(item,path)=>dropSidebarItem('room',item,path)}>
           {#snippet children(id)}
           {@const selected=sidebarSelection?sidebarSelection.kind==='room'&&sidebarSelection.id===id:roomId===id}
           <button class="item" class:selected aria-pressed={selected} onclick={()=>selectRoom(id,'sidebar')}>
@@ -1330,7 +1389,8 @@
       <section class="category" aria-label="Entities">
         <div class="category-heading"><h3>Entities</h3>{@render sidebarNewFolder('entity','Entities')}</div>
         <SidebarFolderTree entries={sidebarEntities} folders={project.sidebarFolders?.entity??[]} query={filter}
-          onMove={entry=>openSidebarMove('entity',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'entity',parent}}>
+          onMove={entry=>openSidebarMove('entity',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'entity',parent}}
+          onDrop={(item,path)=>dropSidebarItem('entity',item,path)}>
           {#snippet children(id)}
           {@const selected=sidebarSelection?.kind==='entity'&&sidebarSelection.id===id}
           <button class="item" class:selected
@@ -1345,7 +1405,8 @@
       <section class="category compact" aria-label="Tilesets">
         <div class="category-heading"><h3>Tilesets</h3>{@render sidebarNewFolder('tileset','Tilesets')}</div>
         <SidebarFolderTree entries={sidebarTilesets} folders={project.sidebarFolders?.tileset??[]} query={filter}
-          onMove={entry=>openSidebarMove('tileset',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'tileset',parent}}>
+          onMove={entry=>openSidebarMove('tileset',entry)} onNewFolder={parent=>sidebarFolderDialog={kind:'tileset',parent}}
+          onDrop={(item,path)=>dropSidebarItem('tileset',item,path)}>
           {#snippet children(path)}
           {@const first=tileSets[path][0]}
           <button class="item" title={path} class:selected={sidebarSelection?.kind==='tileset'&&sidebarSelection.id===path}

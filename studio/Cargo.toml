@@ -36,3 +36,16 @@ tungstenite = "0.29"
 members = ["core"]
 exclude = ["web"]
 resolver = "3"
+
+# Keep MIDI rendering and cartridge packing practical in local debug builds.
+[profile.dev.package.rustysynth]
+opt-level = 2
+
+[profile.dev.package.gamewaffle-asset-codec]
+opt-level = 2
+
+[profile.dev.package."miniz_oxide:0.8.9"]
+opt-level = 2
+
+[profile.dev.package."sha2:0.10.9"]
+opt-level = 2

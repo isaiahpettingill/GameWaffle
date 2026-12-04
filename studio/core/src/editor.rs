@@ -5,7 +5,7 @@ use ed25519_dalek::SigningKey;
 #[cfg(not(target_arch = "wasm32"))]
 use ed25519_dalek::pkcs8::DecodePrivateKey;
 use gamewaffle_compiler::{
-    build::{EditorBuild, compile_cartridge, compile_editor},
+    build::{EditorBuild, Thumbnails, compile_cartridge, compile_editor, compile_editor_with_previews},
     font,
     format::format_script,
     game::GameDeclarations,
@@ -74,6 +74,7 @@ impl Reply {
     }
 }
 
+#[derive(Default)]
 struct Build {
     game: Arc<[u8]>,
     preview: Arc<[u8]>,
@@ -82,10 +83,22 @@ struct Build {
     room_authoring: std::collections::BTreeMap<String, Value>,
     shader_definitions: std::collections::BTreeMap<String, Value>,
     entity_behavior: std::collections::BTreeMap<String, (bool, bool)>,
+    warnings: Vec<String>,
 }
 
 impl Build {
     fn compile(store: &ProjectStore, key: &SigningKey) -> Result<Self> {
+        Self::from_compiled(compile_editor(store, key)?)
+    }
+
+    fn encode_previews(thumbnails: &Thumbnails) -> Result<(Arc<[u8]>, String)> {
+        let mut data = Vec::new();
+        ciborium::into_writer(thumbnails, &mut data)?;
+        let key = format!("{:x}", Sha256::digest(&data));
+        Ok((data.into(), key))
+    }
+
+    fn from_compiled(compiled: EditorBuild) -> Result<Self> {
         let EditorBuild {
             cartridge,
             preview,
@@ -93,21 +106,27 @@ impl Build {
             room_authoring,
             shader_definitions,
             entity_behavior,
-        } = compile_editor(store, key)?;
+            warnings,
+        } = compiled;
         gamewaffle_runtime::Runtime::validate_project_cartridge(&cartridge)?;
-        let mut data = Vec::new();
-        ciborium::into_writer(&thumbnails, &mut data)?;
-        let preview_key = format!("{:x}", Sha256::digest(&data));
+        let (thumbnails, preview_key) = Self::encode_previews(&thumbnails)?;
         Ok(Self {
             game: cartridge.into(),
             preview: preview.into(),
-            thumbnails: data.into(),
+            thumbnails,
             preview_key,
             room_authoring,
             shader_definitions,
             entity_behavior,
+            warnings,
         })
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum InitialBuild {
+    Previews(Arc<[u8]>, String),
+    Complete(Result<Build>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -137,6 +156,8 @@ pub struct Editor {
     display_path: PathBuf,
     key: SigningKey,
     build: Build,
+    #[cfg(not(target_arch = "wasm32"))]
+    initial_build: Option<std::sync::mpsc::Receiver<InitialBuild>>,
     revision: u64,
     source_error: String,
     #[cfg(not(target_arch = "wasm32"))]
@@ -200,9 +221,40 @@ impl DirectoryState {
 impl Editor {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(project: &Path, home: &Path) -> Result<Self> {
+        let mut editor = Self::open_manifest(project, home)?;
+        editor.build = Build::compile(&editor.store, &editor.key)?;
+        Ok(editor)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_background(project: &Path, home: &Path) -> Result<Self> {
+        let mut editor = Self::open_manifest(project, home)?;
+        let project = editor.store.root().to_owned();
+        let key = editor.key.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("studio-initial-build".into()).spawn(move || {
+            let result = ProjectStore::open(&project).and_then(|store| {
+                let compiled = compile_editor_with_previews(&store, &key, &|thumbnails| {
+                    let (bytes, key) = Build::encode_previews(thumbnails)?;
+                    sender.send(InitialBuild::Previews(bytes, key)).map_err(|_| "Project closed")?;
+                    Ok(())
+                })?;
+                Build::from_compiled(compiled)
+            });
+            let _ = sender.send(InitialBuild::Complete(result));
+        })?;
+        editor.initial_build = Some(receiver);
+        Ok(editor)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_manifest(project: &Path, home: &Path) -> Result<Self> {
         let store = ProjectStore::open(project)?;
+        let manifest: Value = serde_json::from_slice(&store.read(MANIFEST)?)?;
+        if !manifest["rooms"].as_object().is_some_and(|rooms| !rooms.is_empty()) {
+            return Err("The project needs at least one room".into());
+        }
         let key = signing_key()?;
-        let build = Build::compile(&store, &key)?;
         let directory = if store.is_archive() {
             None
         } else {
@@ -213,7 +265,8 @@ impl Editor {
             store,
             display_path: project.to_owned(),
             key,
-            build,
+            build: Build::default(),
+            initial_build: None,
             revision: 0,
             source_error: String::new(),
             recovery: home.join(".gamewaffle/recovery").join(id),
@@ -260,9 +313,58 @@ impl Editor {
         parameters: &HashMap<String, String>,
         data: &[u8],
     ) -> Reply {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_initial_build();
+        if self.is_building() && method != Method::GET && !path.starts_with("/api/recovery/")
+            && !matches!(path, "/api/modules" | "/api/tile-previews" | "/api/bitfont")
+        {
+            return Reply::error(503, "Studio is preparing the project's first build");
+        }
+        if (path == "/api/thumbnails" && self.build.thumbnails.is_empty())
+            || (self.build.game.is_empty()
+                && matches!(path, "/api/preview" | "/game.waffle" | "/demo.waffle" | "/lan.waffle"))
+        {
+            return if self.is_building() {
+                Reply::error(503, "Studio is preparing the project's first build")
+            } else {
+                Reply::error(422, &self.source_error)
+            };
+        }
         match self.route(method, path, parameters, data) {
             Ok(reply) => reply,
             Err(error) => Reply::error(400, error),
+        }
+    }
+
+    fn is_building(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.initial_build.is_some() }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_initial_build(&mut self) {
+        let Some(worker) = &self.initial_build else { return };
+        let result = loop {
+            match worker.try_recv() {
+                Ok(InitialBuild::Previews(bytes, key)) => {
+                    self.build.thumbnails = bytes;
+                    self.build.preview_key = key;
+                    self.revision += 1;
+                }
+                Ok(InitialBuild::Complete(result)) => break result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err("The project build worker stopped".into()),
+            }
+        };
+        self.initial_build = None;
+        match result {
+            Ok(build) => self.update(build),
+            Err(error) => {
+                self.source_error = error.to_string();
+                self.revision += 1;
+            }
         }
     }
 
@@ -275,8 +377,12 @@ impl Editor {
     ) -> Result<Reply> {
         match (method, path) {
             (&Method::GET, "/api/status") => {
-                Reply::json(&json!({"revision":self.revision,"sourceError":self.source_error}))
+                Reply::json(&json!({"revision":self.revision,"sourceError":self.source_error,"assetWarnings":self.build.warnings,"building":self.is_building()}))
             }
+            (&Method::GET, "/api/project") if parameters.contains_key("manifest") => Reply::json(&json!({
+                "path":self.display_path,"project":self.describe_behavior(self.project()?),"building":self.is_building(),
+                "previewKey":self.build.preview_key
+            })),
             (&Method::GET, "/api/project") => self.describe(),
             (&Method::PUT, "/api/project") => {
                 let value: Value = serde_json::from_slice(data)?;
@@ -535,7 +641,8 @@ impl Editor {
         }).collect();
         Ok(
             json!({"path":self.display_path,"project":project,"gameScript":script,
-            "revision":self.revision,"previewKey":self.build.preview_key,"roomAuthoring":self.build.room_authoring,
+            "revision":self.revision,"previewKey":self.build.preview_key,"roomAuthoring":self.build.room_authoring,"building":self.is_building(),
+            "assetWarnings":self.build.warnings,
             "roomBackgrounds":backgrounds,"shaderDefinitions":self.build.shader_definitions,"assets":assets,"art":art}),
         )
     }
@@ -586,6 +693,10 @@ impl Editor {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_external_changes(&mut self) {
+        self.finish_initial_build();
+        if self.is_building() {
+            return;
+        }
         if let Err(error) = self.refresh_external_changes() {
             self.source_error = error.to_string();
         }
@@ -1510,6 +1621,48 @@ mod tests {
             String::from_utf8_lossy(&response.bytes)
         );
         serde_json::from_slice(&response.bytes).unwrap()
+    }
+
+    #[test]
+    fn exposes_manifest_and_thumbnails_before_playtest_finishes() {
+        let (folder, project) = fixture();
+        let mut editor = Editor::open_manifest(&project, folder.path()).unwrap();
+        let (worker, receiver) = std::sync::mpsc::channel();
+        editor.initial_build = Some(receiver);
+        let manifest = json_reply(editor.request(
+            &Method::GET, "/api/project", &HashMap::from([("manifest".into(), "1".into())]), &[],
+        ));
+        assert_eq!(manifest["project"]["name"], "Native Studio test");
+        assert_eq!(manifest["building"], true);
+        assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 503);
+        let build = Build::compile(&editor.store, &editor.key).unwrap();
+        worker.send(InitialBuild::Previews(build.thumbnails.clone(), build.preview_key.clone())).ok().unwrap();
+        assert_eq!(send(&mut editor, Method::GET, "/api/thumbnails", Value::Null).status, 200);
+        assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 503);
+        worker.send(InitialBuild::Complete(Ok(build))).ok().unwrap();
+        assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 200);
+    }
+
+    #[test]
+    fn broken_asset_components_do_not_prevent_playtest() {
+        let (folder, project) = fixture();
+        let mut manifest: Value = serde_json::from_slice(&fs::read(project.join(MANIFEST)).unwrap()).unwrap();
+        manifest["sprites"]["hero"] = json!({"source":"assets/missing.png"});
+        manifest["tiles"]["ground"] = json!({"source":"assets/missing-tile.png","tag":"grass"});
+        manifest["audio"]["song"] = json!({"source":"assets/missing.mid"});
+        manifest["shaders"]["effect"] = json!({"source":"assets/missing.spv"});
+        manifest["rooms"]["first"]["music"] = "song".into();
+        manifest["rooms"]["first"]["entities"] = json!([{"sprite":"hero","x":24,"y":24}]);
+        manifest["rooms"]["first"]["layers"] = json!([{"name":"Ground","cells":[[0,2,"ground",3]]}]);
+        fs::write(project.join(MANIFEST), manifest_bytes(&manifest).unwrap()).unwrap();
+        let mut editor = Editor::open(&project, folder.path()).unwrap();
+        let status = json_reply(send(&mut editor, Method::GET, "/api/status", Value::Null));
+        let warnings = status["assetWarnings"].as_array().unwrap();
+        for name in ["missing.png", "missing-tile.png", "song", "effect"] {
+            assert!(warnings.iter().any(|warning| warning.as_str().unwrap().contains(name)), "{warnings:?}");
+        }
+        assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 200);
+        assert!(compile_cartridge(&editor.store, None, &editor.key).is_err());
     }
 
     #[test]

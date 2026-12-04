@@ -369,6 +369,7 @@ const server = createServer(async (req, res) => {
         await mutation;
         const project=JSON.parse(await store.read('project.json','utf8'));
         explicitBehavior(project);
+        if(url.searchParams.has('manifest'))return send(res,200,{path:root,project,building:false,previewKey});
         const gameScript=await readGameScript(project,store.read);
         return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
           shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store,project.assetInfo), revision, previewKey});

@@ -242,6 +242,7 @@ pub struct Assets<'a> {
     project: &'a Value,
     store: &'a ProjectStore,
     game: &'a GameDeclarations,
+    pub(crate) warnings: Option<Vec<String>>,
 }
 
 impl<'a> Assets<'a> {
@@ -249,6 +250,12 @@ impl<'a> Assets<'a> {
         project: &'a Value,
         store: &'a ProjectStore,
         game: &'a GameDeclarations,
+    ) -> Result<Self> {
+        Self::compile_with_fallbacks(project, store, game, false)
+    }
+
+    pub(crate) fn compile_with_fallbacks(
+        project: &'a Value, store: &'a ProjectStore, game: &'a GameDeclarations, tolerate: bool,
     ) -> Result<Self> {
         let mut assets = Self {
             sprites: BTreeMap::new(),
@@ -260,6 +267,7 @@ impl<'a> Assets<'a> {
             project,
             store,
             game,
+            warnings: tolerate.then(Vec::new),
         };
         if let Some(definitions) = project["sprites"].as_object() {
             for (id, settings) in definitions {
@@ -305,6 +313,20 @@ impl<'a> Assets<'a> {
         if let Some(art) = self.source.get(&key) {
             return Ok(Arc::clone(art));
         }
+        let result = self.decode_art(file, tiled);
+        let art = match result {
+            Ok(art) => art,
+            Err(error) if !tiled && self.warnings.is_some() => {
+                self.warn(file, error);
+                Self::placeholder(1)
+            }
+            Err(error) => return Err(error),
+        };
+        self.source.insert(key, Arc::clone(&art));
+        Ok(art)
+    }
+
+    fn decode_art(&self, file: &str, tiled: bool) -> Result<Arc<Art>> {
         let data = self.store.read(file)?;
         let sheet = self.project["assetInfo"][file]["sheet"].clone();
         let sheet: Option<Sheet> = if tiled && !sheet.is_null() {
@@ -316,12 +338,28 @@ impl<'a> Assets<'a> {
             .extension()
             .and_then(|extension| extension.to_str())
             .unwrap_or("");
-        let art = Arc::new(
+        Ok(Arc::new(
             art::read_art(extension, &data, sheet.as_ref())
                 .map_err(|error| format!("{file}: {error}"))?,
-        );
-        self.source.insert(key, Arc::clone(&art));
-        Ok(art)
+        ))
+    }
+
+    pub(crate) fn warn(&mut self, asset: &str, error: impl std::fmt::Display) {
+        if let Some(warnings) = &mut self.warnings {
+            let message = format!("{asset}: {error}");
+            if !warnings.contains(&message) {
+                warnings.push(message);
+            }
+        }
+    }
+
+    fn placeholder(size: u32) -> Arc<Art> {
+        Arc::new(Art {
+            width: size, height: size, tags: Vec::new(),
+            frames: vec![art::AnimationFrame {
+                duration: 100, pixels: art::Pixels::owned(vec![0; (size * size * 4) as usize]),
+            }],
+        })
     }
 
     fn frame(&mut self, id: String, art: &Art, index: usize, flags: u8) -> Frame {
@@ -357,7 +395,14 @@ impl<'a> Assets<'a> {
         let file = authored["source"]
             .as_str()
             .ok_or("Choose an entity image")?;
-        let art = self.art(file, true)?;
+        let (art, missing_art) = match self.art(file, true) {
+            Ok(art) => (art, false),
+            Err(error) if self.warnings.is_some() => {
+                self.warn(file, error);
+                (Self::placeholder(16), true)
+            }
+            Err(error) => return Err(error),
+        };
         let frames: Vec<_> = (0..art.frames.len())
             .map(|index| self.frame(format!("sprite/{id}/{index}"), &art, index, 0))
             .collect();
@@ -420,7 +465,7 @@ impl<'a> Assets<'a> {
             .next()
             .unwrap()
             .parse::<usize>()?;
-        let drawn: BTreeMap<usize, Vec<DrawnShape>> = if authored["frameColliders"].is_null() {
+        let drawn: BTreeMap<usize, Vec<DrawnShape>> = if missing_art || authored["frameColliders"].is_null() {
             BTreeMap::new()
         } else {
             serde_json::from_value(authored["frameColliders"].clone())?
@@ -430,7 +475,7 @@ impl<'a> Assets<'a> {
             &art,
             [width, height],
             start_frame,
-            settings["collider"] != "box",
+            !missing_art && settings["collider"] != "box",
             &drawn,
         )?;
         let physics_source = overlay(&settings["physics"], &script.initial.physics);
@@ -476,8 +521,20 @@ impl<'a> Assets<'a> {
     fn tile(&mut self, id: &str, authored: &Value, size: u32) -> Result<()> {
         validate_id(id, "tile")?;
         let file = authored["source"].as_str().ok_or("Choose a tile image")?;
-        let art = self.art(file, true)?;
-        let clips = art.tile_clips(id, file, authored["tag"].as_str().unwrap_or_default(), size)?;
+        let source = self.art(file, true).and_then(|art| {
+            let clips = art.tile_clips(id, file, authored["tag"].as_str().unwrap_or_default(), size)?;
+            Ok((art, clips))
+        });
+        let (art, clips) = match source {
+            Ok(source) => source,
+            Err(error) if self.warnings.is_some() => {
+                self.warn(file, error);
+                let art = Self::placeholder(size);
+                let clips = art.tile_clips(id, file, "", size)?;
+                (art, clips)
+            }
+            Err(error) => return Err(error),
+        };
         let mode = Mode::parse(clips.mode)?;
         let mut variants = Vec::new();
         for (group, flags) in clips.groups.into_iter().enumerate() {
