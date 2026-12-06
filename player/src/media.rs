@@ -1,8 +1,8 @@
-use gamewaffle_runtime::{Camera, cartridge::Sections};
+use gamewaffle_runtime::{Camera, cartridge::Sections, color_profile::ColorProfile, display_cells::{DISPLAY_CELLS_ABI, DisplayCells}};
 use sdl3::{
     pixels::PixelFormat,
     rect::Rect,
-    render::{BlendMode, ScaleMode, Texture, TextureCreator},
+    render::{BlendMode, FRect, ScaleMode, Texture, TextureCreator},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Cursor};
@@ -11,6 +11,10 @@ type Error = Box<dyn std::error::Error>;
 
 #[derive(Deserialize)]
 pub struct Media {
+    #[serde(default, rename = "displayMode")]
+    pub display_mode: DisplayMode,
+    #[serde(default, rename = "colorProfile", deserialize_with = "read_profile")]
+    pub color_profile: ColorProfile,
     #[serde(default)]
     pub name: String,
     #[serde(default, rename = "runtimeAbi")]
@@ -32,6 +36,32 @@ pub struct Media {
     pub fonts: BTreeMap<String, NamedFont>,
     #[serde(rename = "fontFallbackGlyphs", default)]
     pub font_fallback_glyphs: BTreeMap<char, i32>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayMode {
+    #[default]
+    Standard,
+    Ascii,
+    Pixel,
+}
+
+impl DisplayMode {
+    pub fn snap_art(self, source: Rect, dest: FRect) -> FRect {
+        match self {
+            Self::Standard => dest,
+            Self::Ascii => FRect::new(
+                (dest.x / 8. + 0.5).floor() * 8.,
+                (dest.y / 8. + 0.5).floor() * 8.,
+                source.width() as f32,
+                source.height() as f32,
+            ),
+            Self::Pixel => FRect::new(dest.x.round(), dest.y.round(),
+                (dest.x + dest.w).round() - dest.x.round(),
+                (dest.y + dest.h).round() - dest.y.round()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -124,7 +154,28 @@ pub struct Sound {
     pub data: Vec<u8>,
 }
 
+fn read_profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ColorProfile, D::Error> {
+    let name = String::deserialize(input)?;
+    ColorProfile::parse(&name).map_err(serde::de::Error::custom)
+}
+
 impl Media {
+    pub fn display_cells(&self) -> Option<DisplayCells> {
+        if self.runtime_abi < DISPLAY_CELLS_ABI {
+            return None;
+        }
+        match self.display_mode {
+            DisplayMode::Ascii => Some(DisplayCells::Ascii),
+            DisplayMode::Pixel => Some(DisplayCells::Pixel),
+            DisplayMode::Standard => None,
+        }
+    }
+
+    pub fn art_mode(&self) -> DisplayMode {
+        if self.display_cells().is_some() { DisplayMode::Pixel } else { self.display_mode }
+    }
+
+
     pub fn read(bytes: &[u8]) -> Result<Self, Error> {
         #[derive(Deserialize)]
         struct Card {

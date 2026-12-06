@@ -289,3 +289,24 @@ pub fn room_gradient_region(
     );
     Ok(pixels)
 }
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn display_color(profile: &str, rgba: u32, background: bool) -> u32 {
+    let profile = crate::color_profile::ColorProfile::parse(profile).unwrap_or_default();
+    let mut pixel = rgba.to_be_bytes();
+    if background {
+        let rgb = profile.background(pixel[..3].try_into().unwrap());
+        pixel[..3].copy_from_slice(&rgb);
+    } else {
+        profile.convert(&mut pixel);
+    }
+    u32::from_be_bytes(pixel)
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn display_colors(profile: &str, mut rgba: Vec<u8>) -> Vec<u8> {
+    if let Ok(profile) = crate::color_profile::ColorProfile::parse(profile) {
+        profile.convert(&mut rgba);
+    }
+    rgba
+}

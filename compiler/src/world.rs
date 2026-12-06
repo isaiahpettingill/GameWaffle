@@ -15,6 +15,7 @@ use crate::{
     project::{Error, ProjectStore},
     source::read_script,
 };
+use gamewaffle_asset_codec::color::{ColorProfile, convert_layer};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -33,9 +34,11 @@ pub struct Atlas {
     pub png: Vec<u8>,
 }
 
-fn room_atlas(images: &Images) -> Result<Atlas> {
+fn room_atlas(images: &Images, profile: ColorProfile, terminal: bool) -> Result<Atlas> {
     static CACHE: GeneratedCache<Atlas> = GeneratedCache::new(48 * 1024 * 1024);
     let mut hash = Sha256::new();
+    hash.update([u8::from(terminal)]);
+    hash.update(format!("{profile:?}"));
     for (name, frame) in images {
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
@@ -44,12 +47,36 @@ fn room_atlas(images: &Images) -> Result<Atlas> {
         hash.update(frame.pixels.rgba());
     }
     CACHE.get_or_build(hash.finalize().into(), || {
-        let atlas = art::pack_atlas(images.iter().map(|(name, image)| (name.as_str(), image.image())))?;
+        let converted: Images = images.iter().map(|(name, frame)| {
+            let mut frame = frame.clone();
+            let terminal = terminal && !["ui/font", "shader/", "post/"].iter().any(|prefix| name.starts_with(prefix));
+            if terminal || profile != ColorProfile::Original {
+                let mut rgba = frame.pixels.rgba().to_vec();
+                convert_layer(profile, terminal, &mut rgba);
+                frame.pixels = Pixels::owned(rgba);
+            }
+            (name.clone(), frame)
+        }).collect();
+        let atlas = art::pack_atlas(converted.iter().map(|(name, image)| (name.as_str(), image.image())))?;
         let entries: BTreeMap<_, _> = atlas.entries.iter()
             .map(|entry| (entry.id.to_owned(), entry.rect)).collect();
         let bytes = atlas.png.len() + entries.keys().map(|name| name.len() + 64).sum::<usize>();
         Ok((Atlas { entries, png: atlas.png }, bytes))
     })
+}
+
+pub(crate) fn display_profile(project: &Value) -> Result<(ColorProfile, &str, &str)> {
+    let field = |name: &str, default| match &project[name] {
+        Value::Null => Ok(default),
+        Value::String(value) => Ok(value.as_str()),
+        _ => Err(format!("Expected a string for {name}")),
+    };
+    let mode = field("displayMode", "standard")?;
+    if !matches!(mode, "standard" | "ascii" | "pixel") {
+        return Err(format!("Unknown display mode: {mode}").into());
+    }
+    let name = field("colorProfile", if mode == "pixel" { "black-white" } else { "original" })?;
+    Ok((ColorProfile::parse(name)?, mode, name))
 }
 
 pub struct World {
@@ -79,6 +106,12 @@ impl World {
         game: &GameDeclarations,
         assets: &mut Assets<'_>,
     ) -> Result<Self> {
+        let (profile, display_mode, _) = display_profile(project)?;
+        let default_background = if display_mode == "pixel" && profile == ColorProfile::BlackWhite {
+            "#ffffff"
+        } else {
+            "#101a23"
+        };
         let size = assets::tile_size(project)?;
         let rooms = project["rooms"]
             .as_object()
@@ -248,6 +281,7 @@ impl World {
                 rooms,
                 &map,
                 &encounters,
+                default_background,
                 0,
             )?;
             compiled.insert(id.clone(), room);
@@ -271,6 +305,7 @@ impl World {
                 rooms,
                 &map,
                 &encounters,
+                default_background,
                 copy.turns,
             )?;
             compiled.insert(id.clone(), room);
@@ -327,8 +362,20 @@ impl World {
                 layout_key(&mut room.room)?;
             }
         }
-        for (id, room) in compiled {
-            world.atlases.insert(id.clone(), room_atlas(&room.images)?);
+        for (id, mut room) in compiled {
+            world.atlases.insert(id.clone(), room_atlas(&room.images, profile, display_mode == "ascii")?);
+            if profile != ColorProfile::Original {
+                if let Some(rgb) = room.view["background"].as_str().and_then(|color| {
+                    let digits = color.strip_prefix('#').filter(|value| value.len() == 6)?;
+                    let packed = u32::from_str_radix(digits, 16).ok()?;
+                    Some([(packed >> 16) as u8, (packed >> 8) as u8, packed as u8])
+                }) {
+                    let [r, g, b] = profile.background(rgb);
+                    let color = json!(format!("#{r:02x}{g:02x}{b:02x}"));
+                    room.view["background"] = color.clone();
+                    room.room["background"] = color;
+                }
+            }
             world.views.insert(id.clone(), room.view);
             world.rooms.insert(id.clone(), room.room);
             if !room.tile_cells.is_empty() {
@@ -437,6 +484,7 @@ impl RoomBuilder {
         all_rooms: &Object,
         map: &seams::Map,
         encounters: &BTreeMap<String, Value>,
+        default_background: &str,
         turns: u8,
     ) -> Result<Self> {
         let limit = i64::from(4096 / size);
@@ -668,7 +716,7 @@ impl RoomBuilder {
         let effects = effects::legacy(&settings["shader"], &mut images)?;
         let view = json!({
             "title": room["title"].as_str().unwrap_or(id), "width":width,"height":height,"size":size,"baked":geometry.baked,
-            "background":settings["background"].as_str().unwrap_or("#101a23"), "music":settings["music"], "ambience":settings["ambience"],
+            "background":settings["background"].as_str().unwrap_or(default_background), "music":settings["music"], "ambience":settings["ambience"],
             "cameraHeight":camera_height,"ySort":y_sort,"seams":{},"neighbors":neighbors,"ripple":effects.ripple,"shader":effects.shader,"hd":effects.hd
         });
         let mut simulation = view.clone();

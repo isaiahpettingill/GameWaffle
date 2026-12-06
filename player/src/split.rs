@@ -152,7 +152,7 @@ pub(crate) fn draw<'a, T: RenderTarget>(
     let room = &game.media.rooms[snapshot.room];
     let settings = snapshot.room_settings;
     let preset = settings.shader_pipeline.is_none();
-    let hd = preset && room.hd_strength(settings.shader) > 0;
+    let hd = game.media.display_cells().is_none() && preset && room.hd_strength(settings.shader) > 0;
     let ripple = preset && room.ripple_settings(settings.shader).is_some();
     let scale = if hd { 2 } else { 1 };
 
@@ -201,6 +201,7 @@ pub(crate) fn draw<'a, T: RenderTarget>(
             origin,
             [room.width, room.height],
             settings.background.as_deref().unwrap_or(&room.background),
+            game.media.color_profile,
         )?;
         let frame = &mut targets.frame.as_mut().unwrap().2;
         let mut result = Ok(());

@@ -5,6 +5,8 @@ use wasm_bindgen::prelude::*;
 
 mod aseprite;
 mod audio;
+pub mod color;
+mod color_profile;
 mod image;
 
 pub use aseprite::decode_aseprite;

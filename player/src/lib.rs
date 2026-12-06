@@ -10,7 +10,7 @@ mod retro;
 mod sound;
 mod split;
 
-use gamewaffle_runtime::{Input, RoomShader, Runtime, ShaderKind, viewport, viewport_zoom};
+use gamewaffle_runtime::{Input, RoomShader, Runtime, ShaderKind, color_profile::ColorProfile, viewport, viewport_zoom};
 use media::Media;
 use sdl3::{
     dialog::{DialogFileFilter, show_open_file_dialog},
@@ -65,7 +65,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -269,6 +269,11 @@ fn scene_origin(
     [x, y]
 }
 
+fn ink(profile: ColorProfile, rgb: [u8; 3]) -> Color {
+    let [r, g, b] = profile.rgb(rgb);
+    Color::RGB(r, g, b)
+}
+
 fn draw_background<T: sdl3::render::RenderTarget>(
     canvas: &mut Canvas<T>, game: &Game, snapshot: &gamewaffle_runtime::Snapshot<'_>, atlas: &Texture<'_>,
     [x, y]: [i32; 2], [w, h]: [u32; 2], gradient: Option<gradient::View<'_, '_>>,
@@ -281,7 +286,8 @@ fn draw_background<T: sdl3::render::RenderTarget>(
         canvas.copy(gradient, crop, screen)?;
     } else {
         let color = settings.background.as_deref().unwrap_or(&room.background);
-        let [r, g, b] = gamewaffle_runtime::gradient::rgb(color).unwrap_or([23, 24, 41]);
+        let rgb = gamewaffle_runtime::gradient::rgb(color).unwrap_or([23, 24, 41]);
+        let [r, g, b] = game.media.color_profile.background(rgb);
         canvas.set_draw_color(Color::RGB(r, g, b));
         canvas.clear();
     }
@@ -295,24 +301,26 @@ fn draw_background<T: sdl3::render::RenderTarget>(
     if let Some(layer) = backdrop && let Some(rect) = source.rect(&layer.image) {
         let scroll = layer.parallax.unwrap_or(1.);
         let [left, top, scale] = settings.background_transform.unwrap_or([0., 0., 1.]);
-        canvas.copy(atlas, rect, FRect::new(
+        let dest = FRect::new(
             layer.x as f32 + left - x as f32 * scroll, layer.y as f32 + top - y as f32 * scroll,
             (layer.width.unwrap_or(rect.width()) as f32 * scroll + w as f32 * (1. - scroll)) * scale,
             (layer.height.unwrap_or(rect.height()) as f32 * scroll + h as f32 * (1. - scroll)) * scale,
-        ))?;
+        );
+        canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, dest))?;
     }
     for sprite in snapshot.background_sprites.values() {
         if let Some(rect) = source.rect(sprite.image) {
             let scale = u32::from(sprite.scale);
             let [left, top] = sprite.offset;
-            canvas.copy(atlas, rect, FRect::new(
+            let dest = FRect::new(
                 (left as f32 - x as f32 * sprite.parallax).round(),
                 (top as f32 - y as f32 * sprite.parallax).round(),
                 (rect.width() * scale) as f32, (rect.height() * scale) as f32,
-            ))?;
+            );
+            canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, dest))?;
         }
     }
-    draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.background), [x as f32, y as f32])
+    draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.background), [x as f32, y as f32], game.media.color_profile)
 }
 
 fn draw_world<T: sdl3::render::RenderTarget>(
@@ -337,7 +345,11 @@ fn draw_world<T: sdl3::render::RenderTarget>(
         draw_background(canvas, game, snapshot, atlas, [x, y], [w, h], gradient)?;
     }
     use gamewaffle_runtime::ShadowPlacement;
-    let visible = |r: FRect| r.x < w as f32 && r.y < h as f32 && r.x + r.w > 0. && r.y + r.h > 0.;
+    let mode = game.media.art_mode();
+    let ascii = mode == media::DisplayMode::Ascii;
+    let margin = if ascii { 8. } else { 0. };
+    let visible = |r: FRect| r.x < w as f32 + margin && r.y < h as f32 + margin
+        && r.x + r.w > -margin && r.y + r.h > -margin;
     let on_screen = |[left, top, width, height]: [f32; 4]| {
         visible(FRect::new(left - x as f32, top - y as f32, width, height))
     };
@@ -389,7 +401,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                 entries.peek()?.5?;
                 entries.next()?.5
             }));
-            draw_shapes(canvas, batch, [x as f32, y as f32])?;
+            draw_shapes(canvas, batch, [x as f32, y as f32], game.media.color_profile)?;
             continue;
         }
         if let Some(layer) = layer {
@@ -401,6 +413,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                     layer.width.unwrap_or(r.width()) as f32 * scroll + w as f32 * (1.0 - scroll),
                     layer.height.unwrap_or(r.height()) as f32 * scroll + h as f32 * (1.0 - scroll),
                 );
+                let dest = mode.snap_art(r, dest);
                 if visible(dest) {
                     canvas.copy(atlas, r, dest)?;
                 }
@@ -450,8 +463,9 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                 actor.height,
             );
             if let Some(r) = source.rect(actor.image) {
+                let dest = mode.snap_art(r, dest);
                 let copy_sprite = |canvas: &mut Canvas<T>, atlas: &Texture<'_>, dest| {
-                    if actor.angle == 0. && actor.facing >= 0. && !actor.flip_y {
+                    if ascii || actor.angle == 0. && actor.facing >= 0. && !actor.flip_y {
                         return canvas.copy(atlas, r, dest);
                     }
                     canvas.copy_ex(
@@ -465,7 +479,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                     )
                 };
                 if let Some((ShadowPlacement::Behind, shadow, alpha)) =
-                    shadow.filter(|(_, shadow, _)| visible(*shadow))
+                    shadow.filter(|(_, shadow, _)| !ascii && visible(*shadow))
                 {
                     let previous_alpha = atlas.alpha_mod();
                     let (red, green, blue) = atlas.color_mod();
@@ -480,7 +494,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                     copy_sprite(canvas, atlas, dest)?;
                 }
             } else if visible(dest) {
-                canvas.set_draw_color(Color::RGB(255, 200, 117));
+                canvas.set_draw_color(ink(game.media.color_profile, [255, 200, 117]));
                 canvas.fill_rect(FRect::new(
                     actor.x - x as f32 - 2.,
                     actor.y - y as f32 - 2.,
@@ -495,7 +509,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
             continue;
         }
         let rgb = batch.color;
-        canvas.set_draw_color(Color::RGB((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
+        canvas.set_draw_color(ink(game.media.color_profile, [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]));
         rectangles.clear();
         rectangles.extend(batch.points.iter().map(|p| {
             FRect::new(
@@ -507,7 +521,7 @@ fn draw_world<T: sdl3::render::RenderTarget>(
         }));
         canvas.fill_rects(rectangles)?;
     }
-    let color = |rgb: u32| Color::RGB((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    let color = |rgb: u32| ink(game.media.color_profile, [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
     for bar in snapshot
         .actors
         .iter()
@@ -535,6 +549,7 @@ fn draw_minimap<T: sdl3::render::RenderTarget>(
     snapshot: &gamewaffle_runtime::Snapshot<'_>,
     width: u32,
     height: u32,
+    profile: ColorProfile,
 ) -> Result<(), Error> {
     let mode = snapshot.game_settings.minimap.as_deref().unwrap_or(&map.mode);
     if mode == "off" { return Ok(()); }
@@ -572,9 +587,10 @@ fn draw_minimap<T: sdl3::render::RenderTarget>(
             (oy + (y - top as f32) * scale).round(),
         )
     };
-    canvas.set_draw_color(Color::RGB(26, 26, 40));
+    let [r, g, b] = profile.background([26, 26, 40]);
+    canvas.set_draw_color(Color::RGB(r, g, b));
     canvas.fill_rect(FRect::new(ox - 3.0, oy - 3.0, w + 6.0, h + 6.0))?;
-    canvas.set_draw_color(Color::RGB(136, 138, 167));
+    canvas.set_draw_color(ink(profile, [136, 138, 167]));
     for [a, b] in &map.edges {
         if !visible(a) || !visible(b) {
             continue;
@@ -602,15 +618,15 @@ fn draw_minimap<T: sdl3::render::RenderTarget>(
             (*h as f32 * scale).round().max(1.0),
         );
         canvas.set_draw_color(if id == snapshot.room {
-            Color::RGB(249, 226, 175)
+            ink(profile, [249, 226, 175])
         } else {
-            Color::RGB(41, 44, 64)
+            ink(profile, [41, 44, 64])
         });
         canvas.fill_rect(rect)?;
         canvas.set_draw_color(if id == snapshot.room {
-            Color::RGB(255, 241, 188)
+            ink(profile, [255, 241, 188])
         } else {
-            Color::RGB(166, 173, 200)
+            ink(profile, [166, 173, 200])
         });
         canvas.draw_rect(rect)?;
     }
@@ -619,23 +635,29 @@ fn draw_minimap<T: sdl3::render::RenderTarget>(
 
 fn draw_shape_pass<'a, T: sdl3::render::RenderTarget>(
     canvas: &mut Canvas<T>, shapes: impl Iterator<Item = &'a gamewaffle_runtime::drawing::Shape>, offset: [f32; 2],
+    profile: ColorProfile,
 ) -> Result<(), Error> {
     let mut ordered: Vec<_> = shapes.collect();
     if ordered.iter().any(|shape| shape.style.z.is_some()) {
         ordered.sort_by_key(|shape| shape.style.z.unwrap_or(0));
     }
-    draw_shapes(canvas, ordered.into_iter(), offset)
+    draw_shapes(canvas, ordered.into_iter(), offset, profile)
 }
 
 fn draw_shapes<'a, T: sdl3::render::RenderTarget>(
     canvas: &mut Canvas<T>, shapes: impl Iterator<Item = &'a gamewaffle_runtime::drawing::Shape>, offset: [f32; 2],
+    profile: ColorProfile,
 ) -> Result<(), Error> {
     thread_local! { static VERTICES: std::cell::RefCell<Vec<Vertex>> = const { std::cell::RefCell::new(Vec::new()) }; }
     VERTICES.with_borrow_mut(|vertices| {
         vertices.clear();
         for &shape in shapes {
             shape.triangles(offset, |triangle, rgba| {
-                let [r,g,b,a] = rgba.to_be_bytes().map(|value| f32::from(value)/255.0);
+                let mut pixel = rgba.to_be_bytes();
+                if profile != ColorProfile::Original {
+                    profile.convert(&mut pixel);
+                }
+                let [r,g,b,a] = pixel.map(|value| f32::from(value)/255.0);
                 vertices.extend(triangle.map(|[x,y]| Vertex { position: FPoint::new(x,y),
                     color: FColor::RGBA(r,g,b,a), tex_coord: FPoint::new(0.0,0.0) }));
             });
@@ -861,7 +883,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             FRect::new(0., 0., w as f32, h as f32), Some((origin, [room.width, room.height])),
             |target| {
                 draw_world(target, game, snapshot, atlas, origin, [w, h], rectangles, gradient, background_effects.take())?;
-                draw_shapes(target, overlay(), scene_origin)
+                draw_shapes(target, overlay(), scene_origin, game.media.color_profile)
             },
         )?;
         true
@@ -954,7 +976,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             };
             draw_weather(canvas, shader, [origin[0], origin[1], w as i32, h as i32], snapshot.tick, direction)?;
         }
-        draw_shapes(canvas, overlay(), scene_origin)?;
+        draw_shapes(canvas, overlay(), scene_origin, game.media.color_profile)?;
     }
     if let Some(texture) = hd_target {
         let raw = canvas.read_pixels(sdl3::rect::Rect::new(0, 0, w, h))?;
@@ -983,21 +1005,28 @@ fn draw<T: sdl3::render::RenderTarget>(
         )?;
         canvas.set_scale(2., 2.)?;
     }
-    draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.hud), [0.0; 2])?;
+    draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.hud), [0.0; 2], game.media.color_profile)?;
     if snapshot.menu.is_none()
         && snapshot.dialog.is_none()
         && let Some(map) = &game.media.minimap
     {
-        draw_minimap(canvas, map, snapshot, w, h)?;
+        draw_minimap(canvas, map, snapshot, w, h, game.media.color_profile)?;
     }
     for sprite in snapshot.hud_sprites.values() {
         if let Some(rect) = source.rect(sprite.image) {
             let scale = u32::from(sprite.scale);
             let size = [rect.width() * scale, rect.height() * scale];
             let [x, y] = sprite.anchor.position([w, h], size, sprite.offset);
-            canvas.copy(atlas, rect, FRect::new(x, y, size[0] as f32, size[1] as f32))?;
+            let dest = FRect::new(x, y, size[0] as f32, size[1] as f32);
+            canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, dest))?;
         }
     }
+    let profile = game.media.color_profile;
+    let tint = |color: Option<[u8; 3]>| match profile {
+        ColorProfile::Original => color,
+        ColorProfile::Grayscale => color.map(|rgb| profile.rgb(rgb)),
+        _ => None,
+    };
     if let Some(font) = FontPainter::select(&game.media, source, snapshot.hud_font) {
         let [glyph_w, glyph_h] = font.dimensions();
         for entry in snapshot.hud_text.values() {
@@ -1018,23 +1047,27 @@ fn draw<T: sdl3::render::RenderTarget>(
                 );
                 let y = y + row as f32 * gh as f32;
                 if y > -(gh as f32) && y < h as f32 {
-                    paint_colored_text(canvas, atlas, painter, line, x, y, entry.color)?;
+                    paint_colored_text(canvas, atlas, painter, line, x, y, tint(entry.color))?;
                 }
             }
         }
 
-        canvas.set_draw_color(Color::RGB(38, 35, 52));
+        let panel = |rgb| {
+            let [r, g, b] = profile.background(rgb);
+            Color::RGB(r, g, b)
+        };
+        canvas.set_draw_color(panel([38, 35, 52]));
         for (id, [x, y]) in snapshot.icons {
             if let Some(r) = source.rect(&format!("ui/item/{id}")) {
                 canvas.copy(
                     atlas,
                     r,
-                    FRect::new(*x as f32, *y as f32, r.width() as f32, r.height() as f32),
+                    game.media.art_mode().snap_art(r, FRect::new(*x as f32, *y as f32, r.width() as f32, r.height() as f32)),
                 )?;
             }
         }
         let mut text = |canvas: &mut Canvas<T>, line: &str, x: f32, y: f32| {
-            paint_colored_text(canvas, atlas, &font, line, x, y, snapshot.room_settings.text_color)
+            paint_colored_text(canvas, atlas, &font, line, x, y, tint(snapshot.room_settings.text_color))
         };
         let mut y = 2.;
         for (label, value) in snapshot.counters {
@@ -1051,9 +1084,9 @@ fn draw<T: sdl3::render::RenderTarget>(
         for (label, [value, max]) in snapshot.bars {
             text(canvas, label, 4., y)?;
             y += glyph_h as f32;
-            canvas.set_draw_color(Color::RGB(38, 35, 52));
+            canvas.set_draw_color(panel([38, 35, 52]));
             canvas.fill_rect(FRect::new(2., y, 64., 5.))?;
-            canvas.set_draw_color(Color::RGB(146, 218, 196));
+            canvas.set_draw_color(ink(profile, [146, 218, 196]));
             canvas.fill_rect(FRect::new(
                 3.,
                 y + 1.,
@@ -1062,7 +1095,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             ))?;
             y += 7.;
         }
-        canvas.set_draw_color(Color::RGB(38, 35, 52));
+        canvas.set_draw_color(panel([38, 35, 52]));
         if snapshot.dialog.is_some() || snapshot.menu.is_some() {
             let columns = ((w as usize).saturating_sub(8) / glyph_w as usize).max(1);
             let visible_rows = ((h as usize).saturating_sub(10) / glyph_h as usize).max(1);
@@ -1093,7 +1126,7 @@ fn draw<T: sdl3::render::RenderTarget>(
             let screen = snapshot.menu.is_some_and(|menu| menu.full_screen);
             let inset = if screen {
                 y = ((h as f32 - height) / 2.).max(0.).floor();
-                canvas.set_draw_color(Color::RGB(16, 26, 35));
+                canvas.set_draw_color(panel([16, 26, 35]));
                 canvas.fill_rect(FRect::new(0., 0., w as f32, h as f32))?;
                 let longest = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
                 ((w as f32 - longest as f32 * glyph_w as f32) / 2.).max(4.).floor()
@@ -1272,6 +1305,7 @@ fn run_player(
     let mut first_controller_slot = None;
     let mut texture = None;
     let mut frame_texture = None;
+    let mut cell_texture = None;
     let mut ripple_texture = None;
     let mut split_targets = Default::default();
     let mut shader_pipeline = shaders::Pipeline::new(&canvas);
@@ -1843,7 +1877,8 @@ fn run_player(
             display = size;
         }
         let frame_size = if split { display } else { [view[2], view[3]] };
-        let hd = !split && game.as_ref().is_some_and(|g| {
+        let cells = game.as_ref().and_then(|game| game.media.display_cells().map(|mode| (mode, game.media.color_profile)));
+        let hd = cells.is_none() && !split && game.as_ref().is_some_and(|g| {
             g.runtime.room_settings().shader_pipeline.is_none()
                 && g.media.rooms[g.runtime.room()].hd_strength(g.runtime.room_settings().shader) > 0
         });
@@ -1921,6 +1956,7 @@ fn run_player(
                         origin,
                         [room.width, room.height],
                         settings.background.as_deref().unwrap_or(&room.background),
+                        game.media.color_profile,
                     )?;
                     draw(
                         canvas,
@@ -1962,6 +1998,34 @@ fn run_player(
             })();
         })?;
         rendered?;
+        let frame = if let Some((mode, profile)) = cells {
+            let [w, h] = frame_size;
+            let size = gamewaffle_runtime::display_cells::CELL_SIZE as u32;
+            let [tw, th] = [w * size, h * size];
+            if cell_texture.as_ref().is_none_or(|texture: &Texture<'_>| {
+                let query = texture.query();
+                query.width != tw || query.height != th
+            }) {
+                let mut target = creator.create_texture_streaming(PixelFormat::RGBA32, tw, th)?;
+                target.set_scale_mode(sdl3::render::ScaleMode::Nearest);
+                cell_texture = Some(target);
+            }
+            let mut read = None;
+            canvas.with_texture_canvas(frame, |canvas| {
+                read = Some(canvas.read_pixels(sdl3::rect::Rect::new(0, 0, w, h)));
+            })?;
+            let raw = read.unwrap()?;
+            let rgba = if raw.pixel_format() == PixelFormat::RGBA32 { raw }
+                else { raw.convert_format(PixelFormat::RGBA32)? };
+            let target = cell_texture.as_mut().unwrap();
+            rgba.with_lock(|source| target.with_lock(None, |output, pitch| {
+                mode.draw(profile, source, [w as usize, h as usize], rgba.pitch() as usize, output, pitch);
+            }))?;
+            &*target
+        } else {
+            cell_texture = None;
+            &*frame
+        };
         let scale = presentation_scale(display, [output.0, output.1]);
         canvas.set_logical_size(
             display[0],

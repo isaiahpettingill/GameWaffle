@@ -1,8 +1,11 @@
+#[path = "../../asset-codec/src/color_profile.rs"]
+pub mod color_profile;
 mod camera;
 pub mod cartridge;
 mod collections;
 mod frame;
 mod jit;
+pub mod display_cells;
 pub mod drawing;
 pub mod gradient;
 pub mod hd;

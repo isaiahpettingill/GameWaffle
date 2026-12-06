@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 37;
+pub const RUNTIME_ABI: u32 = 39;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -46,6 +46,10 @@ struct RoomSimulation<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Media<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    display_mode: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    color_profile: &'a str,
     start: &'a str,
     rooms: &'a BTreeMap<String, Value>,
     atlases: &'a BTreeMap<String, Atlas>,
@@ -260,7 +264,10 @@ fn assemble(
             })
             .collect(),
     };
+    let (_, display_mode, color_profile) = crate::world::display_profile(project)?;
     let mut media = Media {
+        display_mode: if display_mode == "standard" { "" } else { display_mode },
+        color_profile: if color_profile == "original" { "" } else { color_profile },
         start: &world.start,
         rooms: &world.views,
         atlases: &world.atlases,
@@ -290,7 +297,7 @@ fn assemble(
     };
     let card = Card {
         name: &game.name,
-        runtime_abi: RUNTIME_ABI,
+        runtime_abi: if display_mode != "standard" { RUNTIME_ABI } else if color_profile != "original" { 38 } else { 37 },
         shareable: project["shareable"] != false,
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),

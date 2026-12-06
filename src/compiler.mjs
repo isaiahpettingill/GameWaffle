@@ -1,3 +1,4 @@
+import {displayProfile} from './display-profiles.mjs';
 import {shaderPresets as pipelinePresets} from './shader-presets.mjs';
 import {compileShader} from './shader-assets.mjs';
 import {compileShaderGraph} from './compile-shader-graph.mjs';
@@ -324,6 +325,21 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   if (!store && root.endsWith('.waffleproj')) store=await (await import('./project-store.mjs')).projectStore(root);
   const read = store?.read ?? ((name,encoding)=>readFile(projectPath(root,name),encoding));
   const project = draft ?? JSON.parse(await read('project.json','utf8'));
+  const {colorProfile,displayMode}=displayProfile(project);
+  const packArt=images=>atlas(new Map([...images].map(([id,image])=>{
+    const terminal=displayMode==='ascii'&&!/^(ui\/font|shader\/|post\/)/.test(id);
+    if(colorProfile==='original'&&!terminal)return [id,image];
+    const {width,height,rgba}=image;
+    return [id,{width,height,rgba:runCodec('convert_art',colorProfile,terminal,width,height,rgba)}];
+  })));
+  const background=color=>{
+    color??=displayMode==='pixel'&&colorProfile==='black-white'?'#ffffff':'#101a23';
+    if(colorProfile==='two-bit')return '#ffffff';
+    if(colorProfile==='original'||!/^#[0-9a-f]{6}$/i.test(color))return color;
+    const rgba=Buffer.from(color.slice(1)+'ff','hex');
+    const [r,g,b]=runCodec('convert_art',colorProfile,false,1,1,rgba);
+    return '#'+Buffer.from([r,g,b]).toString('hex');
+  };
   const pixelUnits=project.physicsUnits==='pixels';
   const colliderMass=project.physicsModel==='collider';
   if(project.physicsModel!=null&&!['legacy','collider'].includes(project.physicsModel))throw Error('Choose a supported physics model');
@@ -397,7 +413,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const scriptAbi=script=>script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
-  let runtimeAbi=Math.max(scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
+  let runtimeAbi=Math.max(displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
   let usesColliderMass=false;
   const explicitDensity=new WeakSet();
   function compilePhysics(source, defaultMode, label, inherited){
@@ -909,12 +925,12 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(seamSpan)runtimeExits[edge]={...exits[edge],seamSpan};
       else delete runtimeExits[edge];
     }
-    if(generated?.scroll)scrollArt.set(id,images);else atlases[id]=atlas(images);
+    if(generated?.scroll)scrollArt.set(id,images);else atlases[id]=packArt(images);
     const layoutKey=roomLayoutKey({size,gravity,cols,rows,solids,entities,scriptHost});
     const neighbors=[...new Set(Object.values(runtimeExits).filter(exit=>exit.seamSpan).map(exit=>exit.targets[0]))];
     rooms[id] = { layoutKey, scriptHost, title: room.title ?? id, ripple, shader, hd:settings.shader?.kind==='hd'?(settings.shader.strength??35):0, exits:runtimeExits, cols, rows, width, height, size, baked, solids, entities, neighbors, seams:{},
       ...(tileCells.size?{tileCells}:{}),
-      blockers: [...blockers], background: settings.background ?? '#101a23', music: settings.music,
+      blockers: [...blockers], background: background(settings.background), music: settings.music,
       ambience: settings.ambience, group_camera:(settings.groupCamera??legacyCamera?.groupCamera)===true,
       groupCameraOverride:settings.groupCamera,
       ...(cameraZoom===1?{}:{cameraZoom}), ...(bottomInset?{cameraHeight:height-bottomInset*size}:{}), gravity, view, ySort };
@@ -936,7 +952,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       stitchScroll(room,previews[previous],previews[next],images,art[previous],art[next],generation.direction,frames);
       room.neighbors=[...new Set([generation.sections[previous],generation.sections[next]])].filter(id=>id!==section);
       room.layoutKey=roomLayoutKey(room);
-      atlases[section]=atlas(images);
+      atlases[section]=packArt(images);
     }
   }
   const start = project.start ?? Object.keys(mapRooms)[0];
@@ -958,7 +974,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const coverArt=await compileCover(project.coverImage,project.coverCrop,read);
   const presetProgram=[...usedShaders].some(id=>id.startsWith('preset:'))
     ?await compileShader(await readFile(new URL('./shaders/presets.spv',import.meta.url))):null;
-  return { runtimeAbi, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
+  return { runtimeAbi, colorProfile, displayMode, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
     gameProgram:gameScript?.events,initialGlobals,collections,roomPreviewBackgrounds,roomAuthoring,
     shaders:Object.fromEntries([...usedShaders].map(id=>[id,id.startsWith('preset:')?{...presetProgram,...allShaders[id]}:allShaders[id]])),
     shaderDefinitions:Object.fromEntries(Object.entries(allShaders).map(([id,{title,uniformSize,parameters}])=>[id,{title,uniformSize,parameters}])) ,

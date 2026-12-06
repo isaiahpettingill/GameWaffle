@@ -1036,3 +1036,19 @@ drawRoom(fogCanvas,worldEffects,{...effectFrame,roomSettings:{scrollDistance:0,s
   {yard:{}},false,undefined,recordOrigin);
 assert.deepEqual(fogPaints,[[12,18,128,128,-37,-19,600,320]],'Stock fog covers the room and the viewport crops it');
 assert.deepEqual(passOrigins,[['background',[37,19,600,320]],['room',[37,19,600,320]],['display',undefined]]);
+
+const displayProject={...source,displayMode:'ascii',colorProfile:'grayscale'};
+const terminal=unpack(pack(await compileProject(resolve('demo'),{project:displayProject})));
+assert.equal(terminal.displayMode,'ascii');
+assert.equal(terminal.colorProfile,'grayscale');
+assert.equal(terminal.runtimeAbi,39);
+const displayAtlas=terminal.atlases[terminal.start];
+const ordinaryAtlas=cart.atlases[terminal.start];
+const [terminalSprite,terminalRect]=Object.entries(displayAtlas.entries).find(([id])=>id.startsWith('sprite/'));
+assert.deepEqual(terminalRect.slice(2),ordinaryAtlas.entries[terminalSprite].slice(2),'Display mode preserves source pixel dimensions');
+const displayPixels=PNG.sync.read(Buffer.from(displayAtlas.png));
+const [atlasX,atlasY]=terminalRect;
+const [r,g,b]=displayPixels.data.subarray((atlasY*displayPixels.width+atlasX)*4,(atlasY*displayPixels.width+atlasX)*4+4);
+assert.ok(r===g&&g===b,'Grayscale is baked into the artwork');
+await assert.rejects(compileProject(resolve('demo'),{project:{...source,colorProfile:'unknown'}}),/Unknown color profile/);
+console.log('Passed per-pixel terminal cartridge metadata and preprocessed grayscale artwork');

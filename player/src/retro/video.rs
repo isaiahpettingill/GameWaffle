@@ -1,4 +1,5 @@
 use crate::{Error, Game, draw, fit_frame, split};
+use gamewaffle_runtime::display_cells::CELL_SIZE;
 use sdl3::{
     pixels::{Color, PixelFormat},
     rect::Rect,
@@ -38,6 +39,7 @@ self_cell!(
 pub(super) struct Video {
     canvas: Canvas<Surface<'static>>,
     presentation: Option<Surface<'static>>,
+    cells: Option<(Surface<'static>, Surface<'static>)>,
     atlas: Option<(String, bool, bool, CachedAtlas)>,
     pub dimensions: [u32; 2],
     rectangles: Vec<FRect>,
@@ -59,8 +61,9 @@ impl Video {
         Ok(Self {
             canvas,
             presentation: None,
+            cells: None,
             atlas: None,
-            dimensions: [w, h],
+            dimensions: [w, h].map(|axis| if game.media.display_cells().is_some() { axis * CELL_SIZE as u32 } else { axis }),
             rectangles: Vec::new(),
         })
     }
@@ -85,11 +88,13 @@ impl Video {
             .unwrap_or([room.width as f32 / 2., room.height as f32 / 2.]);
         let cam = snapshot.game_settings.display.unwrap_or(game.media.camera);
         let display = Self::display_size(game);
-        if self.dimensions != display {
-            self.dimensions = display;
+        let cell_mode = game.media.display_cells();
+        let output_dimensions = display.map(|axis| if cell_mode.is_some() { axis * CELL_SIZE as u32 } else { axis });
+        if self.dimensions != output_dimensions {
+            self.dimensions = output_dimensions;
             if let Some(environment) = environment {
                 const SET_GEOMETRY: u32 = 37;
-                let mut geometry = super::Geometry::new(display);
+                let mut geometry = super::Geometry::new(output_dimensions);
                 environment(SET_GEOMETRY, std::ptr::from_mut(&mut geometry).cast());
             }
         }
@@ -121,7 +126,7 @@ impl Video {
         );
         let split = layout.is_split();
         let [w, h] = if split { display } else { [view[2], view[3]] };
-        let scale = if snapshot.room_settings.shader_pipeline.is_none()
+        let scale = if cell_mode.is_none() && snapshot.room_settings.shader_pipeline.is_none()
             && room.hd_strength(snapshot.room_settings.shader) > 0
         {
             2
@@ -194,6 +199,7 @@ impl Video {
                     origin,
                     [room.width, room.height],
                     settings.background.as_deref().unwrap_or(&room.background),
+                    game.media.color_profile,
                 )?;
                 draw(
                     &mut self.canvas,
@@ -212,7 +218,26 @@ impl Video {
             })?;
         self.canvas.present();
         let mut surface = self.canvas.surface();
-        let [width, height] = display.map(|pixels| pixels * scale);
+        let output_scale = if cell_mode.is_some() { CELL_SIZE as u32 } else { scale };
+        if let Some(mode) = cell_mode {
+            let [cw, ch] = [w * output_scale, h * output_scale];
+            if self.cells.as_ref().is_none_or(|(cells, _)| cells.width() != cw || cells.height() != ch) {
+                self.cells = Some((
+                    Surface::new(cw, ch, PixelFormat::RGBA32)?,
+                    Surface::new(cw, ch, PixelFormat::XRGB8888)?,
+                ));
+            }
+            let (cells, converted) = self.cells.as_mut().unwrap();
+            let rgba = surface.convert_format(PixelFormat::RGBA32)?;
+            let pitch = cells.pitch() as usize;
+            rgba.with_lock(|source| cells.with_lock_mut(|target| {
+                mode.draw(game.media.color_profile, source, [w as usize, h as usize],
+                    rgba.pitch() as usize, target, pitch);
+            }));
+            cells.blit(None, converted, None)?;
+            surface = converted;
+        }
+        let [width, height] = display.map(|pixels| pixels * output_scale);
         if display != [w, h] {
             if self
                 .presentation
@@ -223,7 +248,7 @@ impl Video {
             }
             let output = self.presentation.as_mut().unwrap();
             output.fill_rect(None, Color::RGB(14, 14, 22))?;
-            let [x, y, fit_w, fit_h] = fit_frame([w, h], display).map(|pixels| pixels * scale);
+            let [x, y, fit_w, fit_h] = fit_frame([w, h], display).map(|pixels| pixels * output_scale);
             surface.blit_scaled(
                 None,
                 output,

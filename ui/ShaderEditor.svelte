@@ -6,10 +6,11 @@
   import ShaderNodePicker from './ShaderNodePicker.svelte';
   import ShaderNode from './ShaderNode.svelte';
   import ShaderPreview from './ShaderPreview.svelte';
+  import Modal from './Modal.svelte';
   import {acceptsShaderType,analyzeShaderGraph,makeShaderNode,MAX_SHADER_NODES,shaderNodes} from '../src/shader-graph.mjs';
   import {fragmentOutput,nodeWidth,shaderDocument,shaderFlow,shaderWire,wireChange} from './shader-flow.js';
 
-  let {id,name:initialName,document:sourceGraph,initialDraft,room,onSave,onDraft}=$props();
+  let {id,name:initialName,document:sourceGraph,initialDraft,room,onSave,onDraft,onClose}=$props();
   const nodeTypes={shader:ShaderNode,fragment:ShaderNode};
   const initial=untrack(()=>shaderFlow(initialDraft?.graph??sourceGraph,nodeData));
   let nodes=$state.raw(initial.nodes),edges=$state.raw(initial.edges),viewport=$state(),canvas,workspace;
@@ -19,7 +20,7 @@
     const {nodes,edges}=shaderFlow(sourceGraph,nodeData);
     return JSON.stringify({name:initialName,graph:shaderDocument(nodes,edges,{layout:true})});
   }));
-  let picker=$state.raw(null),showPreview=$state(true);
+  let picker=$state.raw(null),showPreview=$state(true),confirmDiscard=$state(false);
   let canvasKey=$state(0),saving=$state(false),saveError=$state(''),compileError=$state('');
   let compiled=$state.raw(null),undoSteps=$state.raw([]),redoSteps=$state.raw([]);
   let keyboardSource=$state(''),reconnecting=null,dragStart,clipboard;
@@ -249,6 +250,15 @@
     }
     catch(error){saveError=error.message;}finally{saving=false;}
   }
+  function close(discard=false){
+    if(saving)return;
+    onDraft(!discard&&dirty?working:null);
+    onClose();
+  }
+  function cancel(){
+    if(dirty)confirmDiscard=true;
+    else close();
+  }
 </script>
 
 <svelte:window onkeydown={keys}/>
@@ -257,6 +267,10 @@
       <input class="name" aria-label="Shader name" placeholder="Shader name" maxlength="100" bind:value={name}>
       <div class="save-actions">
         <small>{dirty?'Unsaved changes':'Saved'}</small>
+        {#if dirty}
+          <button type="button" onclick={cancel} disabled={saving}>Cancel</button>
+        {/if}
+        <button type="button" onclick={()=>close()} disabled={saving} title="Return to the shader library and keep any draft">Close</button>
         <button type="button" class="primary" onclick={save} disabled={saving||!dirty||Boolean(validation)||!name.trim()}>{saving?'Saving…':'Save shader'}</button>
       </div>
     </header>
@@ -275,6 +289,7 @@
         <section class="canvas" aria-label="Shader graph" bind:this={canvas}>
           {#key canvasKey}
             <SvelteFlow bind:nodes bind:edges bind:viewport {nodeTypes} fitView fitViewOptions={{padding:0.12,maxZoom:1}}
+              proOptions={{hideAttribution:true}}
               colorMode="dark" minZoom={0.16} maxZoom={2} panOnDrag={[0,1]} zoomOnDoubleClick={false}
               deleteKey={null} onbeforeconnect={connect} isValidConnection={validWire}
               onreconnectstart={(_,edge)=>reconnecting=edge.id} onreconnectend={()=>reconnecting=null}
@@ -293,6 +308,15 @@
     </div>
   </section>
 {#if picker}<ShaderNodePicker sourceType={picker.sourceType} onPick={addNode} onClose={()=>picker=null}/>{/if}
+{#if confirmDiscard}
+  <Modal title="Discard Shader Draft" onClose={()=>confirmDiscard=false}>
+    <p>Discard the unsaved shader changes and return to the library?</p>
+    <div class="dialog-actions">
+      <button type="button" onclick={()=>confirmDiscard=false}>Keep editing</button>
+      <button type="button" class="primary" onclick={()=>close(true)}>Discard draft</button>
+    </div>
+  </Modal>
+{/if}
 
 <style>
   .workspace,.graph{display:flex;flex-direction:column;gap:.45rem;min-width:0;min-height:0}

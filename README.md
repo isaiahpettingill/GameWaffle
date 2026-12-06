@@ -63,6 +63,20 @@ Use a collidable layer for walls. Top-down enemies use four-direction A* on the 
 
 Use **Roguelike** to build seeded dungeons from room templates and weighted encounter tables, or **Infinite scroll** to stitch a repeating course together while you play. See [Procedural room styles](docs/room-styles.md) for setup and source examples.
 
+## Display modes and color profiles
+
+In Studio, open **Game → Display**. The **Mode** and **Color profile** settings are independent and build into the cartridge. You can also set `displayMode` and `colorProfile` in `project.json`.
+
+| Mode | Manifest value | Rendering |
+| --- | --- | --- |
+| Standard | `standard` | Normal sprite rendering. |
+| ASCII | `ascii` | Draws one 8 × 8 CP437 bitmap character per logical pixel. The foreground pixel replaces the whole cell. Transparent artwork lets lower layers show through. |
+| Pixel display | `pixel` | Draws each logical pixel as a square with a visible gap between its neighbors. Defaults to black and white for a classic Macintosh look. |
+
+**Original** (`original`) preserves source colors and is the default for Standard and ASCII. **Grayscale** (`grayscale`) uses Rec. 601 luma. **Black and white** (`black-white`) thresholds that luma and preserves alpha. **Two-bit silhouette** (`two-bit`) uses black for every nontransparent source pixel and white for the room backdrop. Transparent pixels still let lower layers show through. **Pocket green** (`pocket`), **CGA cyan and magenta** (`cga`), and **Amber** (`amber`) pick the nearest palette entry by RGB distance.
+
+The build converts packed game artwork while keeping the editable originals. Room shaders run on the logical scene before the display grid is drawn. Display shaders run over the finished grid, so they can distort it or add color.
+
 ## Shader pipelines
 
 Open **Shaders** and select an existing graph from the library or choose **New shader…** to start from a template. Templates include CRT scanlines, drifting mist, a day/night cycle, heat shimmer, pixelation, and duotone. The inline workspace keeps the library and live room preview beside the graph.
@@ -70,6 +84,8 @@ Open **Shaders** and select an existing graph from the library or choose **New s
 Use **Add node…** or right-click the canvas to open the searchable node cards. Drag from a result to an input, or drop a wire on empty space to choose a compatible node. Wire a color result to **Fragment output**. Parameter nodes expose defaults that can be overridden from a Shader pass block.
 
 Drag the canvas to pan, scroll or pinch to zoom, and use **Fit View** to frame the graph. Use **Arrange nodes** to lay it out from left to right. Select nodes or wires to delete them. The toolbar supports duplicate, undo, and redo, and the graph supports keyboard copy and paste. Studio keeps unsaved edits while you switch views and writes node positions with **Save shader**.
+
+Use **Close** to return to the shader library and keep your draft. Use **Cancel** to discard unsaved changes after confirming.
 
 The preview runs the selected room. Choose Room or Display to test the effect before or after the HUD, pause the preview, or toggle the effect to compare it with the scene. Studio uses WebGPU or WebGL 2 for this preview and keeps the last working effect while you edit. Saving creates a shader asset you can reopen and use in either script pipeline.
 

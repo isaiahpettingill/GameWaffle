@@ -3,6 +3,7 @@
   import productIcon from '../packaging/gamewaffle.svg?inline';
   import {Network,Blocks,Images,Settings2,Play,DoorOpen as RoomIcon,Layers3,Search,SquareUserRound,Plus,Sparkles,Database,ExternalLink,Eye,EyeOff,FolderPlus} from '@lucide/svelte';
   const viewIcons={world:Network,room:RoomIcon,actors:SquareUserRound,blocks:Blocks,assets:Images,shaders:Sparkles,resources:Database,game:Settings2};
+  import {colorProfiles,displayModes} from '../src/display-profiles.mjs';
   import { buttons, platformGravity } from '../src/schema.mjs';
   import {roomSettingKeys} from '../src/room-script.mjs';
   import {initStatements} from '../src/init-properties.mjs';
@@ -1463,6 +1464,18 @@
         <section class="card asseteditor" aria-label="Game settings">
           <div class="row heading"><h2>Game</h2><button type="button" onclick={openGameScript}><Blocks size={15}/>Open game script</button></div>
           <div class="project-options">
+            <section aria-label="Display settings">
+              <h3>Display</h3>
+              <div class="field-row">
+                <label>Mode <select value={project.displayMode??'standard'} onchange={event=>set(project,'displayMode',event.currentTarget.value)}>
+                  {#each Object.entries(displayModes) as [id,label]}<option value={id}>{label}</option>{/each}
+                </select></label>
+                <label>Color profile <select value={project.colorProfile??''} onchange={event=>set(project,'colorProfile',event.currentTarget.value)}>
+                  <option value="">Default ({project.displayMode==='pixel'?'Black and white':'Original'})</option>
+                  {#each Object.entries(colorProfiles) as [id,label]}<option value={id}>{label}</option>{/each}
+                </select></label>
+              </div>
+            </section>
             <section aria-label="Cartridge sharing">
               <h3>Online play</h3>
               <label><input type="checkbox" checked={project.shareable!==false}
@@ -1501,7 +1514,7 @@
       {:else if tab==='shaders'}
         <ShaderWorkspace {project} files={assets} {shaderDefinitions} room={roomId} target={shaderTarget} drafts={shaderDrafts}
           onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onShader={openShaderWorkspace}
-          onTemplate={useShaderTemplate} onSaveShader={saveLibraryShader}/>
+          onTemplate={useShaderTemplate} onSaveShader={saveLibraryShader} onClose={()=>shaderTarget=null}/>
       {:else if tab==='assets'}
         <AssetLibrary bind:this={assetLibrary} {project} files={assets} {shaderDefinitions} initialKind={assetKind==='tile'?'tile':''}
           previewFor={libraryPreview} onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onEditSource={browserStudio?undefined:editSourceFile} onShader={openShaderWorkspace} onCreateFolder={createAssetFolder}>

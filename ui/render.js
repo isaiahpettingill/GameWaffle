@@ -2,13 +2,16 @@ import {drawWeather} from './room-weather.js';
 import {shaderMaskLayers} from '../src/room-shaders.mjs';
 import {postprocess} from './room-postprocess.js';
 import {runShaderPipeline} from './shader-pipeline.js';
-import {dialogue_lines,hd_frame,room_gradient_region} from '../web-built/runtime/runtime.js';
+import {dialogue_lines,display_cells_frame,display_color,display_colors,hd_frame,room_gradient_region} from '../web-built/runtime/runtime.js';
 import {cameraView,fitFrame} from './camera.js';
 import {gamePixelSize,paintPixels,positionPixels} from './pixel-display.js';
 const images = new WeakMap();
 const rippleBuffers = new WeakMap();
 const sceneBuffers = new WeakMap();
 const frameBuffers = new WeakMap();
+const logicalDisplays = new WeakMap();
+const cellBuffers = new WeakMap();
+const cellSize=8,displayCellsAbi=39;
 const gradients = new WeakMap();
 const glyphTints = new WeakMap();
 
@@ -30,10 +33,11 @@ function tintedGlyph(image, x, y, width, height, color) {
   return surface;
 }
 
-function drawBackground(ctx, owner, [x,y,width,height], settings, room) {
-  const base=settings.background??room.background, gradient=settings.backgroundGradient;
+function drawBackground(ctx, owner, [x,y,width,height], settings, room, profile, paint) {
+  const base=settings.background??room.background;
+  const gradient=profile==='two-bit'?null:settings.backgroundGradient;
   if(!gradient){
-    ctx.fillStyle=base;
+    ctx.fillStyle=paint(base,true);
     ctx.fillRect(0,0,width,height);
     return;
   }
@@ -46,9 +50,10 @@ function drawBackground(ctx, owner, [x,y,width,height], settings, room) {
   // Keep a camera-aligned region in memory so scrolling reuses the same pixels.
   const margin=64, left=Math.floor(x/margin)*margin, top=Math.floor(y/margin)*margin;
   const rasterWidth=width+margin, rasterHeight=height+margin;
-  const key=JSON.stringify([left,top,rasterWidth,rasterHeight,room.width,room.height,base,json]);
+  const key=JSON.stringify([left,top,rasterWidth,rasterHeight,room.width,room.height,base,json,profile]);
   if(cached.key!==key){
-    const pixels=room_gradient_region(rasterWidth,rasterHeight,left,top,room.width,room.height,json,base);
+    let pixels=room_gradient_region(rasterWidth,rasterHeight,left,top,room.width,room.height,json,base);
+    if(profile) pixels=display_colors(profile,pixels);
     const surface=cached.surface;
     if(surface.width!==rasterWidth)surface.width=rasterWidth;
     if(surface.height!==rasterHeight)surface.height=rasterHeight;
@@ -78,11 +83,11 @@ export function loadAtlas(atlas) {
   return images.get(atlas);
 }
 
-function drawShapes(ctx,shapes,origin){
+function drawShapes(ctx,shapes,origin,convert){
   if(!shapes?.length)return;
   ctx.save();
   ctx.translate(-origin[0],-origin[1]);
-  const css=color=>'#'+color.toString(16).padStart(8,'0');
+  const css=color=>'#'+convert(color).toString(16).padStart(8,'0');
   let fillColor=-1,strokeColor=-1,lineWidth=-1;
   for(const shape of shapes){
     const {kind,coords,fill,stroke,width}=shape;
@@ -111,7 +116,7 @@ function drawShapes(ctx,shapes,origin){
   ctx.restore();
 }
 
-function drawMinimap(ctx,map,snapshot,width,height){
+function drawMinimap(ctx,map,snapshot,width,height,paint){
   if(!map || snapshot.menu || snapshot.dialog)return;
   const mode=snapshot.gameSettings?.minimap??map.mode;
   if(mode==='off')return;
@@ -124,9 +129,9 @@ function drawMinimap(ctx,map,snapshot,width,height){
   const scale=Math.min(3,64/Math.max(1,right-left),42/Math.max(1,bottom-top));
   const w=Math.ceil((right-left)*scale),h=Math.ceil((bottom-top)*scale),x0=width-w-7,y0=height-h-7;
   const point=(x,y)=>[Math.round(x0+(x-left)*scale),Math.round(y0+(y-top)*scale)];
-  ctx.fillStyle='#181825dd';
+  ctx.fillStyle=paint('#181825dd',true);
   ctx.fillRect(x0-3,y0-3,w+6,h+6);
-  ctx.strokeStyle='#888aa7';
+  ctx.strokeStyle=paint('#888aa7');
   ctx.beginPath();
   for(const [a,b] of map.edges){
     const p=visible.get(a), q=visible.get(b);
@@ -137,9 +142,9 @@ function drawMinimap(ctx,map,snapshot,width,height){
   ctx.stroke();
   for(const [id,[x,y,w,h]] of visible){
     const [vx,vy]=point(x,y), tw=Math.max(1,Math.round(w*scale)),th=Math.max(1,Math.round(h*scale));
-    ctx.fillStyle=id===snapshot.room?'#f9e2af':'#292c40';
+    ctx.fillStyle=paint(id===snapshot.room?'#f9e2af':'#292c40');
     ctx.fillRect(vx,vy,tw,th);
-    ctx.strokeStyle=id===snapshot.room?'#fff1bc':'#a6adc8';
+    ctx.strokeStyle=paint(id===snapshot.room?'#fff1bc':'#a6adc8');
     if(tw>1&&th>1)ctx.strokeRect(vx+.5,vy+.5,tw-1,th-1);
   }
 }
@@ -161,18 +166,38 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const roomPipeline=settings.shaderPipeline;
   const displayPipeline=snapshot.gameSettings?.postprocessing;
   const shader=roomPipeline?null:settings.shader??room.shader;
-  const hd=roomPipeline?0:shader?(shader.kind==='hd'?shader.strength:0):room.hd;
+  const cellDisplay=cart.runtimeAbi>=displayCellsAbi&&(cart.displayMode==='ascii'||cart.displayMode==='pixel');
+  const hd=cellDisplay||roomPipeline?0:shader?(shader.kind==='hd'?shader.strength:0):room.hd;
   const ripple=roomPipeline?null:shader?(shader.kind==='ripple'&&shader.strength>0?[Math.ceil(shader.strength*.12),32,1]:null):room.ripple;
   const scale=hd>0?2:1;
   canvas.dataset.viewWidth=width;canvas.dataset.viewHeight=height;
   const [baseWidth,baseHeight]=resolution??[width,height];
   const displayWidth=baseWidth*scale, displayHeight=baseHeight*scale;
-  if(canvas.width!==displayWidth)canvas.width=displayWidth;
-  if(canvas.height!==displayHeight)canvas.height=displayHeight;
-  const frame=displayWidth===width*scale&&displayHeight===height*scale
-    ? canvas : bufferFor(frameBuffers,canvas,width*scale,height*scale);
+  const outputWidth=displayWidth*(cellDisplay?cellSize:1),outputHeight=displayHeight*(cellDisplay?cellSize:1);
+  if(canvas.width!==outputWidth)canvas.width=outputWidth;
+  if(canvas.height!==outputHeight)canvas.height=outputHeight;
+  const logical=cellDisplay?bufferFor(logicalDisplays,canvas,width,height):canvas;
+  const frame=cellDisplay||displayWidth===width*scale&&displayHeight===height*scale
+    ? logical : bufferFor(frameBuffers,canvas,width*scale,height*scale);
   const scene=scale===2?bufferFor(sceneBuffers,canvas,width,height):frame;
-  let ctx=scene.getContext('2d');
+  let ctx=scene.getContext('2d',cellDisplay?{willReadFrequently:true}:undefined);
+  const profile=cart.colorProfile==='original'?null:cart.colorProfile;
+  const convert=(rgba,paper=false)=>profile?display_color(profile,rgba>>>0,paper)>>>0:rgba>>>0;
+  const paint=(hex,paper=false)=>{
+    if(!profile||!hex?.startsWith('#'))return hex;
+    const rgba=Number.parseInt(hex.slice(1)+(hex.length===7?'ff':''),16);
+    return '#'+convert(rgba,paper).toString(16).padStart(8,'0');
+  };
+  const ascii=cart.displayMode==='ascii'&&!cellDisplay, grid=ascii?8:cellDisplay||cart.displayMode==='pixel'?1:0;
+  const snap=value=>grid?Math.round(value/grid)*grid:value;
+  function artwork(rect,left,top,w,h,originX=0,originY=0){
+    if(!grid){ctx.drawImage(image,...rect,left,top,w,h);return;}
+    const px=snap(left-originX)+originX,py=snap(top-originY)+originY;
+    // Terminal cells are fixed-size, including the padding at an image's edge.
+    const dw=ascii?rect[2]:snap(left+w-originX)+originX-px;
+    const dh=ascii?rect[3]:snap(top+h-originY)+originY-py;
+    if(dw>0&&dh>0)ctx.drawImage(image,...rect,px,py,dw,dh);
+  }
   const shapes=snapshot.shapes??[];
   const backgroundShapes=[],hudShapes=[],foregroundShapes=[],layeredShapes=new Map();
   for(const shape of shapes){
@@ -187,24 +212,24 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const byZ=(a,b)=>(a.z??0)-(b.z??0);
   ctx.setTransform(1,0,0,1,0,0);
   ctx.imageSmoothingEnabled = false;
-  drawBackground(ctx,canvas,[x,y,width,height],settings,room);
+  drawBackground(ctx,canvas,[x,y,width,height],settings,room,profile,paint);
   const backdrop=settings.backgroundImage==null ? room.baked.find(layer=>layer.image==='room/background') :
     settings.backgroundImage ? {image:'room/background/'+settings.backgroundImage,
       width:room.width,height:room.height,parallax:settings.backgroundScroll} : null;
   if(backdrop){
     const rect=atlas.entries[backdrop.image], scroll=backdrop.parallax??1;
     const [left,top,zoom]=settings.backgroundTransform??[0,0,1];
-    if(rect)ctx.drawImage(image,...rect,(backdrop.x??0)+left-x*scroll,(backdrop.y??0)+top-y*scroll,
+    if(rect)artwork(rect,(backdrop.x??0)+left-x*scroll,(backdrop.y??0)+top-y*scroll,
       (backdrop.width*scroll+width*(1-scroll))*zoom,(backdrop.height*scroll+height*(1-scroll))*zoom);
   }
   for(const sprite of Object.values(snapshot.backgroundSprites??{})){
     const rect=atlas.entries[sprite.image];
     if(!rect)continue;
     const [left,top]=sprite.offset;
-    ctx.drawImage(image,...rect,Math.round(left-x*sprite.parallax),Math.round(top-y*sprite.parallax),
+    artwork(rect,Math.round(left-x*sprite.parallax),Math.round(top-y*sprite.parallax),
       rect[2]*sprite.scale,rect[3]*sprite.scale);
   }
-  drawShapes(ctx,backgroundShapes.sort(byZ),[x,y]);
+  drawShapes(ctx,backgroundShapes.sort(byZ),[x,y],convert);
   const backgroundResult=runPasses(canvas,'background',scene,cart.shaders,settings.backgroundShaders,snapshot.tick,undefined,roomCoordinates);
   if(backgroundResult.image){
     ctx.drawImage(backgroundResult.image,0,0);
@@ -213,7 +238,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   ctx.translate(-x,-y);
   const render=room.baked.filter(layer=>layer.image!=='room/background');
   const ySort=settings.ySort??room.ySort;
-  const visible=(left,top,w,h)=>left<x+width&&left+w>x&&top<y+height&&top+h>y;
+  const visible=(left,top,w,h)=>left<x+width+grid&&left+w>x-grid&&top<y+height+grid&&top+h>y-grid;
   for(const actor of snapshot.actors){
     const {shadow}=actor;
     if(shadow?.placement==='ground'&&visible(...shadow.rect))render.push({layer:actor.layer,order:1,groundShadow:shadow});
@@ -227,7 +252,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   for (const item of render) {
     const entry=item.actor??item;
     if(entry.shapes){
-      drawShapes(ctx,entry.shapes,[0,0]);
+      drawShapes(ctx,entry.shapes,[0,0],convert);
       continue;
     }
     if(entry.groundShadow){
@@ -247,17 +272,17 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       const w=(entry.width??rect?.[2])*scroll+width*fixed;
       const h=(entry.height??rect?.[3])*scroll+height*fixed;
       if (rect && visible(left,top,w,h)) {
-        ctx.drawImage(image,...rect,left,top,w,h);
+        artwork(rect,left,top,w,h,x,y);
       }
       continue;
     }
     const shadow=entry.shadow?.placement==='behind'?entry.shadow:null;
     if (!rect) {
-      ctx.fillStyle = '#ffc875';
+      ctx.fillStyle = paint('#ffc875');
       ctx.fillRect(entry.x-2,entry.y-2,4,4);
       continue;
     }
-    if(shadow){
+    if(shadow&&!ascii){
       const [left,top,w,h]=shadow.rect;
       ctx.save();
       ctx.globalAlpha=shadow.opacity/100;
@@ -269,8 +294,8 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       ctx.restore();
     }
     const angle=entry.angle||0;
-    if(!angle&&!(entry.facing<0)&&!entry.flip_y){
-      ctx.drawImage(image,...rect,Math.round(entry.x-entry.width/2),Math.round(entry.y-entry.height/2),entry.width,entry.height);
+    if(ascii||!angle&&!(entry.facing<0)&&!entry.flip_y){
+      artwork(rect,Math.round(entry.x-entry.width/2),Math.round(entry.y-entry.height/2),entry.width,entry.height,x,y);
       continue;
     }
     ctx.save();
@@ -292,16 +317,16 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   }
   for(const batch of snapshot.particles??[]){
     if(!batch.points.length)continue;
-    ctx.fillStyle='#'+batch.color.toString(16).padStart(6,'0');
+    ctx.fillStyle=paint('#'+batch.color.toString(16).padStart(6,'0'));
     for(const [px,py] of batch.points)ctx.fillRect(px,py,batch.size,batch.size);
   }
   for(const actor of snapshot.actors){
     const bar=actor.healthBar;
     if(!bar||!visible(...bar.rect))continue;
     const [left,top,w,h]=bar.rect;
-    ctx.fillStyle='#'+bar.track.toString(16).padStart(6,'0');
+    ctx.fillStyle=paint('#'+bar.track.toString(16).padStart(6,'0'));
     ctx.fillRect(left,top,w,h);
-    ctx.fillStyle='#'+bar.fill.toString(16).padStart(6,'0');
+    ctx.fillStyle=paint('#'+bar.fill.toString(16).padStart(6,'0'));
     ctx.fillRect(left+1,top+1,Math.round((w-2)*bar.fraction),h-2);
   }
   ctx.setTransform(1,0,0,1,0,0);
@@ -345,7 +370,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       drawWeather(ctx,shader,[x,y,width,height],snapshot.tick,direction);
     }
   }
-  drawShapes(ctx,foregroundShapes,[x,y]);
+  drawShapes(ctx,foregroundShapes,[x,y],convert);
   const roomResult=runPasses(canvas,'room',scene,cart.shaders,roomPipeline,snapshot.tick,undefined,roomCoordinates);
   if(roomResult.image){
     ctx.drawImage(roomResult.image,0,0);
@@ -365,8 +390,8 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   }
   if(!showGrid){
     ctx.setTransform(scale,0,0,scale,0,0);
-    drawShapes(ctx,hudShapes.sort(byZ),[0,0]);
-    drawMinimap(ctx,cart.minimap,snapshot,width,height);
+    drawShapes(ctx,hudShapes.sort(byZ),[0,0],convert);
+    drawMinimap(ctx,cart.minimap,snapshot,width,height,paint);
     for(const sprite of Object.values(snapshot.hudSprites??{})){
       const rect=atlas.entries[sprite.image];
       if(!rect)continue;
@@ -374,7 +399,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       const [x,y]=sprite.offset,anchor=sprite.anchor;
       const px=anchor.endsWith('right')?width-w-x:anchor.endsWith('center')?Math.floor((width-w)/2)+x:x;
       const py=anchor.startsWith('bottom')?height-h-y:anchor.startsWith('center')?Math.floor((height-h)/2)+y:y;
-      ctx.drawImage(image,...rect,px,py,w,h);
+      artwork(rect,px,py,w,h);
     }
   }
   if (!showGrid && atlas.entries['ui/font']) {
@@ -390,7 +415,11 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       const fallback=layout?atlas.entries['ui/font-fallback']:font;
       const fallbackGlyphs=layout?cart.fontFallbackGlyphs:glyphs;
       const text=(line,x,y,color)=>{
-        const tint=color?.some(channel=>channel!==255);
+        const tint=(!profile||profile==='grayscale')&&color?.some(channel=>channel!==255);
+        if(tint&&profile==='grayscale'){
+          const gray=convert((color[0]<<24)|(color[1]<<16)|(color[2]<<8)|255)>>>24;
+          color=[gray,gray,gray];
+        }
         for(const ch of line){
           const custom=layout ? glyphs?.[ch]??glyphs?.[ch.toUpperCase()]??glyphs?.[ch.toLowerCase()] : undefined;
           const code=ch.codePointAt(0);
@@ -426,19 +455,19 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       }
     }
     for(const [id,[x,y]] of Object.entries(snapshot.icons??{})){
-      const r=atlas.entries['ui/item/'+id];if(r)ctx.drawImage(image,...r,x,y,r[2],r[3]);
+      const r=atlas.entries['ui/item/'+id];if(r)artwork(r,x,y,r[2],r[3]);
     }
     let y=2;
-    ctx.fillStyle='#262334';
+    ctx.fillStyle=paint('#262334',true);
     for(const [label,value] of Object.entries(snapshot.counters??{})){
       const line=label+' '+value;
       ctx.fillRect(2,y,[...line].length*glyphWidth+4,glyphHeight+1);text(line,4,y);y+=glyphHeight+2;
     }
     for(const [label,[value,max]] of Object.entries(snapshot.bars??{})){
-      text(label,4,y);y+=glyphHeight;ctx.fillStyle='#262334';ctx.fillRect(2,y,64,5);
-      ctx.fillStyle='#92dac4';ctx.fillRect(3,y+1,62*value/max,3);y+=7;
+      text(label,4,y);y+=glyphHeight;ctx.fillStyle=paint('#262334',true);ctx.fillRect(2,y,64,5);
+      ctx.fillStyle=paint('#92dac4');ctx.fillRect(3,y+1,62*value/max,3);y+=7;
     }
-    ctx.fillStyle='#262334';
+    ctx.fillStyle=paint('#262334',true);
     if(snapshot.dialog || snapshot.menu){
       const columns=Math.max(1,Math.floor((width-8)/glyphWidth));
       const visibleRows=Math.max(1,Math.floor((height-10)/glyphHeight));
@@ -451,18 +480,31 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
       const screen=snapshot.menu?.fullScreen;
       const inset=screen?Math.max(4,Math.floor((width-Math.max(...lines.map(line=>[...line].length))*glyphWidth)/2)):4;
       y=Math.max(0,screen?Math.floor((height-lines.length*glyphHeight)/2):height-lines.length*glyphHeight-10);
-      if(screen){ctx.fillStyle='#101a23';ctx.fillRect(0,0,width,height);}
+      if(screen){ctx.fillStyle=paint('#101a23',true);ctx.fillRect(0,0,width,height);}
       else ctx.fillRect(1,y,width-2,height-y-1);
       for(const line of lines){text(line,inset,y+1);y+=glyphHeight;}
     }
   }
-  if(frame!==canvas){
-    const display=canvas.getContext('2d');
+  if(frame!==logical){
+    const display=logical.getContext('2d');
     display.setTransform(1,0,0,1,0,0);
     display.imageSmoothingEnabled=false;
     display.fillStyle='#0e0e16';
     display.fillRect(0,0,displayWidth,displayHeight);
     display.drawImage(frame,...fitFrame(width,height,displayWidth,displayHeight));
+  }
+  if(cellDisplay){
+    const pixels=logical.getContext('2d',{willReadFrequently:true}).getImageData(0,0,width,height).data;
+    const rgba=display_cells_frame(pixels,width,height,cart.displayMode==='ascii',profile??'original');
+    const cw=width*cellSize,ch=height*cellSize,display=canvas.getContext('2d');
+    const cells=cw===outputWidth&&ch===outputHeight?canvas:bufferFor(cellBuffers,canvas,cw,ch);
+    cells.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer,rgba.byteOffset,rgba.byteLength),cw,ch),0,0);
+    if(cells!==canvas){
+      display.imageSmoothingEnabled=false;
+      display.fillStyle='#0e0e16';
+      display.fillRect(0,0,outputWidth,outputHeight);
+      display.drawImage(cells,...fitFrame(cw,ch,outputWidth,outputHeight));
+    }
   }
   const dpr=globalThis.devicePixelRatio||1;
   const x0=Math.round(box.left*dpr), y0=Math.round(box.top*dpr);
@@ -482,7 +524,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     const display=canvas.getContext('2d');
     display.setTransform(1,0,0,1,0,0);
     display.imageSmoothingEnabled=false;
-    display.drawImage(rendered,0,0,displayWidth,displayHeight);
+    display.drawImage(rendered,0,0,outputWidth,outputHeight);
   }
   rendered?.close?.();
   return backgroundResult.status??roomResult.status??displayResult.status??'';

@@ -52,7 +52,7 @@ struct Geometry {
 }
 impl Geometry {
     fn new([w, h]: [u32; 2]) -> Self {
-        Self { w, h, max_w: 1024, max_h: 1024, aspect: w as f32 / h as f32 }
+        Self { w, h, max_w: 4096, max_h: 4096, aspect: w as f32 / h as f32 }
     }
 }
 #[repr(C)]

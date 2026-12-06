@@ -1,14 +1,22 @@
 <script>
+  import {tick} from 'svelte';
   import {CloudFog,Focus,Grid3X3,Moon,ScanLine,Sparkles,Waves} from '@lucide/svelte';
   import AssetLibrary from './AssetLibrary.svelte';
   import {shaderTemplates,starterShader} from '../src/shader-graph.mjs';
 
-  let {project,files,shaderDefinitions,room,target,drafts,onUpload,onEdit,onOpen,onShader,onTemplate,onSaveShader}=$props();
+  let {project,files,shaderDefinitions,room,target,drafts,onUpload,onEdit,onOpen,onShader,onTemplate,onSaveShader,onClose}=$props();
   const icons={empty:Focus,crt:ScanLine,mist:CloudFog,day:Moon,heat:Waves,pixelate:Grid3X3,duotone:Sparkles};
   const shader=$derived(target?.id?project.shaders?.[target.id]:null);
   const editable=$derived(Boolean(target&&(target.template||shader?.graph)));
   const editorModule=$derived(editable?import('./ShaderEditor.svelte'):null);
   const draftKey=target=>target.id??'template:'+target.template;
+  let templatesHeading=$state();
+
+  async function close(){
+    onClose();
+    await tick();
+    templatesHeading?.focus({preventScroll:true});
+  }
 
   function remember(session,state){
     if(!session)return;
@@ -27,24 +35,27 @@
     {#if editable}
       {#await editorModule}
         <p role="status">Loading shader editor…</p>
+        <button type="button" onclick={close}>Close</button>
       {:then {default:ShaderEditor}}
         {#key target.session}
           {@const session=target}
           <ShaderEditor id={target.id} name={shader?.title??shaderTemplates[session.template]?.title??'Shader'}
             document={shader?.graph??starterShader(session.template)} initialDraft={drafts.get(draftKey(session))}
-            {room} onSave={data=>onSaveShader(data,session)} onDraft={state=>remember(session,state)}/>
+            {room} onSave={data=>onSaveShader(data,session)} onDraft={state=>remember(session,state)} onClose={close}/>
         {/key}
       {:catch error}
         <p role="alert" class="error">{error.message}</p>
+        <button type="button" onclick={close}>Close</button>
       {/await}
     {:else if target?.path}
       <section class="templates card" aria-label="Imported shader">
         <h2>{shader?.title??target.path.split('/').at(-1)}</h2>
         <p>Use this SPIR-V shader in a Room or Game shader pass.</p>
+        <button type="button" onclick={close}>Close</button>
       </section>
     {:else}
       <section class="templates card" aria-labelledby="shader-template-title">
-        <h2 id="shader-template-title">Shader templates</h2>
+        <h2 id="shader-template-title" tabindex="-1" bind:this={templatesHeading}>Shader templates</h2>
         <div class="template-cards">
           {#each Object.entries(shaderTemplates) as [kind,template]}
             {@const Icon=icons[kind]}
