@@ -109,7 +109,7 @@ type Handler =
 
 struct Instruction {
     handler: Handler,
-    args: [u16; 6],
+    args: [u16; 8],
 }
 
 pub struct Program {
@@ -187,6 +187,7 @@ fn instruction_layout(opcode: u8) -> Result<&'static str, String> {
         164 => "WW",
         165 => "NWW",
         166 => "WWW",
+        167 => "NWNNWWWW",
         2 => "WWW",
         3 | 9 => "NWW",
         5 | 7 | 8 => "N",
@@ -317,7 +318,7 @@ impl Program {
             let opcode = raw.b[pc];
             pc += 1;
             let layout = instruction_layout(opcode)?;
-            let mut args = [0; 6];
+            let mut args = [0; 8];
             let read = |pc: &mut usize| {
                 let value = raw.b.get(*pc).copied().ok_or("Incomplete instruction");
                 *pc += 1;
@@ -823,7 +824,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 167] = [
+const HANDLERS: [Handler; 168] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -991,6 +992,7 @@ const HANDLERS: [Handler; 167] = [
     execute::<164>,
     execute::<165>,
     execute::<166>,
+    execute::<167>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -1145,7 +1147,7 @@ fn execute<const OP: u8>(
             }
             Ok(())
         }
-        85 => draw_hud_text(i, m, cx),
+        85 | 167 => draw_hud_text(i, m, cx, OP == 167),
         86 => {
             let font = &program.names[i.args[0] as usize];
             if (font.is_empty() || cx.runtime.game.fonts.contains(font.as_ref()))
@@ -1857,7 +1859,7 @@ fn hud_offset(m: &Machine, registers: [u16; 2]) -> [i32; 2] {
 }
 
 fn draw_layer_sprite(i: &Instruction, m: &Machine, cx: &mut Context<'_>, background: bool) -> Result<(), &'static str> {
-    let [label, sprite, a, b, c, scale] = i.args;
+    let [label, sprite, a, b, c, scale, ..] = i.args;
     let label = &m.program.names[label as usize];
     let sprite = &m.program.names[sprite as usize];
     if !cx.runtime.game.sprites.get(sprite.as_ref()).is_some_and(|sprite| sprite.clips.contains_key("default")) {
@@ -1891,8 +1893,8 @@ fn draw_layer_sprite(i: &Instruction, m: &Machine, cx: &mut Context<'_>, backgro
     Ok(())
 }
 
-fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
-    let [label, text, font, anchor, x, y] = i.args;
+fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>, animate: bool) -> Result<(), &'static str> {
+    let [label, text, font, anchor, x, y, rate, indicator] = i.args;
     let label = &m.program.names[label as usize];
     let font = &m.program.names[font as usize];
     let anchor = crate::HudAnchor::from_name(&m.program.names[anchor as usize])
@@ -1908,24 +1910,47 @@ fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(
     }
     let offset = hud_offset(m, [x, y]);
     let color = cx.runtime.room_settings.text_color;
-    if !cx.runtime.hud_text.get(label.as_ref()).is_some_and(|old| {
-        old.value == text.as_ref()
-            && old.font == font.as_ref()
-            && old.anchor == anchor
-            && old.offset == offset
-            && old.color == color
-    }) {
-        cx.runtime.hud_text.insert(
-            label.to_string(),
-            crate::HudText {
-                value: text.to_string(),
-                font: font.to_string(),
-                anchor,
-                offset,
-                color,
-            },
-        );
+    let typing = if animate {
+        let Value::Small(rate) = m.registers[rate as usize] else {
+            return Err("Choose a typing rate from 1 to 600 characters per second");
+        };
+        if !(1..=600).contains(&rate) {
+            return Err("Choose a typing rate from 1 to 600 characters per second");
+        }
+        Some((rate as u16, !m.registers[indicator as usize].zero()))
+    } else { None };
+    if let Some(old) = cx.runtime.hud_text.get_mut(label.as_ref()) {
+        let same_content = match (&old.typing, typing) {
+            (None, None) => old.value == text.as_ref(),
+            (Some(old), Some((rate, indicator))) => {
+                old.text == text.as_ref() && old.rate == rate && old.indicator == indicator
+            }
+            _ => false,
+        };
+        if same_content {
+            if old.font != font.as_ref() { old.font = font.to_string(); }
+            old.anchor = anchor;
+            old.offset = offset;
+            old.color = color;
+            return Ok(());
+        }
     }
+    let typing = typing.map(|(rate, indicator)| crate::model::HudTyping {
+        text: text.to_string(),
+        started: cx.runtime.tick,
+        rate,
+        indicator,
+    });
+    let mut hud = crate::HudText {
+        value: if typing.is_some() { String::new() } else { text.to_string() },
+        font: font.to_string(),
+        anchor,
+        offset,
+        color,
+        typing,
+    };
+    hud.advance(cx.runtime.tick);
+    cx.runtime.hud_text.insert(label.to_string(), hud);
     Ok(())
 }
 
@@ -2272,7 +2297,7 @@ fn entity_query(
 
 fn next_entity(i: &Instruction, m: &mut Machine, cx: &Context<'_>) -> Result<(), &'static str> {
     use std::ops::Bound::{Excluded, Included};
-    let [selector, cursor, limit, key, room, register] = i.args.map(usize::from);
+    let [selector, cursor, limit, key, room, register, ..] = i.args.map(usize::from);
     let entry = i64::from(cx.runtime.room_entry);
     if selector == 7 {
         m.registers[key] = m.registers[register].clone();

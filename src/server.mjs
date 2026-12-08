@@ -1,3 +1,4 @@
+import {instanceNames} from './instances.mjs';
 import {decodeWireFrame} from './frame.mjs';
 import {prepareAssetUpload} from './asset-upload.mjs';
 import {assetKinds} from './asset-types.mjs';
@@ -402,22 +403,27 @@ const server = createServer(async (req, res) => {
       }
       const playerPlacement=url.pathname.match(/^\/api\/room-player\/([a-zA-Z0-9_-]+)$/);
       if(playerPlacement&&req.method==='POST'){
-        const {slot,placement}=await jsonBody(req);
-        if(!Number.isInteger(slot)||slot<1||slot>4||!placement)throw Error('Choose player 1 through 4');
+        const {slot,placement,index}=await jsonBody(req);
+        const existing=index!=null;
+        if(!Number.isInteger(slot)||slot<(existing?0:1)||slot>4||(!existing&&!placement))throw Error('Choose a player slot');
         const result=await change(async()=>{
           const id=playerPlacement[1];
           const project=JSON.parse(await store.read('project.json','utf8'));
           const room=project.rooms[id];
-          if(!Object.hasOwn(project.rooms,id)||!Object.hasOwn(project.sprites??{},placement.sprite))throw Error('Choose a room and entity type');
-          const {name,sprite,x,y}=placement;
+          if(!Object.hasOwn(project.rooms,id))throw Error('Choose a room');
+          const entity=existing?room.entities?.[index]:placement;
+          if(existing&&(!Number.isInteger(index)||index<0||!entity))throw Error('Choose a placed entity');
+          if(!Object.hasOwn(project.sprites??{},entity.sprite))throw Error('Choose an entity type');
+          const {sprite,x,y}=entity;
+          const name=existing?instanceNames(room.entities)[index]:placement.name;
           if(typeof name!=='string'||!name.trim())throw Error('Name the player instance');
           const {path:file,unit}=await readRoomScriptFile(id,room,store.read);
           const script=updateRoomInit(unit??initialRoomScript(room),[
             {op:'instance_property',instance:name,name:'player',value:slot},
-            {op:'instance_property',instance:name,name:'spawn_when_connected',value:true},
-          ]);
+            {op:'instance_property',instance:name,name:'spawn_when_connected',value:slot!==0},
+          ],row=>row.op==='instance_property'&&row.instance===name&&['player','spawn_when_connected'].includes(row.name));
           room.entities??=[];
-          room.entities.push({name,sprite,x,y});
+          if(!existing)room.entities.push({name,sprite,x,y});
           room.script=file;
           for(const key of roomSettingKeys)delete room[key];
           const files=[['project.json',JSON.stringify(project,null,2)+'\n'],

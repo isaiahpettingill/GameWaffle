@@ -52,12 +52,12 @@ export function initialPropertyRows(asset={},tile=false){
   return rows;
 }
 export const propertySets={
-  game:new Set([...gameCommands,'apply_shaders','draw_hud_sprite','set_air_drag']),
-  room:new Set([...roomCommands,'apply_shaders','apply_background_shaders','camera','follow_player','group_camera','release_camera','draw_hud_sprite']),
-  entity:new Set(['animate','set_emitter','set_sprite_shadow','set_health_bar','flip_sprite_x','flip_sprite_y','set_sprite_rotation',
+  game:new Set(['set_text_color',...gameCommands,'apply_shaders','draw_hud_sprite','set_air_drag']),
+  room:new Set(['set_text_color',...roomCommands,'apply_shaders','apply_background_shaders','camera','follow_player','group_camera','release_camera','draw_hud_sprite']),
+  entity:new Set(['set_text_color','animate','set_emitter','set_sprite_shadow','set_health_bar','flip_sprite_x','flip_sprite_y','set_sprite_rotation',
     'set_entity_visible','set_entity_team','set_entity_layer','set_entity_persistence','set_entity_always_active','set_entity_max_health',
     'set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string','add_component','remove_component','set_respawn','respawn_when']),
-  tile:new Set(['set_tile_playback','set_tile_frame']),
+  tile:new Set(['set_text_color','set_tile_playback','set_tile_frame']),
 };
 
 export const initScope=({gameScript,roomScript,tileScript}={})=>gameScript?'game':roomScript?'room':tileScript?'tile':'entity';

@@ -326,9 +326,13 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const read = store?.read ?? ((name,encoding)=>readFile(projectPath(root,name),encoding));
   const project = draft ?? JSON.parse(await read('project.json','utf8'));
   const {colorProfile,displayMode}=displayProfile(project);
+  const fontColor=project.fontColor;
+  if(fontColor!=null&&(typeof fontColor!=='string'||!/^#[0-9a-f]{6}$/i.test(fontColor)))
+    throw Error('Choose a font color such as #a6e3a1');
+  const defaultTextColor=fontColor==null?undefined:[1,3,5].map(offset=>parseInt(fontColor.slice(offset,offset+2),16));
   const packArt=images=>atlas(new Map([...images].map(([id,image])=>{
     const terminal=displayMode==='ascii'&&!/^(ui\/font|shader\/|post\/)/.test(id);
-    if(colorProfile==='original'&&!terminal)return [id,image];
+    if(id.startsWith('ui/font-mask')||colorProfile==='original'&&!terminal)return [id,image];
     const {width,height,rgba}=image;
     return [id,{width,height,rgba:runCodec('convert_art',colorProfile,terminal,width,height,rgba)}];
   })));
@@ -410,10 +414,10 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi41?41:script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
-  let runtimeAbi=Math.max(displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
+  let runtimeAbi=Math.max(defaultTextColor?40:displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
   let usesColliderMass=false;
   const explicitDensity=new WeakSet();
   function compilePhysics(source, defaultMode, label, inherited){
@@ -435,6 +439,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const sprites = Object.create(null), dependencies = new Map(), entityTypes=new Map();
   const hudSprites=new Set(gameScript?.hudSprites);
   const hudFonts=new Set(gameScript?.fontUses);
+  let usesTextColor=Boolean(gameScript?.usesTextColor);
   if(startupMenu || Object.keys(gameScript?.events??{}).length)sprites['@game']={clips:{},program:gameScript?.events??{},
     physics:props(undefined,'none'),width:1,height:1,layer:0,animation:'default',team:0};
   for (const [id, asset] of Object.entries(project.sprites ?? {})) {
@@ -459,6 +464,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     tileSensing||=script.tileSensing;
     assignsPlayer||=script.assignsPlayer;
     dependencies.set(id,script.dependencies);
+    usesTextColor||=script.usesTextColor;
     for(const font of script.fontUses)hudFonts.add(font);
     const scale=number(sprite.scale??1,Number.MIN_VALUE,8192,'sprite scale');
     const width=number(sprite.width??ase.width,1,8192,'sprite width');
@@ -534,6 +540,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const variantPhysics=inert?undefined:compilePhysics({...tile.physics,...script.initPhysics},mode,id);
     assignsPlayer||=script.assignsPlayer;
     for(const target of script.hudSprites)hudSprites.add(target);
+    usesTextColor||=script.usesTextColor;
     for(const font of script.fontUses)hudFonts.add(font);
     const hasEvents=Object.keys(script.events).length>0;
     if(hasEvents){
@@ -614,6 +621,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       assignsPlayer||=script.assignsPlayer;
       roomScripts.set(id,{unit,script});
       for(const target of script.hudSprites)hudSprites.add(target);
+      usesTextColor||=script.usesTextColor;
       for(const font of script.fontUses)hudFonts.add(font);
     }
     const routes={...room.exits};
@@ -727,11 +735,14 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     if(carryPlayers)for(const sprite of playerSprites)includeSprite(sprite);
     for(const sprite of gameScript?.dependencies??[])includeSprite(sprite);
     for(const kind of gameScript?.shaderPresets??[])bakeShaderPreset(kind,images);
+    let previewBackground=settings.background;
     let scriptHost, scriptBorder=gameScript?.scriptBorder,roomTileSensing=tileSensing;
     const tileCells=new Map();
     if(authored){
       const {unit,script}=authored;
-      const background=initStatements(unit).findLast(block=>block.op==='set_room_background_image');
+      const init=initStatements(unit);
+      const background=init.findLast(block=>block.op==='set_room_background_image');
+      previewBackground=init.findLast(block=>block.op==='set_room_background')?.color;
       roomPreviewBackgrounds[id]=background?.image??'';
       runtimeAbi=Math.max(runtimeAbi,scriptAbi(script));
       roomTileSensing||=script.tileSensing;
@@ -908,6 +919,12 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     images.set('ui/font',font);
     if(font.layout||hudFonts.size)images.set('ui/font-fallback',builtinFont);
     for(const id of hudFonts)images.set('ui/font/'+id,await loadFont(id));
+    if(defaultTextColor||(usesTextColor&&!['original','grayscale'].includes(colorProfile)))for(const [id,image] of [...images]){
+      if(!id.startsWith('ui/font'))continue;
+      const rgba=Buffer.from(image.rgba);
+      for(let i=0;i<rgba.length;i+=4)rgba.fill(255,i,i+3);
+      images.set(id.replace('ui/font','ui/font-mask'),{...image,rgba});
+    }
     for(const [id,image] of itemIcons)images.set(id,image);
     const exits={};
     for(const [edge,exit] of Object.entries(generated?{}:roomExits.get(id))){
@@ -916,7 +933,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(exit.flag && !Object.hasOwn(flags,exit.flag))throw Error('Unknown exit flag in '+id);
       exits[edge]={mode:exit.mode,targets:exit.targets,flag:exit.flag||null,when:exit.when??true,adjacent:exit.adjacent??false};
     }
-    roomAuthoring[id]={view,exits,collision,players:playerSlots,...(authored?.script.generation?{generation:authored.script.generation}:{})};
+    roomAuthoring[id]={view,exits,collision,players:playerSlots,background:typeof previewBackground==='string'?previewBackground:undefined,backgroundImage:roomPreviewBackgrounds[id]??settings.backgroundImage,...(authored?.script.generation?{generation:authored.script.generation}:{})};
     const runtimeExits={...exits};
     for(const [edge,exit] of Object.entries(runtimeExits)){
       if(!seamlessEdges.has(edge))runtimeExits[edge]={...exit,crossThrough:true};
@@ -974,7 +991,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const coverArt=await compileCover(project.coverImage,project.coverCrop,read);
   const presetProgram=[...usedShaders].some(id=>id.startsWith('preset:'))
     ?await compileShader(await readFile(new URL('./shaders/presets.spv',import.meta.url))):null;
-  return { runtimeAbi, colorProfile, displayMode, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
+  return { runtimeAbi, colorProfile, displayMode, defaultTextColor, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
     gameProgram:gameScript?.events,initialGlobals,collections,roomPreviewBackgrounds,roomAuthoring,
     shaders:Object.fromEntries([...usedShaders].map(id=>[id,id.startsWith('preset:')?{...presetProgram,...allShaders[id]}:allShaders[id]])),
     shaderDefinitions:Object.fromEntries(Object.entries(allShaders).map(([id,{title,uniformSize,parameters}])=>[id,{title,uniformSize,parameters}])) ,

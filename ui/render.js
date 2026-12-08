@@ -167,13 +167,20 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const displayPipeline=snapshot.gameSettings?.postprocessing;
   const shader=roomPipeline?null:settings.shader??room.shader;
   const cellDisplay=cart.runtimeAbi>=displayCellsAbi&&(cart.displayMode==='ascii'||cart.displayMode==='pixel');
+  const pixelGrid=cellDisplay&&cart.displayMode==='pixel';
   const hd=cellDisplay||roomPipeline?0:shader?(shader.kind==='hd'?shader.strength:0):room.hd;
   const ripple=roomPipeline?null:shader?(shader.kind==='ripple'&&shader.strength>0?[Math.ceil(shader.strength*.12),32,1]:null):room.ripple;
   const scale=hd>0?2:1;
   canvas.dataset.viewWidth=width;canvas.dataset.viewHeight=height;
   const [baseWidth,baseHeight]=resolution??[width,height];
   const displayWidth=baseWidth*scale, displayHeight=baseHeight*scale;
-  const outputWidth=displayWidth*(cellDisplay?cellSize:1),outputHeight=displayHeight*(cellDisplay?cellSize:1);
+  const dpr=globalThis.devicePixelRatio||1;
+  const x0=Math.round(box.left*dpr), y0=Math.round(box.top*dpr);
+  const areaWidth=Math.round(box.right*dpr)-x0, areaHeight=Math.round(box.bottom*dpr)-y0;
+  const outputSize=presentation?gamePixelSize(baseWidth,baseHeight,Math.min(4096,areaWidth),Math.min(4096,areaHeight)):undefined;
+  const physicalGrid=pixelGrid&&outputSize&&outputSize[0]>=width&&outputSize[1]>=height;
+  const outputWidth=physicalGrid?outputSize[0]:displayWidth*(cellDisplay&&(!pixelGrid||!outputSize)?cellSize:1);
+  const outputHeight=physicalGrid?outputSize[1]:displayHeight*(cellDisplay&&(!pixelGrid||!outputSize)?cellSize:1);
   if(canvas.width!==outputWidth)canvas.width=outputWidth;
   if(canvas.height!==outputHeight)canvas.height=outputHeight;
   const logical=cellDisplay?bufferFor(logicalDisplays,canvas,width,height):canvas;
@@ -308,7 +315,7 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     ctx.drawImage(image,...rect,-entry.width/2,-entry.height/2,entry.width,entry.height);
     ctx.restore();
   }
-  if (showGrid) {
+  if (showGrid&&!pixelGrid) {
     ctx.strokeStyle = '#d1bad42e';
     ctx.beginPath();
     for (let x = 0; x < room.width; x += room.size) { ctx.moveTo(x+.5,0); ctx.lineTo(x+.5,room.height); }
@@ -407,24 +414,29 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     const painters=new Map();
     function fontPainter(name){
       if(painters.has(name))return painters.get(name);
-      const named=name&&cart.fonts?.[name],entry=named&&atlas.entries['ui/font/'+name];
-      const font=entry||atlas.entries['ui/font'];
+      const sheet='ui/font';
+      const named=name&&cart.fonts?.[name],entry=named&&atlas.entries[sheet+'/'+name];
+      const font=entry||atlas.entries[sheet];
       const layout=entry?named.layout:cart.fontLayout;
       const glyphs=entry?named.glyphs:cart.fontGlyphs;
       const glyphWidth=layout?.width??6, glyphHeight=layout?.height??8, glyphColumns=layout?.columns??16;
-      const fallback=layout?atlas.entries['ui/font-fallback']:font;
+      const fallback=layout?atlas.entries[sheet+'-fallback']:font;
       const fallbackGlyphs=layout?cart.fontFallbackGlyphs:glyphs;
+      const maskedFont=atlas.entries[entry?'ui/font-mask/'+name:'ui/font-mask'];
+      const maskedFallback=layout?atlas.entries['ui/font-mask-fallback']:maskedFont;
       const text=(line,x,y,color)=>{
-        const tint=(!profile||profile==='grayscale')&&color?.some(channel=>channel!==255);
-        if(tint&&profile==='grayscale'){
-          const gray=convert((color[0]<<24)|(color[1]<<16)|(color[2]<<8)|255)>>>24;
-          color=[gray,gray,gray];
+        color??=cart.defaultTextColor;
+        const mask=Boolean(color&&maskedFont);
+        if(color&&(mask||profile==='grayscale')){
+          const rgba=convert((color[0]<<24)|(color[1]<<16)|(color[2]<<8)|255);
+          color=[rgba>>>24,(rgba>>>16)&255,(rgba>>>8)&255];
         }
+        const tint=(mask||!profile||profile==='grayscale')&&color?.some(channel=>channel!==255);
         for(const ch of line){
           const custom=layout ? glyphs?.[ch]??glyphs?.[ch.toUpperCase()]??glyphs?.[ch.toLowerCase()] : undefined;
           const code=ch.codePointAt(0);
           const i=custom??(code>=32&&code<127?code-32:fallbackGlyphs?.[ch]??31);
-          const sheet=custom==null?fallback:font;
+          const sheet=custom==null?(mask?maskedFallback??fallback:fallback):(mask?maskedFont:font);
           const [cellWidth,cellHeight,columns]=custom==null?[6,8,16]:[glyphWidth,glyphHeight,glyphColumns];
           if(sheet){
             const left=sheet[0]+i%columns*cellWidth,top=sheet[1]+Math.floor(i/columns)*cellHeight;
@@ -495,21 +507,32 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   }
   if(cellDisplay){
     const pixels=logical.getContext('2d',{willReadFrequently:true}).getImageData(0,0,width,height).data;
-    const rgba=display_cells_frame(pixels,width,height,cart.displayMode==='ascii',profile??'original');
-    const cw=width*cellSize,ch=height*cellSize,display=canvas.getContext('2d');
-    const cells=cw===outputWidth&&ch===outputHeight?canvas:bufferFor(cellBuffers,canvas,cw,ch);
-    cells.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer,rgba.byteOffset,rgba.byteLength),cw,ch),0,0);
-    if(cells!==canvas){
-      display.imageSmoothingEnabled=false;
+    const pitch=pixelGrid?outputSize&&!physicalGrid?1:Math.max(1,Math.floor(Math.min(outputWidth/width,outputHeight/height))):cellSize;
+    const rgba=display_cells_frame(pixels,width,height,!pixelGrid,profile??'original',settings.background??room.background??'#171829',pitch);
+    const cw=width*pitch,ch=height*pitch,display=canvas.getContext('2d');
+    const data=new ImageData(new Uint8ClampedArray(rgba.buffer,rgba.byteOffset,rgba.byteLength),cw,ch);
+    if(pixelGrid){
       display.fillStyle='#0e0e16';
       display.fillRect(0,0,outputWidth,outputHeight);
-      display.drawImage(cells,...fitFrame(cw,ch,outputWidth,outputHeight));
+      if(cw<=outputWidth&&ch<=outputHeight){
+        display.putImageData(data,Math.floor((outputWidth-cw)/2),Math.floor((outputHeight-ch)/2));
+      }else{
+        const cells=bufferFor(cellBuffers,canvas,cw,ch);
+        cells.getContext('2d').putImageData(data,0,0);
+        display.imageSmoothingEnabled=false;
+        display.drawImage(cells,...fitFrame(cw,ch,outputWidth,outputHeight));
+      }
+    }else{
+      const cells=cw===outputWidth&&ch===outputHeight?canvas:bufferFor(cellBuffers,canvas,cw,ch);
+      cells.getContext('2d').putImageData(data,0,0);
+      if(cells!==canvas){
+        display.imageSmoothingEnabled=false;
+        display.fillStyle='#0e0e16';
+        display.fillRect(0,0,outputWidth,outputHeight);
+        display.drawImage(cells,...fitFrame(cw,ch,outputWidth,outputHeight));
+      }
     }
   }
-  const dpr=globalThis.devicePixelRatio||1;
-  const x0=Math.round(box.left*dpr), y0=Math.round(box.top*dpr);
-  const areaWidth=Math.round(box.right*dpr)-x0, areaHeight=Math.round(box.bottom*dpr)-y0;
-  const outputSize=presentation?gamePixelSize(baseWidth,baseHeight,Math.min(4096,areaWidth),Math.min(4096,areaHeight)):undefined;
   const displayResult=runPasses(canvas,'display',canvas,cart.shaders,displayPipeline,snapshot.tick,outputSize);
   const rendered=displayResult.image;
   if(presentation && outputSize){

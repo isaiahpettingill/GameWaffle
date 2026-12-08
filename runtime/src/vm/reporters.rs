@@ -146,7 +146,7 @@ pub(super) fn evaluate(
     m: &mut Machine,
     cx: &mut Context<'_>,
 ) -> Result<(), &'static str> {
-    let [dest, op, a, b, c, _] = i.args;
+    let [dest, op, a, b, c, ..] = i.args;
     let [a, b, c] = [a, b, c].map(|index| &m.registers[usize::from(index)]);
     let boolean = |value: bool| Value::Small(i64::from(value));
     let value = match op {

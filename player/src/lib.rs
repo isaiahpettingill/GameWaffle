@@ -65,7 +65,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0GAMEWAFFLE_RUNTIME_ABI_40\0GAMEWAFFLE_RUNTIME_ABI_41\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -677,6 +677,8 @@ struct FontPainter<'a> {
     layout: Option<&'a media::FontLayout>,
     rect: sdl3::rect::Rect,
     fallback: Option<sdl3::rect::Rect>,
+    mask: Option<sdl3::rect::Rect>,
+    fallback_mask: Option<sdl3::rect::Rect>,
     glyphs: &'a std::collections::BTreeMap<char, i32>,
     fallback_glyphs: &'a std::collections::BTreeMap<char, i32>,
 }
@@ -707,10 +709,18 @@ impl<'a> FontPainter<'a> {
         } else {
             (Some(rect), glyphs)
         };
+        let mask = if named.is_some() {
+            source.rect(&format!("ui/font-mask/{name}"))
+        } else {
+            source.rect("ui/font-mask")
+        };
+        let fallback_mask = if layout.is_some() { source.rect("ui/font-mask-fallback") } else { mask };
         Some(Self {
             layout,
             rect,
             fallback,
+            mask,
+            fallback_mask,
             glyphs,
             fallback_glyphs,
         })
@@ -734,7 +744,7 @@ fn paint_colored_text<T: sdl3::render::RenderTarget>(
     if let Some([red, green, blue]) = color {
         atlas.set_color_mod(red, green, blue);
     }
-    let result = paint_text(canvas, atlas, font, line, x, y);
+    let result = paint_text(canvas, atlas, font, line, x, y, color.is_some());
     if color.is_some() {
         atlas.set_color_mod(255, 255, 255);
     }
@@ -748,6 +758,7 @@ fn paint_text<T: sdl3::render::RenderTarget>(
     line: &str,
     mut x: f32,
     y: f32,
+    tinted: bool,
 ) -> Result<(), Error> {
     let [glyph_w, glyph_h] = font.dimensions();
     let layout = font.layout;
@@ -774,10 +785,10 @@ fn paint_text<T: sdl3::render::RenderTarget>(
                         .then(|| glyphs.get(&character))
                         .flatten()
                 })
-                .map(|&i| (i, glyph_w, glyph_h, layout.columns, font.rect))
+                .map(|&i| (i, glyph_w, glyph_h, layout.columns, if tinted { font.mask.unwrap_or(font.rect) } else { font.rect }))
         });
         let cell = custom.or_else(|| {
-            font.fallback.map(|sheet| {
+            (if tinted { font.fallback_mask.or(font.fallback) } else { font.fallback }).map(|sheet| {
                 let i = if (' '..='~').contains(&ch) {
                     ch as i32 - 32
                 } else {
@@ -1022,10 +1033,15 @@ fn draw<T: sdl3::render::RenderTarget>(
         }
     }
     let profile = game.media.color_profile;
-    let tint = |color: Option<[u8; 3]>| match profile {
-        ColorProfile::Original => color,
-        ColorProfile::Grayscale => color.map(|rgb| profile.rgb(rgb)),
-        _ => None,
+    let tint = |color: Option<[u8; 3]>| {
+        if source.rect("ui/font-mask").is_some() {
+            return color.or(game.media.default_text_color).map(|rgb| profile.rgb(rgb));
+        }
+        match profile {
+            ColorProfile::Original => color,
+            ColorProfile::Grayscale => color.map(|rgb| profile.rgb(rgb)),
+            _ => None,
+        }
     };
     if let Some(font) = FontPainter::select(&game.media, source, snapshot.hud_font) {
         let [glyph_w, glyph_h] = font.dimensions();
@@ -1998,9 +2014,21 @@ fn run_player(
             })();
         })?;
         rendered?;
+        let scale = presentation_scale(display, [output.0, output.1]);
+        let pixel_grid = cells.is_some_and(|(mode, _)| matches!(mode, gamewaffle_runtime::display_cells::DisplayCells::Pixel));
+        let physical_scale = if scale >= 1. { scale.floor() } else { scale };
+        let physical_display = display.map(|axis| ((axis as f32 * physical_scale).round() as u32).clamp(1, 4096));
+        let pixel_fit = |extent: [u32; 2]| {
+            let [w, h] = frame_size;
+            let pitch = (extent[0] / w).min(extent[1] / h);
+            if pitch == 0 { return fit_frame(frame_size, extent); }
+            [(extent[0] - w * pitch) / 2, (extent[1] - h * pitch) / 2, w * pitch, h * pitch]
+        };
         let frame = if let Some((mode, profile)) = cells {
             let [w, h] = frame_size;
-            let size = gamewaffle_runtime::display_cells::CELL_SIZE as u32;
+            let size = if pixel_grid {
+                (physical_display[0] / w).min(physical_display[1] / h).max(1)
+            } else { gamewaffle_runtime::display_cells::CELL_SIZE as u32 };
             let [tw, th] = [w * size, h * size];
             if cell_texture.as_ref().is_none_or(|texture: &Texture<'_>| {
                 let query = texture.query();
@@ -2019,14 +2047,16 @@ fn run_player(
                 else { raw.convert_format(PixelFormat::RGBA32)? };
             let target = cell_texture.as_mut().unwrap();
             rgba.with_lock(|source| target.with_lock(None, |output, pitch| {
-                mode.draw(profile, source, [w as usize, h as usize], rgba.pitch() as usize, output, pitch);
+                let background = snapshot.as_ref().and_then(|s| s.room_settings.background.as_deref()
+                    .or_else(|| game.as_ref().map(|g| g.media.rooms[s.room].background.as_str())))
+                    .and_then(gamewaffle_runtime::gradient::rgb).unwrap_or([23, 24, 41]);
+                mode.draw(profile, background, size as usize, source, [w as usize, h as usize], rgba.pitch() as usize, output, pitch);
             }))?;
             &*target
         } else {
             cell_texture = None;
             &*frame
         };
-        let scale = presentation_scale(display, [output.0, output.1]);
         canvas.set_logical_size(
             display[0],
             display[1],
@@ -2038,14 +2068,20 @@ fn run_player(
         )?;
         canvas.set_draw_color(Color::RGB(14, 14, 22));
         canvas.clear();
-        let [x, y, w, h] = fit_frame(frame_size, display).map(|axis| axis as f32);
+        let [x, y, w, h] = if pixel_grid {
+            let [x, y, w, h] = pixel_fit(physical_display);
+            [x as f32 * display[0] as f32 / physical_display[0] as f32,
+             y as f32 * display[1] as f32 / physical_display[1] as f32,
+             w as f32 * display[0] as f32 / physical_display[0] as f32,
+             h as f32 * display[1] as f32 / physical_display[1] as f32]
+        } else { fit_frame(frame_size, display).map(|axis| axis as f32) };
         let game_passes = game.as_ref().zip(snapshot.as_ref()).and_then(|(g, s)| {
             let passes = &s.game_settings.postprocessing;
             (!passes.is_empty() && shader_pipeline.prepare(&canvas, &g.media.shaders, passes))
                 .then_some((g, s, passes))
         });
         if let Some((game, snapshot, passes)) = game_passes {
-            let dimensions = display.map(|size| ((size as f32 * scale).round() as u32).clamp(1, 4096));
+            let dimensions = if pixel_grid { physical_display } else { display.map(|size| ((size as f32 * scale).round() as u32).clamp(1, 4096)) };
             if display_shader_targets.as_ref().is_none_or(|targets| targets.dimensions != dimensions) {
                 display_shader_targets = Some(shaders::Targets::new(&creator, dimensions)?);
             }
@@ -2055,7 +2091,7 @@ fn run_player(
                 |target| {
                     target.set_draw_color(Color::RGB(14, 14, 22));
                     target.clear();
-                    let [x, y, w, h] = fit_frame(frame_size, dimensions).map(|v| v as f32);
+                    let [x, y, w, h] = (if pixel_grid { pixel_fit(dimensions) } else { fit_frame(frame_size, dimensions) }).map(|v| v as f32);
                     target.copy(frame, None, FRect::new(x, y, w, h))?;
                     Ok(())
                 },

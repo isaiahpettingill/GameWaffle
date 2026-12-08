@@ -310,7 +310,19 @@ on tick
 end
 ```
 
-Use **Text & HUD → Set text color** or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
+Set the cartridge’s default font color under **Game → Text & HUD**. To override it in a script, use **Text & HUD → Set text color** in Blocks or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
+
+Use **Text & HUD → Type HUD text** to reveal a label at a rate from 1 to 600 characters per second. The script continues while the label types. Turn on **typing indicator** to show a `|` cursor until the last character appears. The finished text stays visible until you clear it with **Hide HUD element** or replace the label.
+
+```wafflescript
+on start
+  type_text("greeting", "Welcome!", "", "top_left", 4, 4, 30, true)
+end
+
+on a
+  hide("greeting")
+end
+```
 
 The line, rectangle, and other shape commands draw only on the current simulation tick. A long drawing loop can yield to the next tick in the VM and produce incomplete frames. Use room tiles, positioned sprites, or persistent HUD sprites for art that must remain visible every frame.
 

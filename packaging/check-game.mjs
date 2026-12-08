@@ -1052,3 +1052,15 @@ const [r,g,b]=displayPixels.data.subarray((atlasY*displayPixels.width+atlasX)*4,
 assert.ok(r===g&&g===b,'Grayscale is baked into the artwork');
 await assert.rejects(compileProject(resolve('demo'),{project:{...source,colorProfile:'unknown'}}),/Unknown color profile/);
 console.log('Passed per-pixel terminal cartridge metadata and preprocessed grayscale artwork');
+
+const tintedCart=unpack(pack(await compileProject(resolve('demo'),{project:{...source,fontColor:'#a6e3a1',colorProfile:'pocket'}})));
+assert.equal(tintedCart.runtimeAbi,40);
+assert.deepEqual(tintedCart.defaultTextColor,[166,227,161]);
+const tintedAtlas=tintedCart.atlases[tintedCart.start];
+const [maskX,maskY,maskWidth,maskHeight]=tintedAtlas.entries['ui/font-mask'];
+const tintedAtlasPixels=PNG.sync.read(Buffer.from(tintedAtlas.png));
+for(let y=maskY;y<maskY+maskHeight;y++)for(let x=maskX;x<maskX+maskWidth;x++){
+  const offset=(y*tintedAtlasPixels.width+x)*4;
+  assert.deepEqual([...tintedAtlasPixels.data.subarray(offset,offset+3)],[255,255,255]);
+}
+await assert.rejects(compileProject(resolve('demo'),{project:{...source,fontColor:'#aaa'}}),/Choose a font color/);

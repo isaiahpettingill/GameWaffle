@@ -219,8 +219,12 @@ impl Video {
         self.canvas.present();
         let mut surface = self.canvas.surface();
         let output_scale = if cell_mode.is_some() { CELL_SIZE as u32 } else { scale };
+        let pixel_grid = matches!(cell_mode, Some(gamewaffle_runtime::display_cells::DisplayCells::Pixel));
+        let cell_pitch = if pixel_grid {
+            (display[0] * output_scale / w).min(display[1] * output_scale / h).max(1)
+        } else { output_scale };
         if let Some(mode) = cell_mode {
-            let [cw, ch] = [w * output_scale, h * output_scale];
+            let [cw, ch] = [w * cell_pitch, h * cell_pitch];
             if self.cells.as_ref().is_none_or(|(cells, _)| cells.width() != cw || cells.height() != ch) {
                 self.cells = Some((
                     Surface::new(cw, ch, PixelFormat::RGBA32)?,
@@ -231,7 +235,9 @@ impl Video {
             let rgba = surface.convert_format(PixelFormat::RGBA32)?;
             let pitch = cells.pitch() as usize;
             rgba.with_lock(|source| cells.with_lock_mut(|target| {
-                mode.draw(game.media.color_profile, source, [w as usize, h as usize],
+                let background = snapshot.room_settings.background.as_deref().unwrap_or(&room.background);
+                let background = gamewaffle_runtime::gradient::rgb(background).unwrap_or([23, 24, 41]);
+                mode.draw(game.media.color_profile, background, cell_pitch as usize, source, [w as usize, h as usize],
                     rgba.pitch() as usize, target, pitch);
             }));
             cells.blit(None, converted, None)?;
@@ -248,7 +254,9 @@ impl Video {
             }
             let output = self.presentation.as_mut().unwrap();
             output.fill_rect(None, Color::RGB(14, 14, 22))?;
-            let [x, y, fit_w, fit_h] = fit_frame([w, h], display).map(|pixels| pixels * output_scale);
+            let [x, y, fit_w, fit_h] = if pixel_grid {
+                [(width - w * cell_pitch) / 2, (height - h * cell_pitch) / 2, w * cell_pitch, h * cell_pitch]
+            } else { fit_frame([w, h], display).map(|pixels| pixels * output_scale) };
             surface.blit_scaled(
                 None,
                 output,

@@ -1027,22 +1027,33 @@ impl Editor {
         if !valid_id(id) {
             return Err("Choose a room".into());
         }
+        let existing = !input["index"].is_null();
         let slot = input["slot"]
             .as_u64()
-            .filter(|slot| (1..=4).contains(slot))
-            .ok_or("Choose player 1 through 4")?;
-        let placement = &input["placement"];
-        let name = placement["name"]
-            .as_str()
+            .filter(|slot| ((if existing { 0 } else { 1 })..=4).contains(slot))
+            .ok_or("Choose a player slot")?;
+        let mut project = self.project()?;
+        let room = &project["rooms"][id];
+        if !room.is_object() {
+            return Err("Choose a room".into());
+        }
+        let placement = if existing {
+            let index = input["index"].as_u64().and_then(|i| usize::try_from(i).ok())
+                .ok_or("Choose a placed entity")?;
+            room["entities"].get(index).ok_or("Choose a placed entity")?
+        } else {
+            &input["placement"]
+        };
+        let name = placement["name"].as_str().or_else(|| existing.then(|| input["name"].as_str()).flatten())
             .filter(|name| !name.trim().is_empty())
             .ok_or("Name the player instance")?;
-        let sprite = placement["sprite"]
-            .as_str()
-            .ok_or("Choose an entity type")?;
-        let mut project = self.project()?;
-        if !project["rooms"][id].is_object() || project["sprites"].get(sprite).is_none() {
-            return Err("Choose a room and entity type".into());
+        let sprite = placement["sprite"].as_str().ok_or("Choose an entity type")?;
+        if project["sprites"].get(sprite).is_none() {
+            return Err("Choose an entity type".into());
         }
+        let name = name.to_owned();
+        let new_placement = (!existing)
+            .then(|| json!({"name":name,"sprite":sprite,"x":placement["x"],"y":placement["y"]}));
         let script = ScriptPath::Room(id);
         let (preferred, fallback) = script.paths(&project)?;
         let stored = read_script(&self.store, &preferred, fallback.as_deref())?;
@@ -1067,7 +1078,7 @@ impl Editor {
             .ok_or("Expected a list of initial properties")?;
         for (field, value) in [
             ("player", Value::from(slot)),
-            ("spawn_when_connected", Value::Bool(true)),
+            ("spawn_when_connected", Value::Bool(slot != 0)),
         ] {
             body.retain(|row| {
                 !(row["op"] == "instance_property"
@@ -1076,14 +1087,13 @@ impl Editor {
             });
             body.push(json!({"op":"instance_property","instance":name,"name":field,"value":value}));
         }
-        let entities = &mut project["rooms"][id]["entities"];
-        if entities.is_null() {
-            *entities = json!([]);
+        if let Some(placement) = new_placement {
+            let entities = &mut project["rooms"][id]["entities"];
+            if entities.is_null() {
+                *entities = json!([]);
+            }
+            entities.as_array_mut().ok_or("Choose a room with entity placements")?.push(placement);
         }
-        entities
-            .as_array_mut()
-            .ok_or("Choose a room with entity placements")?
-            .push(json!({"name":name,"sprite":sprite,"x":placement["x"],"y":placement["y"]}));
         let path = if prefer_native_text(&preferred) {
             preferred
         } else {

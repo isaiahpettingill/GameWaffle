@@ -15,6 +15,8 @@ pub struct Media {
     pub display_mode: DisplayMode,
     #[serde(default, rename = "colorProfile", deserialize_with = "read_profile")]
     pub color_profile: ColorProfile,
+    #[serde(default, rename = "defaultTextColor")]
+    pub default_text_color: Option<[u8; 3]>,
     #[serde(default)]
     pub name: String,
     #[serde(default, rename = "runtimeAbi")]

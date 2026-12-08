@@ -54,6 +54,30 @@ pub(crate) fn inspect(runtime: &Runtime, id: u32) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub(crate) fn hud_text<S: Serializer>(
+    labels: &&BTreeMap<String, crate::HudText>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Label<'a> {
+        value: &'a str,
+        font: &'a str,
+        anchor: crate::HudAnchor,
+        offset: [i32; 2],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+    }
+    serializer.collect_map(labels.iter().map(|(name, text)| {
+        (name, Label {
+            value: &text.value,
+            font: &text.font,
+            anchor: text.anchor,
+            offset: text.offset,
+            color: text.color,
+        })
+    }))
+}
+
 pub(crate) fn actors<S: Serializer>(
     actors: &[ActorView<'_>],
     serializer: S,

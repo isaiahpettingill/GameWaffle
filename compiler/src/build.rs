@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 39;
+pub const RUNTIME_ABI: u32 = 41;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -50,6 +50,8 @@ struct Media<'a> {
     display_mode: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     color_profile: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_text_color: Option<[u8; 3]>,
     start: &'a str,
     rooms: &'a BTreeMap<String, Value>,
     atlases: &'a BTreeMap<String, Atlas>,
@@ -164,6 +166,16 @@ fn assemble(
 ) -> Result<EditorBuild> {
     let editor = previews.is_some();
     let game = GameDeclarations::load_with_fallbacks(project, store, editor)?;
+    let default_text_color = if project["fontColor"].is_null() {
+        None
+    } else {
+        let hex = project["fontColor"].as_str()
+            .and_then(|value| value.strip_prefix('#'))
+            .filter(|value| value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or("Choose a font color such as #a6e3a1")?;
+        let [_, r, g, b] = u32::from_str_radix(hex, 16).unwrap().to_be_bytes();
+        Some([r, g, b])
+    };
     let mut assets = Assets::compile_with_fallbacks(project, store, &game, editor)?;
     let startup_menu = game
         .startup
@@ -268,6 +280,7 @@ fn assemble(
     let mut media = Media {
         display_mode: if display_mode == "standard" { "" } else { display_mode },
         color_profile: if color_profile == "original" { "" } else { color_profile },
+        default_text_color,
         start: &world.start,
         rooms: &world.views,
         atlases: &world.atlases,
@@ -297,7 +310,7 @@ fn assemble(
     };
     let card = Card {
         name: &game.name,
-        runtime_abi: if display_mode != "standard" { RUNTIME_ABI } else if color_profile != "original" { 38 } else { 37 },
+        runtime_abi: if world.types_text { RUNTIME_ABI } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
         shareable: project["shareable"] != false,
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),

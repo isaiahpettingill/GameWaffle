@@ -50,7 +50,7 @@ fn room_atlas(images: &Images, profile: ColorProfile, terminal: bool) -> Result<
         let converted: Images = images.iter().map(|(name, frame)| {
             let mut frame = frame.clone();
             let terminal = terminal && !["ui/font", "shader/", "post/"].iter().any(|prefix| name.starts_with(prefix));
-            if terminal || profile != ColorProfile::Original {
+            if !name.starts_with("ui/font-mask") && (terminal || profile != ColorProfile::Original) {
                 let mut rgba = frame.pixels.rgba().to_vec();
                 convert_layer(profile, terminal, &mut rgba);
                 frame.pixels = Pixels::owned(rgba);
@@ -91,12 +91,15 @@ pub struct World {
     pub named_fonts: BTreeMap<String, Font>,
     pub font_fallback: Option<Font>,
     pub shader_assets: BTreeSet<String>,
+    pub types_text: bool,
 }
 
 #[derive(Clone)]
 struct Authored {
     script: Option<CompiledScript>,
     exits: Object,
+    background: Option<String>,
+    background_image: Option<String>,
 }
 
 impl World {
@@ -128,6 +131,8 @@ impl World {
         let mut hud = BTreeSet::new();
         let mut shader_assets = BTreeSet::new();
         let mut font_ids = BTreeSet::new();
+        let mut uses_text_color = false;
+        let mut types_text = false;
         let mut tile_sensing = false;
         let mut assigns_player = false;
         let mut script_border = false;
@@ -135,6 +140,8 @@ impl World {
             hud.extend(startup.usage.hud_sprites.iter().cloned());
             shader_assets.extend(startup.usage.shader_assets.iter().cloned());
             font_ids.extend(startup.usage.fonts.iter().cloned());
+            uses_text_color |= startup.usage.text_color;
+            types_text |= startup.usage.type_text;
             tile_sensing |= startup.usage.tile_sensing;
             assigns_player |= startup.usage.assigns_player;
             script_border |= startup.usage.script_border;
@@ -143,6 +150,8 @@ impl World {
             hud.extend(sprite.usage.hud_sprites.iter().cloned());
             shader_assets.extend(sprite.usage.shader_assets.iter().cloned());
             font_ids.extend(sprite.usage.fonts.iter().cloned());
+            uses_text_color |= sprite.usage.text_color;
+            types_text |= sprite.usage.type_text;
             tile_sensing |= sprite.usage.tile_sensing;
             assigns_player |= sprite.usage.assigns_player;
         }
@@ -153,6 +162,8 @@ impl World {
                 hud.extend(script.usage.hud_sprites.iter().cloned());
                 shader_assets.extend(script.usage.shader_assets.iter().cloned());
                 font_ids.extend(script.usage.fonts.iter().cloned());
+                uses_text_color |= script.usage.text_color;
+                types_text |= script.usage.type_text;
                 tile_sensing |= script.usage.tile_sensing;
                 assigns_player |= script.usage.assigns_player;
             }
@@ -250,6 +261,22 @@ impl World {
             global_images.insert(format!("ui/font/{id}"), named_fonts[id].art.clone());
         }
         global_images.insert("ui/font".into(), default.art.clone());
+        if !project["fontColor"].is_null()
+            || (uses_text_color && !matches!(profile, ColorProfile::Original | ColorProfile::Grayscale))
+        {
+            let masks: Vec<_> = global_images.iter().filter_map(|(id, frame)| {
+                let suffix = id.strip_prefix("ui/font")?;
+                let mut frame = frame.clone();
+                let mut rgba = frame.pixels.rgba().to_vec();
+                for pixel in rgba.chunks_exact_mut(4) {
+                    pixel[..3].fill(255);
+                }
+                frame.pixels = Pixels::owned(rgba);
+                Some((format!("ui/font-mask{suffix}"), frame))
+            }).collect();
+            global_images.extend(masks);
+        }
+
         let mut world = Self {
             rooms: BTreeMap::new(),
             tile_cells: BTreeMap::new(),
@@ -262,6 +289,7 @@ impl World {
             named_fonts,
             font_fallback: fallback,
             shader_assets,
+            types_text,
         };
         let mut compiled = BTreeMap::new();
         for (id, original) in rooms {
@@ -408,13 +436,29 @@ fn read_room(
     let path = format!("scripts/rooms/{id}.ws");
     let legacy = format!("scripts/rooms/{id}.cbor");
     let explicit = room["script"].as_str();
-    let script = read_script(
+    let source = read_script(
         store,
         explicit.unwrap_or(&path),
         explicit.is_none().then_some(&legacy),
-    )?
-    .map(|source| game.compile(&source.unit, store, Scope::Room))
-    .transpose()?;
+    )?;
+    let setting = |op: &str, field: &str, legacy: &str| {
+        if let Some(source) = &source {
+            list(&source.unit["events"], "init")
+                .iter()
+                .flat_map(|row| {
+                    if row["op"] == "init_properties" { list(row, "body") }
+                    else { std::slice::from_ref(row) }
+                })
+                .rfind(|row| row["op"] == op)
+                .and_then(|row| row[field].as_str())
+                .map(str::to_owned)
+        } else {
+            room[legacy].as_str().map(str::to_owned)
+        }
+    };
+    let background = setting("set_room_background", "color", "background");
+    let background_image = setting("set_room_background_image", "image", "backgroundImage");
+    let script = source.map(|source| game.compile(&source.unit, store, Scope::Room)).transpose()?;
     let mut exits = room["exits"].as_object().cloned().unwrap_or_default();
     if let Some(script) = &script {
         for (edge, exit) in &script.initial.exits {
@@ -425,7 +469,7 @@ fn read_room(
             }
         }
     }
-    Ok(Authored { script, exits })
+    Ok(Authored { script, exits, background, background_image })
 }
 
 struct RoomBuilder {
@@ -732,7 +776,8 @@ impl RoomBuilder {
             .unwrap()
             .extend(std::mem::take(fields.as_object_mut().unwrap()));
         layout_key(&mut simulation)?;
-        let mut authoring = json!({"view":kind,"exits":exits,"collision":geometry.collision,"players":geometry.players});
+        let mut authoring = json!({"view":kind,"exits":exits,"collision":geometry.collision,"players":geometry.players,
+            "background":authored.background,"backgroundImage":authored.background_image});
         if let Some(generation) = generation {
             authoring["generation"] = generation;
         }

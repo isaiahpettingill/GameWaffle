@@ -438,6 +438,9 @@ impl Scene {
             || self.hud_text.iter().any(|(label, text)| {
                 label.len() > 96
                     || text.value.len() > 4096
+                    || text.typing.as_ref().is_some_and(|typing| {
+                        typing.text.len() > 4096 || typing.started > self.tick || !(1..=600).contains(&typing.rate)
+                    })
                     || text.font.len() > 64
                     || text.offset.iter().any(|n| !(-4096..=4096).contains(n))
             })

@@ -11,7 +11,7 @@
   import {paintPixels,positionPixels,wheelPixels} from './pixel-display.js';
 
   let {
-    room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, previewModes, authoredVariants, previewImage: image, backgroundUrl, layerIndex,
+    room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, previewModes, authoredVariants, previewImage: image, backgroundColor, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
     hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false, active=true,
   } = $props();
@@ -90,7 +90,7 @@
     queueArtwork();
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = view.background ?? '#171829';
+    ctx.fillStyle = backgroundColor ?? view.background ?? '#101a23';
     ctx.fillRect(0,0,width,height);
     if (background?.complete && background.naturalWidth)ctx.drawImage(background,0,0,width,height);
     const topDown = (view.view ?? (Math.abs(view.gravity ?? platformGravity) < .01 ? 'top_down' : 'platformer')) === 'top_down';
@@ -203,7 +203,8 @@
     if(!active&&cameraVisible)untrack(()=>rememberCamera(true));
   });
   $effect(()=>{
-    if(!backgroundUrl){background=null;return;}
+    background=null;
+    if(!backgroundUrl)return;
     let cancelled=false;
     const next=new Image();
     next.src=backgroundUrl;
@@ -811,6 +812,19 @@
     return ()=>node.removeEventListener('wheel',wheel);
   });
 
+  function cancelPlacement(event) {
+    if(event.defaultPrevented||event.key!=='Escape'||!active||busy||previewOnly||tool!=='spawn'
+      ||document.querySelector('dialog[open]'))return;
+    const pointer=gesture?.id;
+    clearDraft(false);
+    if(pointer!=null&&viewport?.hasPointerCapture(pointer))viewport.releasePointerCapture(pointer);
+    hover=null;
+    placementSlot=0;
+    chooseTool('select');
+    viewport?.focus({preventScroll:true});
+    event.preventDefault();
+  }
+
   function keydown(event) {
     if(previewOnly||!event.target.closest?.('.map-pane')||event.target.matches?.('input,select,textarea')||event.target.isContentEditable||busy)return;
     if(event.ctrlKey||event.metaKey||event.altKey)return;
@@ -822,7 +836,7 @@
       event.preventDefault();
       return;
     }
-    if(event.key==='Escape'&&(paintContext||tool==='pick'||tool==='spawn')){
+    if(event.key==='Escape'&&(paintContext||tool==='pick')){
       const pointer=gesture?.id;
       clearDraft(false);
       if(pointer!=null&&viewport?.hasPointerCapture(pointer))viewport.releasePointerCapture(pointer);
@@ -847,7 +861,7 @@
 </script>
 
 <svelte:window onresize={queueArtwork} onpagehide={saveCamera} onpointerdown={event=>{rightPaint=event.button===2&&paintContext&&viewport?.contains(event.target);}}
-  oncontextmenu={contextMenu} onkeydown={keydown} onkeyup={event=>{if (event.code==='Space') space=false;}} onblur={()=>space=false} />
+  oncontextmenu={contextMenu} onkeydown={event=>{cancelPlacement(event);keydown(event);}} onkeyup={event=>{if (event.code==='Space') space=false;}} onblur={()=>space=false} />
 <section class="card map" class:preview={previewOnly}>
   {#if !previewOnly}<header class="maphead">
     <div>

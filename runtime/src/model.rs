@@ -739,6 +739,31 @@ pub struct HudText {
     pub offset: [i32; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) typing: Option<HudTyping>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct HudTyping {
+    pub text: String,
+    pub started: u64,
+    pub rate: u16,
+    pub indicator: bool,
+}
+
+impl HudText {
+    pub(crate) fn advance(&mut self, tick: u64) {
+        let Some(typing) = &self.typing else { return };
+        if self.value == typing.text { return; }
+        let elapsed = tick.saturating_sub(typing.started);
+        let count = (elapsed.saturating_mul(u64::from(typing.rate)) / 60).min(4096) as usize;
+        let end = typing.text.char_indices().nth(count).map_or(typing.text.len(), |(index, _)| index);
+        self.value.clear();
+        self.value.push_str(&typing.text[..end]);
+        if typing.indicator && end < typing.text.len() {
+            self.value.push('|');
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -789,7 +814,7 @@ pub struct Snapshot<'a> {
     pub menu: Option<&'a Menu>,
     #[serde(rename = "hudFont", skip_serializing_if = "str::is_empty")]
     pub hud_font: &'a str,
-    #[serde(rename = "hudText", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(rename = "hudText", skip_serializing_if = "BTreeMap::is_empty", serialize_with = "crate::frame::hud_text")]
     pub hud_text: &'a BTreeMap<String, HudText>,
     #[serde(rename = "hudSprites", skip_serializing_if = "BTreeMap::is_empty")]
     pub hud_sprites: BTreeMap<&'a str, LayerSpriteView<'a>>,

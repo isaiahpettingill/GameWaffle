@@ -73,6 +73,10 @@ export const Blocks = {
     ['label','text','message'],['value','string','Hello!'],['font','text',''],['anchor',hudAnchors,'top_left'],
     ['x','number',4],['y','number',4],
   ]],
+  type_text:['Type HUD text %2 named %1 in %3 at %4 with X %5 Y %6 · %7 characters/sec · typing indicator %8',[
+    ['label','text','message'],['value','string','Hello!'],['font','text',''],['anchor',hudAnchors,'top_left'],
+    ['x','number',4],['y','number',4],['rate','integer',30],['indicator','boolean',false],
+  ]],
   set_hud_font:['Set HUD font to %1',[['font','text','']]],
   set_text_color:['Set text color to %1',[['color','string','#ffffff']]],
   draw_hud_sprite:['Draw HUD sprite %2 named %1 at %3 · X %4 Y %5 · scale %6',[
@@ -227,6 +231,7 @@ export const Opcodes = Object.freeze({
   set_room_wind:164,
   set_room_weather:165,
   set_background_image_transform:166,
+  type_text:167,
   go_to_last_checkpoint:32,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });

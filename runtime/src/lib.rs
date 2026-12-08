@@ -1629,6 +1629,9 @@ impl Runtime {
 
     pub fn step_inputs(&mut self, inputs: [Input; 4]) -> Result<(), String> {
         self.step_scene(inputs)?;
+        for text in self.hud_text.values_mut() {
+            text.advance(self.tick);
+        }
         if std::mem::take(&mut self.checkpoint_requested)
             && let Ok(save) = self.save_game()
         {

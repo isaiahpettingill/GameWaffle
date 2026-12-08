@@ -220,6 +220,9 @@ pub fn command(op: &str, row: &Value, references: Option<&References>) -> Result
             })
         })
     };
+    if op == "type_text" && row["rate"].as_i64().is_some_and(|rate| !(1..=600).contains(&rate)) {
+        return Err("Choose a typing rate from 1 to 600 characters per second".into());
+    }
     if op == "set_text_color" && !color("color") {
         return Err("Choose a text color such as #a6e3a1".into());
     }
@@ -255,7 +258,7 @@ pub fn command(op: &str, row: &Value, references: Option<&References>) -> Result
             false,
             "Choose a projectile entity type",
         ),
-        "draw_text" | "set_hud_font" => lookup(
+        "draw_text" | "type_text" | "set_hud_font" => lookup(
             "font",
             "",
             &catalog.fonts,

@@ -512,3 +512,38 @@ assert.equal(voices[4].stopped,undefined);
 audio.dispose();
 delete globalThis.AudioContext;
 console.log('Passed entity contact, ordered sound commands, and scoped browser audio cancellation');
+
+const typewriter=parseScript(`
+on tick
+  type_text("note", "Aé🪿Z", "", "top_left", 4, 4, 30, true)
+end
+on a
+  hide("note")
+end
+on b
+  draw_text("note", "instant", "", "top_left", 4, 4)
+end`);
+assert.deepEqual(parseScript(formatScript(typewriter)),typewriter);
+const typedCart=await compileProject('demo',{project:trackProject,scripts:new Map([['room:yard',typewriter]])});
+assert.equal(typedCart.runtimeAbi,41);
+const typer=Runtime.from_cartridge(pack(typedCart));
+const reveal=(buttons=0)=>decodeFrame(typer.step_buttons(buttons)).hudText?.note?.value;
+assert.equal(reveal(),'|');
+assert.equal(reveal(),'|');
+assert.equal(reveal(),'A|');
+const halfway=typer.save_game();
+assert.equal(reveal(),'A|');
+assert.equal(reveal(),'Aé|');
+typer.load_game(halfway);
+assert.equal(reveal(),'A|');
+assert.equal(reveal(),'Aé|');
+assert.equal(reveal(),'Aé|');
+assert.equal(reveal(),'Aé🪿|');
+assert.equal(reveal(),'Aé🪿|');
+assert.equal(reveal(),'Aé🪿Z');
+assert.equal(reveal(),'Aé🪿Z');
+assert.equal(reveal(16),undefined);
+assert.equal(reveal(),'|');
+assert.equal(reveal(32),'instant');
+typer.free();
+console.log('Passed typewriter rate, Unicode, repeated updates, save restoration, and clearing persistent HUD labels');

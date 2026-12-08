@@ -26,7 +26,6 @@
     if(!await finishScript())return;
     if(!dirty||await saveProject())debugging=true;
   }
-  import ScriptPanel from './ScriptPanel.svelte';
   import Localization from './Localization.svelte';
   import ResourceDialog from './ResourceDialog.svelte';
   import {resourceTables} from '../src/resource-tables.mjs';
@@ -80,13 +79,13 @@
   let backgroundPicker=$state(), importingBackground=$state(false), roomBackgrounds=$state({});
   let coverPicker=$state(), coverEdit=$state.raw(null), coverCrop=$state(normalizeCoverCrop());
   let coverUpload=$state.raw(null), coverReady=$state(false), coverSaving=$state(false), coverError=$state(''), coverPreview=$state('');
-  let room=$derived(project?.rooms[roomId]), roomBackground=$derived(roomBackgrounds[roomId]??room?.backgroundImage), layer=$derived(room?.layers?.[layerIndex]);
+  let room=$derived(project?.rooms[roomId]), roomBackground=$derived(roomAuthoring[roomId]?.backgroundImage??roomBackgrounds[roomId]??room?.backgroundImage), layer=$derived(room?.layers?.[layerIndex]);
   let sprite=$derived(project?.sprites?.[spriteId]), tile=$derived(project?.tiles?.[tileId]);
   let artFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png)$/i.test(file)));
   let backgroundFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png|jpe?g)$/i.test(file)&&!art[file]?.error));
   let nameDialog=$state.raw(null),newName=$state(''),resourceDialog=$state.raw(null);
   let nameError=$state(''),creatingName=$state(false);
-  let codeOpened=$state(false),mobilePane=$state('Editor'),sidebarSelection=$state(null);
+  let scriptPanelModule=$state.raw(null),mobilePane=$state('Editor'),sidebarSelection=$state(null);
   const tabs=[['world','World'],['room','Room'],['actors','Entities'],['blocks','Code'],['assets','Assets'],['shaders','Shaders'],['resources','Resources'],['game','Game']];
 
   const historyStatus=$derived.by(()=>{
@@ -455,20 +454,21 @@
     change(next);
     replaceRoom(next,label);
   }
-  async function placeRoomPlayer(id,placement,slot){
+  async function placeRoomPlayer(id,placement,slot,index){
     if(busy)return;
     busy=true;
     try{
       if(!await finishScript()||!await saveProject())return;
-      const result=await request('./api/room-player/'+encodeURIComponent(id),'POST',{slot,placement});
+      const name=index==null?undefined:instanceNames(project.rooms[id].entities)[index];
+      const result=await request('./api/room-player/'+encodeURIComponent(id),'POST',{slot,placement,index,name});
       project.rooms[id]=result.room;
       savedProject=JSON.stringify(project);
       roomAuthoring=result.roomAuthoring;
-      recordFile(result.edit,'place player '+slot+' in '+(result.room.title??id));
+      recordFile(result.edit,(index==null?'place player ':'assign player ')+slot+' in '+(result.room.title??id));
       updateDirty(undefined,false);
-      if(roomId===id)selectedEntity=result.room.entities.length-1;
+      if(roomId===id)selectedEntity=index??result.room.entities.length-1;
       scriptVersion++;
-      status='Player '+slot+' placed';
+      status=index==null?'Player '+slot+' placed':slot?'Player '+slot+' assigned':'Player slot cleared';
     }catch(err){error=err.message;}finally{busy=false;}
   }
   function recordFile(id,label='file edit'){
@@ -542,6 +542,7 @@
     saveScript(id,true,false,unit,false);
     const current=await request('./api/project');
     roomBackgrounds=current.roomBackgrounds;
+    roomAuthoring=current.roomAuthoring;
     await updatePreviews(current.previewKey);
   }
 
@@ -659,7 +660,7 @@
   }
   function openTab(id){
     if(id!=='blocks')inlinePlaytest=false;
-    else codeOpened=true;
+    else scriptPanelModule??=import('./ScriptPanel.svelte');
     mobilePane='Editor';
 
     if(id==='actors')assetKind='sprite';
@@ -1426,19 +1427,22 @@
         {#if room}
         {#key roomId}
           <RoomMap {room} {roomId} {projectPath} size={project.tileSize??24} tiles={project.tiles??{}} sprites={project.sprites??{}}
-            {tileArt} {spriteArt} {spriteSizes} {previewModes} {authoredVariants} {previewImage} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
+            {tileArt} {spriteArt} {spriteSizes} {previewModes} {authoredVariants} {previewImage} backgroundColor={roomAuthoring[roomId]?.background??room?.background??(project.displayMode==='pixel'&&(project.colorProfile??'black-white')==='black-white'?'#ffffff':'#101a23')} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
             active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
             onPlay={playtest} />
         {/key}
         {/if}
         </section>
-        {#if codeOpened}
+        {#if scriptPanelModule}
         <section tabindex="-1" class="code-pane" hidden={tab!=='blocks'} aria-label={gameCode?'Game code':activeTileCode?'Tile code':activeRoomCode?'Room code':'Entity code'}>
           <div class="code-actions row">
             <button type="button" disabled={busy||!room} onclick={startInlinePlaytest}><Play size={15}/>Play room…</button>
           </div>
         {#if gameCode||activeTileCode||activeRoomCode||codeSpriteId}
+          {#await scriptPanelModule}
+            <p class="empty card" role="status">Loading code editor…</p>
+          {:then {default: ScriptPanel}}
           {#key (gameCode?'game':activeTileCode?'tile:'+codeTile:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={activeRoomCode} isGame={gameCode} isTile={activeTileCode}
             title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
             {roomScripts} {entityScripts} {tileScripts} tilePreview={activeTileCode?tileArt[codeTile]?.[0]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
@@ -1451,6 +1455,9 @@
               }
               updateDirty('movement settings for '+(codeSprite.title??codeSpriteId));
             }} sprite={gameCode?'game':activeTileCode?codeTile:activeRoomCode?codeRoomId:codeSpriteId} sprites={Object.keys(project.sprites??{})} animations={[...new Set(['default',...(art[codeSprite?.source]?.tags??[])])]} items={Object.keys(project.items??{})} {textKeys} localization={project.localization} menus={Object.keys(gameMenus)} references={activeRoomCode?{...blockReferences,names:instanceNames(codeRoom.entities??[]),layerNames:(codeRoom.layers??[]).map(layer=>layer.name).filter(Boolean)}:blockReferences} actions={[...buttons,...Object.keys(gameControls)]} bind:dirty={scriptDirty} bind:status={scriptStatus} onSave={saveScript} />{/key}
+          {:catch}
+            <p class="empty card" role="alert">Could not load the code editor. Reopen the project to try again.</p>
+          {/await}
         {:else}<p class="empty card">Create an entity to edit its script.</p>{/if}
         </section>
         {/if}
@@ -1474,6 +1481,15 @@
                   <option value="">Default ({project.displayMode==='pixel'?'Black and white':'Original'})</option>
                   {#each Object.entries(colorProfiles) as [id,label]}<option value={id}>{label}</option>{/each}
                 </select></label>
+              </div>
+            </section>
+            <section aria-label="Text settings">
+              <h3>Text &amp; HUD</h3>
+              <div class="field-row">
+                <label><input type="checkbox" checked={project.fontColor!=null}
+                  onchange={event=>set(project,'fontColor',event.currentTarget.checked?'#ffffff':'')}>Use a custom font color</label>
+                <label>Default font color <input type="color" aria-label="Default font color" value={project.fontColor??'#ffffff'}
+                  disabled={project.fontColor==null} onchange={event=>set(project,'fontColor',event.currentTarget.value)}></label>
               </div>
             </section>
             <section aria-label="Cartridge sharing">
@@ -1625,12 +1641,27 @@
           </div>
           {#if actor}
             {@const definition=project.sprites[actor.sprite]}
+            {@const placementName=instanceNames(room.entities)[selectedEntity]}
+            {@const players=roomAuthoring[roomId]?.players}
+            {@const playerSlot=(players?players[placementName]:actor.player)??-1}
             <div class="row instance-source">
               <small>Entity type: {actor.sprite}</small>
               <button class="small-button" onclick={()=>openDefinition(actor.sprite)}>Edit type</button>
             </div>
             <label class="stack">Name in this room <input maxlength="64" value={actor.name} onchange={e=>changeActor('name',e.currentTarget.value)}></label>
-            {#if (roomAuthoring[roomId]?.players?.[actor.name??actor.sprite]??actor.player)==null}
+            <label class="stack">Player slot
+              <select aria-label="Player slot" value={playerSlot+1} disabled={busy} onchange={event=>{
+                const slot=Number(event.currentTarget.value);
+                event.currentTarget.value=String(playerSlot+1);
+                placeRoomPlayer(roomId,undefined,slot,selectedEntity);
+              }}>
+                <option value="0">None</option>
+                {#each [1,2,3,4] as slot}
+                  <option value={slot} disabled={slot!==playerSlot+1&&Object.values(players??{}).includes(slot-1)}>Player {slot}</option>
+                {/each}
+              </select>
+            </label>
+            {#if playerSlot===-1}
               {#if Object.keys(project.encounters??{}).length||actor.encounter}
                 <label class="stack">Encounter table <select value={typeof actor.encounter==='string'?actor.encounter:actor.encounter?'custom':''}
                   onchange={event=>changeActor('encounter',event.currentTarget.value||undefined)}>

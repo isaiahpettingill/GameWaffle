@@ -12,10 +12,12 @@ pub enum DisplayCells {
 }
 
 impl DisplayCells {
-    /// Draw one opaque 8×8 cell for each composited RGBA pixel.
+    /// Draw one opaque cell for each composited RGBA pixel.
     pub fn draw(
         self,
         profile: ColorProfile,
+        background: [u8; 3],
+        cell_size: usize,
         source: &[u8],
         size: [usize; 2],
         source_pitch: usize,
@@ -30,26 +32,43 @@ impl DisplayCells {
             0xb1,
             0xb2,
         ];
-        const PIXEL: [u8; CELL_SIZE] = [0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0, 0];
+
         let [width, height] = size;
         let pale = profile.background([255; 3]);
         let dark = profile.background([0; 3]);
+        let background = profile.background(background);
+        let backdrop = [background[0], background[1], background[2], 255];
+        // At low magnification a full-device-pixel gap would overwhelm the ink.
+        let ink_size = cell_size - usize::from(cell_size >= 3);
         for y in 0..height {
             let row = &source[y * source_pitch..][..width * 4];
             for (x, pixel) in row.chunks_exact(4).enumerate() {
                 let ink = [pixel[0], pixel[1], pixel[2], 255];
-                let (rows, paper) = match self {
-                    Self::Ascii => {
-                        let luminance = luma([ink[0], ink[1], ink[2]]);
-                        let paper = if luminance < 32 { pale } else { dark };
-                        let contrast = luminance.abs_diff(luma(paper));
-                        let code = RAMP[usize::from(contrast) * RAMP.len() / 256];
-                        (&CP437[code * CELL_SIZE..][..CELL_SIZE], paper)
+                let start = y * cell_size * target_pitch + x * cell_size * 4;
+                if matches!(self, Self::Pixel) {
+                    for row in 0..cell_size {
+                        let offset = start + row * target_pitch;
+                        for (col, pixel) in target[offset..offset + cell_size * 4]
+                            .chunks_exact_mut(4)
+                            .enumerate()
+                        {
+                            pixel.copy_from_slice(if row < ink_size && col < ink_size {
+                                &ink
+                            } else {
+                                &backdrop
+                            });
+                        }
                     }
-                    Self::Pixel => (&PIXEL[..], [176; 3]),
+                    continue;
+                }
+                let (rows, paper) = {
+                    let luminance = luma([ink[0], ink[1], ink[2]]);
+                    let paper = if luminance < 32 { pale } else { dark };
+                    let contrast = luminance.abs_diff(luma(paper));
+                    let code = RAMP[usize::from(contrast) * RAMP.len() / 256];
+                    (&CP437[code * CELL_SIZE..][..CELL_SIZE], paper)
                 };
                 let paper = [paper[0], paper[1], paper[2], 255];
-                let start = y * CELL_SIZE * target_pitch + x * CELL_SIZE * 4;
                 for (row, &bits) in rows.iter().enumerate() {
                     let offset = start + row * target_pitch;
                     for (col, pixel) in target[offset..offset + CELL_SIZE * 4]
@@ -75,11 +94,17 @@ pub fn display_cells_frame(
     height: usize,
     ascii: bool,
     profile: &str,
+    background: &str,
+    cell_size: usize,
 ) -> Result<Vec<u8>, String> {
     if width == 0
         || height == 0
         || width > 512
         || height > 512
+        || cell_size == 0
+        || (ascii && cell_size != CELL_SIZE)
+        || width.saturating_mul(cell_size) > 4096
+        || height.saturating_mul(cell_size) > 4096
         || pixels.len() != width * height * 4
     {
         return Err("Invalid display grid dimensions".into());
@@ -90,10 +115,12 @@ pub fn display_cells_frame(
     } else {
         DisplayCells::Pixel
     };
-    let pitch = width * CELL_SIZE * 4;
-    let mut output = vec![0; pitch * height * CELL_SIZE];
+    let pitch = width * cell_size * 4;
+    let mut output = vec![0; pitch * height * cell_size];
     mode.draw(
         profile,
+        crate::gradient::rgb(background).unwrap_or([23, 24, 41]),
+        cell_size,
         pixels,
         [width, height],
         width * 4,
@@ -112,7 +139,8 @@ mod tests {
         let source = [
             255, 0, 0, 255, 0, 255, 0, 255, 0, 64, 255, 255, 255, 255, 255, 255,
         ];
-        let output = display_cells_frame(&source, 2, 2, true, "original").unwrap();
+        let output =
+            display_cells_frame(&source, 2, 2, true, "original", "#000000", CELL_SIZE).unwrap();
         assert_eq!(output.len(), 16 * 16 * 4);
         for (index, ink) in source.chunks_exact(4).enumerate() {
             let mut glyph = [0_u8; 8];
@@ -135,19 +163,21 @@ mod tests {
     fn pixel_cells_have_horizontal_and_vertical_gaps() {
         let black = [0, 0, 0, 255];
         let white = [255; 4];
-        let gap = [176, 176, 176, 255];
+        let gap = [217, 203, 179, 255];
         let output = display_cells_frame(
             &[black, white, white, black].concat(),
             2,
             2,
             false,
-            "black-white",
+            "original",
+            "#d9cbb3",
+            CELL_SIZE,
         )
         .unwrap();
         for (index, pixel) in output.chunks_exact(4).enumerate() {
             assert_eq!(
                 pixel,
-                if index % 8 >= 6 || index / 16 % 8 >= 6 {
+                if index % 8 == 7 || index / 16 % 8 == 7 {
                     gap
                 } else if (index % 16 < 8) == (index / 16 < 8) {
                     black

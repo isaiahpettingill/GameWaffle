@@ -94,9 +94,14 @@ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/us
 for(const width of [1280,800,390,320]){
   const page=await browser.newPage({viewport:{width,height:760}});
   const pageErrors=[];page.on('pageerror',err=>pageErrors.push(err.message));
+  let requestedCodeEditor=false;
+  page.on('request',request=>{
+    if(/\/assets\/ScriptPanel-[^/]+\.js$/.test(new URL(request.url()).pathname))requestedCodeEditor=true;
+  });
   await page.goto(url+'/');
   await page.locator('.appbar .status').filter({hasText:/^(Ready|Unsaved project|Project saved)$/}).waitFor({state:'attached'});
   assert.deepEqual(await page.locator('.banner[role=alert]').allTextContents(),[],'Project opens without a startup error');
+  assert.equal(requestedCodeEditor,false,'Opening a project does not fetch the code editor');
   const nav=page.getByRole('navigation',{name:'Editor views'});
   for(const tab of ['Room','World','Game','Assets','Resources','Entities','Code']){
     await nav.getByText(tab,{exact:true}).click();
@@ -134,6 +139,7 @@ for(const width of [1280,800,390,320]){
     if(tab==='Code'){
       assert.equal(await page.locator('.project').getByRole('button',{name:/^Open script for /}).count(),0);
       await page.locator('.blocklySvg:visible').first().waitFor();
+      assert.equal(requestedCodeEditor,true,'Opening Code fetches the deferred script panel');
       assert.equal(await page.getByRole('button',{name:'Blocks',exact:true}).getAttribute('aria-pressed'),'true');
       await page.getByRole('button',{name:'Text',exact:true}).click();
       const source=page.locator('.cm-content');
@@ -388,7 +394,7 @@ for(const width of [1280,800,390,320]){
     const inspector=page.locator('.inspector');
     await inspector.getByRole('button',{name:'Placed entities',exact:true}).click();
     await inspector.getByLabel('Name in this room').waitFor();
-    await inspector.getByText('Player 1',{exact:true}).waitFor();
+    await inspector.locator('.instance-list').getByText('Player 1',{exact:true}).waitFor();
     assert.equal(await inspector.getByLabel('Controlled by').count(),0);
     assert.equal(await inspector.getByLabel('Respawn',{exact:true}).count(),0);
     await inspector.getByRole('button',{name:'Open room script',exact:true}).waitFor();
@@ -1085,10 +1091,13 @@ assert.equal(await loadFontAsset.getByLabel('Glyph width (px)').count(),0);
 await saveFont();
 await until('Aseprite bitfont',async()=> Boolean((await readProject()).bitfonts?.tagged));
 await views.getByRole('button',{name:'Game',exact:true}).click();
+await authoring.getByLabel('Use a custom font color',{exact:true}).check();
+await authoring.getByLabel('Default font color',{exact:true}).fill('#ea72a0');
+await until('Default font color saves from Game settings',async()=> (await readProject()).fontColor==='#ea72a0');
 await authoring.getByRole('button',{name:'Open game script'}).click();
 await authoring.getByRole('button',{name:'Text',exact:true}).click();
 const fontSource=authoring.getByLabel('WaffleScript source');
-await fontSource.fill((await fontSource.innerText()).replace('init_properties','init_properties\n    property default_font = "tagged"'));
+await fontSource.fill((await fontSource.innerText()).replace('init_properties','init_properties\n    property default_font = "tagged"\n    set_text_color("#295283")'));
 await until('Scripted default bitfont',async()=>{
   const unit=await (await authoring.request.get(url+'/api/game-script')).json();
   return initializers(unit.events.game_startup).some(row=>row.op==='init_property'&&row.name==='default_font'&&row.value==='tagged');
@@ -1098,6 +1107,20 @@ const renderedFont=unpack(new Uint8Array(await (await authoring.request.get(url+
 assert.ok(renderedFont.runtimeAbi>=11);
 assert.equal(renderedFont.fontGlyphs.A,0);
 assert.equal(renderedFont.fontLayout.width,24);
+assert.deepEqual(renderedFont.defaultTextColor,[234,114,160]);
+await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
+const gameFontWorkspace=authoring.locator('.block-workspace:visible');
+await checkPalette(authoring,gameFontWorkspace,'Text & HUD',{includes:['set_text_color']});
+await authoring.getByRole('button',{name:'Fit blocks',exact:true}).click();
+const fontColorBlock=gameFontWorkspace.locator('.blocklyBlockCanvas .waffle_set_text_color').last();
+await fontColorBlock.getByText('#295283',{exact:true}).click();
+await authoring.getByLabel('Choose color',{exact:true}).fill('#a6e3a1');
+await until('Blockly font color saves as the same WaffleScript command',async()=>{
+  const unit=await (await authoring.request.get(url+'/api/game-script')).json();
+  return initializers(unit.events.game_startup).some(row=>row.op==='set_text_color'&&row.color==='#a6e3a1');
+});
+await authoring.getByRole('button',{name:'Text',exact:true}).click();
+assert.match(await fontSource.innerText(),/set_text_color\("#a6e3a1"\)/);
 await authoring.getByLabel('Script file').selectOption('entity:maker');
 await authoring.getByRole('button',{name:'Blocks',exact:true}).click();
 await authoring.locator('summary[aria-label="Script actions"]').click();
@@ -1593,6 +1616,11 @@ await workspaceTabs.getByRole('button',{name:'Room',exact:true}).click();
 const projectSidebar=authoring.locator('.project');
 await projectSidebar.getByRole('button',{name:'Pump Hall',exact:true}).click();
 await projectSidebar.getByRole('button',{name:'maker',exact:true}).click();
+const placementMenu=authoring.getByLabel('Place as',{exact:true});
+await placementMenu.focus();
+await authoring.keyboard.press('Escape');
+await placementMenu.waitFor({state:'hidden'});
+await projectSidebar.getByRole('button',{name:'maker',exact:true}).click();
 await authoring.getByLabel('Place as',{exact:true}).selectOption({label:'Player 3'});
 const placeAs=authoring.getByLabel('Place as',{exact:true});
 assert.equal(await placeAs.evaluate(select=>getComputedStyle(select.parentElement).whiteSpace),'nowrap');
@@ -1603,6 +1631,12 @@ await until('Place a connected player and write its Room script',async()=>{
   const player=rows.find(row=>row.op==='instance_property'&&row.name==='player'&&row.value===3);
   return player&&rows.some(row=>row.op==='instance_property'&&row.instance===player.instance&&
     row.name==='spawn_when_connected'&&row.value===true);
+});
+await authoring.getByRole('button',{name:'Placed entities',exact:true}).click();
+await authoring.getByLabel('Player slot',{exact:true}).selectOption({label:'Player 4'});
+await until('Change the player slot without placing another entity',async()=>{
+  const script=await(await authoring.request.get(url+'/api/room-script/arena')).json();
+  return initializers(script.events.init).some(row=>row.op==='instance_property'&&row.name==='player'&&row.value===4);
 });
 await workspaceTabs.getByRole('button',{name:'Assets',exact:true}).click();
 await projectSidebar.getByRole('button',{name:'water',exact:true}).click();

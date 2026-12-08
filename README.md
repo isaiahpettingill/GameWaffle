@@ -71,7 +71,7 @@ In Studio, open **Game → Display**. The **Mode** and **Color profile** setting
 | --- | --- | --- |
 | Standard | `standard` | Normal sprite rendering. |
 | ASCII | `ascii` | Draws one 8 × 8 CP437 bitmap character per logical pixel. The foreground pixel replaces the whole cell. Transparent artwork lets lower layers show through. |
-| Pixel display | `pixel` | Draws each logical pixel as a square with a visible gap between its neighbors. Defaults to black and white for a classic Macintosh look. |
+| Pixel display | `pixel` | Aligns logical pixels to a single device-pixel grid. At 3× magnification and above, a one-pixel gap uses the room background color. Defaults to black and white for a classic Macintosh look. |
 
 **Original** (`original`) preserves source colors and is the default for Standard and ASCII. **Grayscale** (`grayscale`) uses Rec. 601 luma. **Black and white** (`black-white`) thresholds that luma and preserves alpha. **Two-bit silhouette** (`two-bit`) uses black for every nontransparent source pixel and white for the room backdrop. Transparent pixels still let lower layers show through. **Pocket green** (`pocket`), **CGA cyan and magenta** (`cga`), and **Amber** (`amber`) pick the nearest palette entry by RGB distance.
 

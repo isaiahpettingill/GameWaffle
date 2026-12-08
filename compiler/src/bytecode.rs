@@ -197,6 +197,8 @@ pub struct Usage {
     pub background_sprites: BTreeSet<String>,
     pub background_images: BTreeSet<String>,
     pub fonts: BTreeSet<String>,
+    pub text_color: bool,
+    pub type_text: bool,
     pub shader_presets: BTreeSet<String>,
     pub shader_assets: BTreeSet<String>,
     pub assigns_player: bool,
@@ -213,6 +215,8 @@ impl Usage {
         self.background_sprites.extend(other.background_sprites);
         self.background_images.extend(other.background_images);
         self.fonts.extend(other.fonts);
+        self.text_color |= other.text_color;
+        self.type_text |= other.type_text;
         self.shader_presets.extend(other.shader_presets);
         self.shader_assets.extend(other.shader_assets);
         self.assigns_player |= other.assigns_player;
@@ -223,6 +227,7 @@ impl Usage {
     }
 
     fn command(&mut self, op: &str, row: &Value) {
+        self.type_text |= op == "type_text";
         let supplied = |key: &str| {
             text(row, key)
                 .filter(|value| !value.is_empty())
@@ -240,12 +245,13 @@ impl Usage {
             "draw_hud_sprite" => (&mut self.hud_sprites, supplied("sprite")),
             "draw_background_sprite" => (&mut self.background_sprites, supplied("sprite")),
             "set_room_background_image" => (&mut self.background_images, supplied("image")),
-            "draw_text" | "set_hud_font" => (&mut self.fonts, supplied("font")),
+            "draw_text" | "type_text" | "set_hud_font" => (&mut self.fonts, supplied("font")),
             "set_room_shader" => (&mut self.shader_presets, supplied("shader")),
             "reset_room_shader" => (&mut self.shader_presets, Some("none".into())),
             "set_room_wind" => (&mut self.shader_presets, Some("wind".into())),
             _ => {
                 self.assigns_player |= op == "assign_entity_player";
+                self.text_color |= op == "set_text_color";
                 self.script_jump |= matches!(op, "jump" | "jump_force");
                 self.script_gravity |= op == "apply_gravity";
                 self.script_border |= op == "set_room_border";

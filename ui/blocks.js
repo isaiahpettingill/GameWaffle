@@ -41,7 +41,7 @@ const groups = {
   sound: {name:'Sound',color:'#885268',commands:['sound','stop_sound','set_room_music','set_room_ambience']},
   display: {name:'Display',color:'#345d79',commands:['set_display_resolution','set_adaptive_display']},
   drawing: {name:'Drawing',color:'#594aad',commands:drawingCommands},
-  text: {name:'Text & HUD',color:'#5a536d',commands:['draw_text','draw_hud_sprite','set_hud_font','set_text_color','counter','bar','hide','say','ask','show_menu','set_minimap']},
+  text: {name:'Text & HUD',color:'#5a536d',commands:['set_text_color','draw_text','type_text','draw_hud_sprite','set_hud_font','counter','bar','hide','say','ask','show_menu','set_minimap']},
   collections: {name:'Collections',color:'#725b26',commands:collectionCommands},
 };
 // Older commands still need styling when existing code is opened or pasted.
@@ -76,6 +76,7 @@ const statementLabels={
   fire:'Fire %1 at %2 speed for %3 damage',
   line:'Line from X %1 Y %2\nto X %3 Y %4',
   draw_text:'HUD text %2\nnamed %1 in %3\nat %4 · X %5 Y %6',
+  type_text:'Type HUD text %2\nnamed %1 in %3\nat %4 · X %5 Y %6\n%7 characters/sec · typing indicator %8',
   set_room_shader:'Set shader to %1\nat %2% strength',
   set_room_wind:'Set wind direction to %1°\nat %2% strength',
   set_room_weather:'Set %1 toward %2°\nat %3% strength',
@@ -521,7 +522,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
   const init=hat=>({...block(hat),next:{block:{type:'waffle_init_properties'}}});
   const choices={
     events:[...(isModule?[]:[...(isGame?[init('game_startup'),block('declare',{kind:'events',name:'started'},{value:'Started'})]:[]),
-      init('init'),block('init_properties'),
+      init('init'),block('init_properties'),block('set_text_color',null,{color:'#ffffff'},colorSlot),
       ...(!isRoom&&!isGame?[block('init_body',{mode:'static'}),block('init_property',{name:'density'},{value:1})]:[]),
       ...(!isRoom&&!isGame&&!isTile?[block('init_property',{name:'scale'},{value:1})]:[]),
       ...(isGame?[block('init_property',{name:'default_font'},{value:'builtin'}),block('init_property',{name:'startup_menu'},{value:'title'})]:[]),

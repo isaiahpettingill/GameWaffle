@@ -77,11 +77,13 @@
 | `set_room_wind(direction, strength)` | Set wind direction to direction° at strength% strength | 164 |
 | `set_sprite_rotation(degrees)` | Set sprite rotation to degrees° | 71 |
 | `set_sprite_shadow(placement, opacity)` | Set sprite shadow to placement at opacity% opacity | 87 |
+| `set_text_color(color)` | Set text color to color | 155 |
 | `show_inventory()` | Show inventory menu | 57 |
 | `show_menu(menu)` | Show menu menu | 56 |
 | `sound(sound)` | Play sound sound | 5 |
 | `spawn(sprite, x, y)` | Create instance of sprite at offset X x Y y | 9 |
 | `stop_fx()` | Stop particle emitter | 29 |
+| `type_text(label, value, font, anchor, x, y, rate, indicator)` | Type HUD text at a rate in characters per second | 167 |
 | `take(item, count)` | Remove item × count | 19 |
 | `take_player(item, player, count)` | Take item from player player count count | 35 |
 | `use_player_item(item, player)` | Use item for player player | 38 |

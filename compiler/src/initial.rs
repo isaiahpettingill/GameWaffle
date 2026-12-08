@@ -58,6 +58,7 @@ const INSTANCE: &[&str] = &[
 ];
 const LAYER: &[&str] = &["spawn_flag", "spawn_when", "collidable"];
 const GAME_COMMANDS: &[&str] = &[
+    "set_text_color",
     "set_display_resolution",
     "set_adaptive_display",
     "set_default_camera",
@@ -69,6 +70,7 @@ const GAME_COMMANDS: &[&str] = &[
     "set_air_drag",
 ];
 const ROOM_COMMANDS: &[&str] = &[
+    "set_text_color",
     "camera_follow_entity",
     "camera_zoom",
     "reset_room_camera",
@@ -102,6 +104,7 @@ const ROOM_COMMANDS: &[&str] = &[
     "draw_hud_sprite",
 ];
 const ENTITY_COMMANDS: &[&str] = &[
+    "set_text_color",
     "animate",
     "set_emitter",
     "set_sprite_shadow",
@@ -124,7 +127,7 @@ const ENTITY_COMMANDS: &[&str] = &[
     "set_respawn",
     "respawn_when",
 ];
-const TILE_COMMANDS: &[&str] = &["set_tile_playback", "set_tile_frame"];
+const TILE_COMMANDS: &[&str] = &["set_text_color", "set_tile_playback", "set_tile_frame"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
