@@ -1,8 +1,9 @@
 <script>
   import {ChevronDown} from '@lucide/svelte';
-  let {label,value,options,onChange,placeholder='Choose…',disabled=false}=$props();
+  let {label,value,options,onChange,placeholder='Choose…',searchPlaceholder='',customOption,disabled=false}=$props();
   let expanded=$state(false),query=$state(''),box=$state(''),button,search,list;
   const matches=$derived(options.filter(option=>option.label.toLowerCase().includes(query.trim().toLowerCase())));
+  const custom=$derived(customOption?.(query));
   const selected=$derived(options.find(option=>option.value===value));
 
   function close(returnFocus=false){
@@ -54,11 +55,13 @@
 </div>
 {#if expanded}
   <div role="dialog" aria-label={label} bind:this={list} class="search-options" style={box} onkeydown={keys}>
-    <input type="search" bind:this={search} bind:value={query} aria-label={'Search '+label.toLowerCase()} placeholder="Search…">
+    <input type="search" bind:this={search} bind:value={query} aria-label={'Search '+label.toLowerCase()} placeholder={searchPlaceholder||'Search…'}>
     <div class="choices">
       {#each matches as option (option.value)}
         <button data-choice type="button" aria-pressed={value===option.value} onclick={()=>choose(option.value)}>{option.label}</button>
-      {:else}<small>No matches</small>{/each}
+      {/each}
+      {#if custom}<button data-choice type="button" onclick={()=>choose(custom.value)}>{custom.label}</button>
+      {:else if !matches.length}<small>No matches</small>{/if}
     </div>
   </div>
 {/if}

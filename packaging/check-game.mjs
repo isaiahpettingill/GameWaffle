@@ -977,6 +977,20 @@ drawRoom(hudCanvas,{camera:{resolution:[160,160]},rooms:{yard:{width:160,height:
 assert.deepEqual(coordinates,[[151,147,5,7]]);
 console.log('Passed named broadcasts, saved event queues, sender queries, HUD font selection, and viewport anchors');
 
+const loopMedia={camera:{resolution:[160,160]},rooms:{yard:{width:320,height:160,
+  baked:[{image:'terrain',x:0,y:0,layer:0}]}},atlases:{yard:{entries:{terrain:[0,0,320,160]}}}};
+function loopTerrain(focusX,loopCameraEntry){
+  let translate=0;
+  const drawn=[];
+  const context={...recorder,translate(x){translate=x;},drawImage(...args){drawn.push(args.at(-4)+translate);}};
+  drawRoom({...hudCanvas,getContext:()=>context},loopMedia,{room:'yard',focus:[focusX,80],roomSettings:{loopCameraEntry},
+    loopAxes:[true,false],actors:[],counters:{},bars:{},particles:[]},{yard:{}});
+  return drawn;
+}
+assert.deepEqual(loopTerrain(319),[-239,81]);
+assert.deepEqual(loopTerrain(0),[-240,80],'The neighboring terrain continues by one pixel across the self-seam');
+assert.deepEqual(loopTerrain(0,[-1,0]),[0],'An entrance shows the left edge instead of the previous repeat');
+
 const layers=parseScript(`on tick
   no_stroke()
   draw_space("background")

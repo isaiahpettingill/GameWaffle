@@ -46,12 +46,12 @@ struct Game {
     resume: Option<ResumeSave>,
 }
 impl Game {
-    fn open(path: &Path, connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>, resume: bool) -> Result<Self, Error> {
+    fn open(path: &Path, connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>, resume: bool, room: Option<&str>) -> Result<Self, Error> {
         let mut bytes = Vec::new();
         sdl3::iostream::IOStream::from_file(path, "rb")?
             .take(256 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)?;
-        let mut game = Self::from_cartridge(&bytes, connected, gamepads, window, seed)?;
+        let mut game = Self::from_cartridge(&bytes, connected, gamepads, window, seed, room)?;
         if resume {
             let directory = sdl3::filesystem::get_pref_path("GameWaffle", "Player")?.join("resume");
             let path = directory.join(format!("{}.sav", relay::cartridge_hash(&bytes)));
@@ -63,15 +63,15 @@ impl Game {
         }
         Ok(game)
     }
-    fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>) -> Result<Self, Error> {
+    fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>, room: Option<&str>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0GAMEWAFFLE_RUNTIME_ABI_40\0GAMEWAFFLE_RUNTIME_ABI_41\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0GAMEWAFFLE_RUNTIME_ABI_40\0GAMEWAFFLE_RUNTIME_ABI_41\0GAMEWAFFLE_RUNTIME_ABI_42\0GAMEWAFFLE_RUNTIME_ABI_43\0GAMEWAFFLE_RUNTIME_ABI_44\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
         );
         let seed = match seed {
             Some(seed) => seed,
             None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos(),
         };
-        let runtime = Runtime::from_cartridge_seeded(bytes, None, connected, gamepads, window[0], window[1], seed)?;
+        let runtime = Runtime::from_cartridge_seeded(bytes, room.map(str::to_owned), connected, gamepads, window[0], window[1], seed)?;
         Self::with_media(runtime, bytes)
     }
 
@@ -225,6 +225,14 @@ fn scene_origin(
     }
     let focus = focus.or(snapshot.focus);
     let seam = |edge: &str, name: &str, horizontal: bool| {
+        if snapshot.loop_axes[usize::from(!horizontal)] {
+            let axis = usize::from(!horizontal);
+            let side = if matches!(edge, "left" | "up") { -1 } else { 1 };
+            if snapshot.room_settings.loop_camera_entry.is_some_and(|entry| entry[axis] == side) {
+                return 0;
+            }
+            return if horizontal { w } else { h };
+        }
         if room.seams.get(edge) != Some(&true) {
             return 0;
         }
@@ -306,7 +314,11 @@ fn draw_background<T: sdl3::render::RenderTarget>(
             (layer.width.unwrap_or(rect.width()) as f32 * scroll + w as f32 * (1. - scroll)) * scale,
             (layer.height.unwrap_or(rect.height()) as f32 * scroll + h as f32 * (1. - scroll)) * scale,
         );
-        canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, dest))?;
+        for [dx, dy] in gamewaffle_runtime::loop_offsets(snapshot.loop_axes, room.width as f32, room.height as f32) {
+            if scroll == 0. && (dx != 0. || dy != 0.) { continue; }
+            let copy = FRect::new(dest.x + dx * scroll, dest.y + dy * scroll, dest.w, dest.h);
+            canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, copy))?;
+        }
     }
     for sprite in snapshot.background_sprites.values() {
         if let Some(rect) = source.rect(sprite.image) {
@@ -317,7 +329,11 @@ fn draw_background<T: sdl3::render::RenderTarget>(
                 (top as f32 - y as f32 * sprite.parallax).round(),
                 (rect.width() * scale) as f32, (rect.height() * scale) as f32,
             );
-            canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, dest))?;
+            for [dx, dy] in gamewaffle_runtime::loop_offsets(snapshot.loop_axes, room.width as f32, room.height as f32) {
+                if sprite.parallax == 0. && (dx != 0. || dy != 0.) { continue; }
+                let copy = FRect::new(dest.x + dx * sprite.parallax, dest.y + dy * sprite.parallax, dest.w, dest.h);
+                canvas.copy(atlas, rect, game.media.art_mode().snap_art(rect, copy))?;
+            }
         }
     }
     draw_shape_pass(canvas, snapshot.shapes.iter().filter(|shape| shape.style.background), [x as f32, y as f32], game.media.color_profile)
@@ -354,19 +370,29 @@ fn draw_world<T: sdl3::render::RenderTarget>(
         visible(FRect::new(left - x as f32, top - y as f32, width, height))
     };
     let y_sort = snapshot.room_settings.y_sort.unwrap_or(room.y_sort);
+    let actors = if snapshot.loop_axes.contains(&true) {
+        std::borrow::Cow::Owned(gamewaffle_runtime::loop_offsets(snapshot.loop_axes, room.width as f32, room.height as f32)
+            .flat_map(|[dx, dy]| snapshot.actors.iter().cloned().map(move |mut actor| {
+                actor.x += dx;
+                actor.y += dy;
+                if let Some(shadow) = &mut actor.shadow { shadow.rect[0] += dx; shadow.rect[1] += dy; }
+                if let Some(bar) = &mut actor.health_bar { bar.rect[0] += dx; bar.rect[1] += dy; }
+                actor
+            })).collect())
+    } else { std::borrow::Cow::Borrowed(snapshot.actors.as_slice()) };
     let mut entries: Vec<_> = room
         .baked
         .iter()
         .filter(|layer| layer.image != "room/background")
         .map(|layer| (layer.layer, 0, 0., Some(layer), None, None))
-        .chain(snapshot.actors.iter().filter_map(|actor| {
+        .chain(actors.iter().filter_map(|actor| {
             actor
                 .shadow
                 .as_ref()
                 .filter(|shadow| shadow.style.placement == ShadowPlacement::Ground && on_screen(shadow.rect))
                 .map(|_| (actor.layer, 1, 0., None, Some(actor), None))
         }))
-        .chain(snapshot.actors.iter().filter_map(|actor| {
+        .chain(actors.iter().filter_map(|actor| {
             // Leave a pixel for the same final rounding used by draw below.
             let sprite = [actor.x - actor.width / 2. - 1., actor.y - actor.height / 2. - 1.,
                 actor.width + 2., actor.height + 2.];
@@ -413,9 +439,12 @@ fn draw_world<T: sdl3::render::RenderTarget>(
                     layer.width.unwrap_or(r.width()) as f32 * scroll + w as f32 * (1.0 - scroll),
                     layer.height.unwrap_or(r.height()) as f32 * scroll + h as f32 * (1.0 - scroll),
                 );
-                let dest = mode.snap_art(r, dest);
-                if visible(dest) {
-                    canvas.copy(atlas, r, dest)?;
+                for [dx, dy] in gamewaffle_runtime::loop_offsets(snapshot.loop_axes, room.width as f32, room.height as f32) {
+                    if scroll == 0. && (dx != 0. || dy != 0.) { continue; }
+                    let dest = mode.snap_art(r, FRect::new(dest.x + dx * scroll, dest.y + dy * scroll, dest.w, dest.h));
+                    if visible(dest) {
+                        canvas.copy(atlas, r, dest)?;
+                    }
                 }
             }
         } else if let Some(actor) = actor {
@@ -1231,11 +1260,15 @@ pub fn run_network(
     connection: Option<(String, Option<usize>)>,
     touch_requested: bool,
 ) -> Result<(), Error> {
-    run_player(path, verify, connection, touch_requested, false, None)
+    run_player(path, verify, connection, touch_requested, false, None, None)
 }
 
 pub fn run_online(path: Option<PathBuf>) -> Result<(), Error> {
-    run_player(path, false, None, false, true, None)
+    run_player(path, false, None, false, true, None, None)
+}
+
+pub fn run_playtest(path: PathBuf, room: Option<String>, verify: bool) -> Result<(), Error> {
+    run_player(Some(path), verify, None, false, false, None, Some(room))
 }
 
 fn run_player(
@@ -1245,6 +1278,7 @@ fn run_player(
     touch_requested: bool,
     online_at_start: bool,
     staged_destination: Option<PathBuf>,
+    playtest: Option<Option<String>>,
 ) -> Result<(), Error> {
     let mut network = connection
         .map(|(address, n)| {
@@ -1302,12 +1336,12 @@ fn run_player(
         (1, Some(controllers.len().min(4) as u8)),
         |(session, _)| (session.connected(), None),
     );
-    let resume = cfg!(target_os = "android") && !verify && network.is_none() && !online_at_start;
+    let resume = cfg!(target_os = "android") && playtest.is_none() && !verify && network.is_none() && !online_at_start;
     let mut game = if online_at_start { None } else if let Some(path) = path.as_deref() {
         let seed = network.as_ref().map(|(_, seed)| *seed);
-        match Game::open(path, connected, gamepads, initial_view, seed, resume) {
+        match Game::open(path, connected, gamepads, initial_view, seed, resume, playtest.as_ref().and_then(|room| room.as_deref())) {
             Ok(game) => Some(game),
-            Err(error) if verify || network.is_some() || cfg!(target_os = "android") => return Err(error),
+            Err(error) if verify || playtest.is_some() || network.is_some() || cfg!(target_os = "android") => return Err(error),
             Err(error) => { status = error.to_string(); None }
         }
     } else { None };
@@ -1677,7 +1711,7 @@ fn run_player(
             }
             let (width, height) = canvas.output_size()?;
             let gamepads = controllers.iter().filter(|pad| pad.connected()).count().min(4) as u8;
-            match Game::open(&selected, 1, Some(gamepads), [width, height], None, resume) {
+            match Game::open(&selected, 1, Some(gamepads), [width, height], None, resume, None) {
                 Ok(new) => {
                     if let Some(game) = &mut game {
                         game.autosave(true);
@@ -1862,7 +1896,7 @@ fn run_player(
                 .map_or([room.width as f32 / 2., room.height as f32 / 2.], |a| {
                     [a.x, a.y]
                 });
-            view = if game.media.runtime_abi >= 15 {
+            view = if game.media.runtime_abi >= 15 || snapshot.loop_axes.contains(&true) {
                 snapshot.viewport.map(|pixel| pixel as u32)
             } else { viewport_zoom(
                 snapshot.game_settings.display.unwrap_or(game.media.camera),
@@ -2284,7 +2318,7 @@ pub unsafe extern "C" fn SDL_main(argc: i32, argv: *mut *mut std::ffi::c_char) -
             if argument.is_null() { return 1; }
             Some(PathBuf::from(unsafe { std::ffi::CStr::from_ptr(argument) }.to_string_lossy().as_ref()))
         } else { None };
-        run_player(Some(PathBuf::from(path.as_ref())), false, None, false, false, destination)
+        run_player(Some(PathBuf::from(path.as_ref())), false, None, false, false, destination, None)
     };
     match result {
         Ok(()) => 0,

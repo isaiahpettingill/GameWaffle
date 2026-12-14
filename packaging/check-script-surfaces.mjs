@@ -405,6 +405,48 @@ assert.equal(draft.rooms.west.exits.right,undefined);
 assert.deepEqual(draft.roomAuthoring.west.exits.right.targets,['east']);
 console.log('Passed offset, one-way, and flag-gated world seams');
 
+const momentum=parseScript(`on init
+  global.seam_inits = global.seam_inits + 1
+  velocity(0, 0)
+end
+on pressed.right
+  local.moving = 42
+  velocity(240, -30)
+end
+`);
+for(const wraps of [false,true]){
+  const destination=wraps?'west':'east';
+  let source=updateRoomExit(parseScript(''),'right',route(destination));
+  if(wraps)source=updateRoomExit(source,'left',route('west'));
+  const rooms=structuredClone(placedRooms);
+  rooms.variables={seam_inits:0};
+  const cart=await compileProject('demo',{project:rooms,scripts:new Map([
+    ['hero',momentum],['room:west',source],['room:east',parseScript(eastSource)],
+  ])});
+  const game=Runtime.from_cartridge(pack(cart));
+  try{
+    const actor=()=>decodeSave(game.save_game()).scene.actors.find(actor=>actor.player===0);
+    let before;
+    let crossed=false;
+    for(let i=0;i<30;i++){
+      const current=decodeFrame(game.step_buttons(8));
+      const after=actor();
+      if(wraps?before&&after.xy[0]<before.xy[0]:current.room===destination){
+        assert.deepEqual(after.velocity,before.velocity,'Carry both components of momentum through the seam');
+        assert.equal(after.locals.moving,'42','Keep the running player script’s local state');
+        assert.equal(Number(decodeSave(game.save_game()).globals.seam_inits),1,'Do not initialize the same player twice');
+        if(!wraps)assert.equal(current.roomSettings.background,'#bafffe','The destination room still starts');
+        const next=readPlayer(decodeFrame(game.step_buttons(8)));
+        assert.ok(next.x>after.xy[0],'Momentum keeps moving the player on the tick after crossing');
+        crossed=true;
+        break;
+      }
+      before=after;
+    }
+    assert.ok(crossed,'The player reached the seam');
+  }finally{game.free();}
+}
+
 const unpaired=structuredClone(placedRooms);
 unpaired.rooms.west.entities[0].x=160;
 const fall=parseScript(`on a
@@ -483,8 +525,12 @@ const gatedWest=updateRoomInit(west,[
   {op:'instance_property',instance:'Guest',name:'player',value:2},
   {op:'instance_property',instance:'Guest',name:'spawn_when_connected',value:true},
 ]);
+const loopingEast=updateRoomExit(updateRoomExit(parseScript(''),'left',route('east')),'right',route('east'));
 const journey=await compileProject('demo',{project:travelers,scripts:new Map([
-  ['room:west',gatedWest],['hero',parseScript('on init\n  change global.initializations by 1\nend\n'+formatScript(movement))],
+  ['game',parseScript('on init\n  draw_text("score", "Score", "", "top_left", 2, 2)\nend')],
+  ['room:west',{...gatedWest,events:{...gatedWest.events,start:parseScript('on start\n  draw_text("sign", "West", "", "top_left", 4, 4)\n  draw_text("score", "Local score", "", "top_left", 2, 2)\nend').events.start}}],
+  ['room:east',loopingEast],
+  ['hero',parseScript('on init\n  change global.initializations by 1\nend\n'+formatScript(movement))],
 ])});
 assert.ok(journey.carryPlayers);
 assert.ok(Object.keys(journey.atlases.east.entries).some(frame=>frame.startsWith('sprite/hero/')));
@@ -492,15 +538,158 @@ const travel=Runtime.from_cartridge(pack(journey));
 try{
   let state=decodeFrame(travel.step_buttons(0));
   assert.ok(!state.actors.some(actor=>actor.name==='Guest'),'Keep an empty seat out of the room');
+  assert.equal(state.hudText?.sign?.value,'West');
+  assert.equal(state.hudText?.score?.value,'Local score','Room text can temporarily cover a Game label with the same name');
   travel.set_connected_players(3);
   state=decodeFrame(travel.step_buttons(0));
   assert.equal(state.actors.find(actor=>actor.name==='Guest')?.player,1);
   for(let i=0;i<8&&state.room==='west';i++)state=decodeFrame(travel.step_buttons(8));
   assert.equal(state.room,'east');
   assert.equal(readPlayer(state).name,'Hero');
+  assert.ok(readPlayer(state).x<30,'The player arrives at the left edge of the loop room');
+  assert.equal(state.viewport[0],0,'The entrance does not show the previous loop copy');
+  assert.equal(state.hudText?.sign,undefined,'Room HUD text clears on a room change');
+  assert.equal(state.hudText?.score?.value,'Score','Game HUD text survives a room change');
   assert.equal(state.actors.find(actor=>actor.player===1)?.name,'Guest');
   assert.equal(decodeSave(travel.save_game()).globals.initializations,'2','Keep existing players initialized across rooms');
   travel.load_game(travel.save_game());
-  assert.equal(readPlayer(decodeFrame(travel.snapshot())).name,'Hero');
+  const restored=decodeFrame(travel.snapshot());
+  assert.equal(readPlayer(restored).name,'Hero');
+  assert.equal(restored.hudText?.score?.value,'Score');
+  assert.equal(restored.viewport[0],0,'Saving and loading preserves the entrance view');
+  let firstLap=restored;
+  let crossed=false;
+  for(let i=0;i<100;i++){
+    const before=readPlayer(firstLap).x;
+    firstLap=decodeFrame(travel.step_buttons(8));
+    if(readPlayer(firstLap).x<before-100){crossed=true;break;}
+  }
+  assert.ok(crossed,'Arrival still allows the player to complete a lap');
+  assert.ok(firstLap.viewport[0]<0,'Once on a lap the camera previews the loop naturally');
 }finally{travel.free();}
 console.log('Passed controller-gated placement and carrying players into an empty room');
+
+const loopProject=structuredClone(placedRooms);
+delete loopProject.rooms.east;
+loopProject.tileSize=24;
+loopProject.tiles={stone:sample.tiles.stone};
+loopProject.rooms.west.entities[0].x=456;
+loopProject.rooms.west.layers=[{collidable:true,cells:Array.from({length:20},(_,x)=>[x,8,'stone'])}];
+let loopRoom=updateRoomExit(parseScript(`on start
+  change global.starts by 1
+  type_text("title", "Welcome to the title screen", "", "top_left", 4, 4, 8, false)
+end
+`),'right',route('west'));
+loopRoom=updateRoomExit(loopRoom,'left',route('west'));
+const loopCart=await compileProject('demo',{project:loopProject,scripts:new Map([
+  ['hero',movement],['room:west',loopRoom],
+])});
+assert.equal(loopCart.carryPlayers,false,'A single-room title screen still supports an edge loop');
+const loopRuntime=Runtime.from_cartridge(pack(loopCart));
+try{
+  loopRuntime.advance_buttons(0,20);
+  let state=decodeFrame(loopRuntime.snapshot());
+  const before=readPlayer(state);
+  assert.deepEqual(state.loopAxes,[true,false]);
+  assert.ok(state.viewport[0]+state.viewport[2]>loopCart.rooms.west.width,'Camera previews the repeated room before wrapping');
+  const written=state.hudText?.title?.value;
+  assert.ok(written);
+  for(let i=0;i<20&&readPlayer(state)?.x>100;i++)state=decodeFrame(loopRuntime.step_buttons(8));
+  const after=readPlayer(state);
+  assert.equal(state.room,'west');
+  assert.equal(after?.id,before.id);
+  assert.ok(after.x<30,'The player wraps to the opposite edge');
+  assert.ok(state.viewport[0]<0,'Camera keeps showing the previous repeat behind the player');
+  assert.ok(state.hudText?.title?.value.startsWith(written),'The typewriter keeps its progress');
+  assert.equal(decodeSave(loopRuntime.save_game()).globals.starts,'1','An edge loop does not run On start again');
+  loopRuntime.load_game(loopRuntime.save_game());
+  assert.equal(readPlayer(decodeFrame(loopRuntime.snapshot())).id,after.id,'Mirrored collision keeps a compatible save layout');
+}finally{loopRuntime.free();}
+console.log('Passed title-screen edge loops without restarting the room or HUD typing');
+
+const changeExit=parseScript(`on pressed.a
+  set_room_exit("right", "east")
+end
+on pressed.b
+  set_room_exit("right", "")
+end
+`);
+assert.match(formatScript(changeExit),/set_room_exit\("right", "east"\)/);
+for(const authored of ['wall','locked','loop']){
+  let source=changeExit;
+  if(authored==='locked')source=updateRoomExit(source,'right',route('east','back_open'));
+  if(authored==='loop')source=updateRoomExit(updateRoomExit(source,'right',route('west')),'left',route('west'));
+  const project=structuredClone(placedRooms);
+  if(authored!=='loop')project.sprites.hero.physics.mode='dynamic';
+  const cart=await compileProject('demo',{project,scripts:new Map([
+    ['hero',movement],['room:west',source],
+  ])});
+  assert.equal(cart.runtimeAbi,43);
+  const drive=(game)=>{
+    let current;
+    for(let i=0;i<20;i++){
+      current=decodeFrame(game.step_buttons(8));
+      assert.deepEqual(current.events.filter(event=>event.kind==='script_error'),[]);
+      if(current.room==='east')break;
+    }
+    return current;
+  };
+  const game=Runtime.from_cartridge(pack(cart));
+  try{
+    game.step_buttons(16);
+    assert.deepEqual(decodeFrame(game.snapshot()).loopAxes,[false,false]);
+    const saved=game.save_game();
+    game.step_buttons(32);
+    const restored=drive(game);
+    assert.equal(restored.room,'west','Restoring the authored edge cancels the override');
+    if(authored==='loop')assert.ok(readPlayer(restored).x<100);
+    else assert.ok(readPlayer(restored).x<cart.rooms.west.width,'Restoring the wall or locked gate blocks movement');
+    game.load_game(saved);
+    const current=drive(game);
+    assert.equal(current.room,'east','A saved override opens and redirects the edge');
+    assert.ok(readPlayer(current).x<30);
+    assert.ok(decodeSave(game.save_game()).scene.actors.find(actor=>actor.player===0).velocity[0]>0);
+  }finally{game.free();}
+}
+console.log('Passed dynamic border redirects, restore, and save/load');
+
+const exitStyle=parseScript(`on pressed.a
+  set_room_exit("right", "east", false)
+end
+on pressed.b
+  set_room_exit("right", "east", true)
+end
+`);
+assert.match(formatScript(exitStyle),/set_room_exit\("right", "east", false\)/);
+for(const withPlacement of [true,false]){
+  const project=structuredClone(placedRooms);
+  if(!withPlacement)project.rooms.east.entities=[];
+  const cart=await compileProject('demo',{project,scripts:new Map([
+    ['hero',movement],['room:west',exitStyle],
+  ])});
+  assert.equal(cart.runtimeAbi,44);
+  const game=Runtime.from_cartridge(pack(cart));
+  try{
+    game.step_buttons(16);
+    const save=game.save_game();
+    const cross=()=>{
+      let frame;
+      for(let i=0;i<20;i++){
+        frame=decodeFrame(game.step_buttons(8));
+        assert.deepEqual(frame.events.filter(event=>event.kind==='script_error'),[]);
+        if(frame.room==='east')return frame;
+      }
+      assert.fail('Did not cross the runtime exit');
+    };
+    const velocity=()=>decodeSave(game.save_game()).scene.actors.find(actor=>actor.player===0).velocity;
+    game.load_game(save);
+    const normal=readPlayer(cross());
+    assert.deepEqual(velocity(),[0,0]);
+    if(withPlacement)assert.equal(normal.x,64,'Normal entry uses the authored placement');
+    game.load_game(save);
+    game.step_buttons(32);
+    assert.ok(readPlayer(cross()).x<30,'Seamless uses the facing edge even if the target did not change');
+    assert.ok(velocity()[0]>0,'Seamless keeps horizontal momentum');
+  }finally{game.free();}
+}
+console.log('Passed runtime exit style switching with and without a player placement');

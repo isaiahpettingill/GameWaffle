@@ -556,7 +556,13 @@ for(const width of [1280,800,390,320]){
     await gameCode.getByRole('button',{name:'Text',exact:true}).click();
     const resourceSource=gameCode.getByLabel('WaffleScript source');
     const baseGame=await resourceSource.innerText();
-    await resourceSource.fill('resource legacy_label = "Legacy"\n'+baseGame.replace(/(^on game startup\n[\s\S]*?)(^end$)/m,
+    const longResource='long_resource_identifier_used_for_the_last_title_screen_line';
+    const legacyResources={legacy_label:'Legacy',
+      ...Object.fromEntries(Array.from({length:18},(_,i)=>[`dialogue_${i}`,`Line ${i}`])),
+      [longResource]:'First line\nThe lighthouse keeper',
+    };
+    const resourceDeclarations=Object.entries(legacyResources).map(([key,value])=>`resource ${key} = ${JSON.stringify(value)}\n`).join('');
+    await resourceSource.fill(resourceDeclarations+baseGame.replace(/(^on game startup\n[\s\S]*?)(^end$)/m,
       '$1  global_string.start_prompt = R["greeting"]\n$2'));
     const getGameScript=async()=> (await(await page.request.get(url+'/api/game-script')).json());
     const promptReference=async()=> (await getGameScript()).events.game_startup.find(row=>row.name==='start_prompt')?.value?.text;
@@ -566,6 +572,13 @@ for(const width of [1280,800,390,320]){
     const resourceChip=gameCode.locator('.blocklyBlockCanvas .waffle_localized .blocklyDropdownText');
     const resourcePicker=page.locator('.block-field-picker:visible');
     await resourceChip.filter({hasText:'greeting'}).click();
+    assert.ok(await resourcePicker.locator('.block-field-options').evaluate(list=>list.scrollHeight>list.clientHeight));
+    const pickerBounds=await resourcePicker.boundingBox();
+    assert.ok(pickerBounds.y>=0&&pickerBounds.y+pickerBounds.height<=page.viewportSize().height);
+    await resourcePicker.getByRole('searchbox').fill('last title LIGHTHOUSE');
+    const longOption=resourcePicker.getByRole('button',{name:longResource,exact:true});
+    assert.equal(await longOption.locator('small').textContent(),'First line The lighthouse keeper');
+    assert.ok(await longOption.locator('span').evaluate(key=>key.scrollWidth>key.clientWidth&&getComputedStyle(key).whiteSpace==='nowrap'));
     await resourcePicker.getByRole('searchbox').fill('Start prompt');
     await resourcePicker.getByRole('button',{name:'+ Add resource…',exact:true}).click();
     assert.equal(await addText.getByLabel('Resource name').inputValue(),'Start prompt');
@@ -574,7 +587,7 @@ for(const width of [1280,800,390,320]){
     await resourceChip.filter({hasText:'start_prompt'}).waitFor();
     await until('Resource stored and selected',async()=>
       (await getProject()).localization?.tables.en?.start_prompt==='Play'&&await promptReference()==='start_prompt',page);
-    assert.deepEqual((await getGameScript()).declarations?.resources,{legacy_label:'Legacy'});
+    assert.deepEqual((await getGameScript()).declarations?.resources,legacyResources);
 
     await resourceChip.click();
     await resourcePicker.getByRole('button',{name:'Edit resource…',exact:true}).click();
@@ -602,6 +615,24 @@ for(const width of [1280,800,390,320]){
     await resources.getByLabel('Resource language').selectOption('es');
     await prompt.getByText('Start',{exact:true}).waitFor();
     assert.equal(await prompt.getByLabel('start_prompt',{exact:true}).inputValue(),'Jugar');
+    await resources.getByRole('button',{name:'Add language',exact:true}).click();
+    languages=page.getByRole('dialog',{name:'Add language'});
+    await languages.getByRole('searchbox').fill('qaa_X_Foo');
+    await languages.getByRole('button',{name:'Add “qaa-x-foo”',exact:true}).click();
+    assert.equal(await resources.getByLabel('Resource language').inputValue(),'qaa-x-foo');
+    const translation=prompt.getByLabel('start_prompt',{exact:true});
+    await translation.fill('First line\nSecond line\nThird line');
+    await translation.press('Tab');
+    await until('Custom language translation',async()=>
+      (await getProject()).localization?.tables['qaa-x-foo']?.start_prompt==='First line\nSecond line\nThird line',page);
+    const wide=page.viewportSize();
+    await page.setViewportSize({width:390,height:wide.height});
+    await prompt.locator('.cell-language').filter({hasText:'qaa-x-foo'}).waitFor();
+    assert.ok(await translation.evaluate(field=>field.clientHeight>=field.scrollHeight));
+    const keyBounds=await prompt.getByRole('rowheader').boundingBox();
+    const translationBounds=await translation.boundingBox();
+    assert.ok(translationBounds.y>keyBounds.y+keyBounds.height);
+    await page.setViewportSize(wide);
     await nav.getByText('Game',{exact:true}).click();
     const coverChooser=page.waitForEvent('filechooser');
     await page.getByRole('button',{name:'Choose cover image…'}).click();
@@ -666,11 +697,21 @@ for(const width of [1280,800,390,320]){
     await nav.getByText('Code',{exact:true}).click();
     await page.getByLabel('Script file').selectOption('entity:pilot');
     await page.getByRole('button',{name:'Text',exact:true}).click();
-    const typedCode=`on init
+    const typedCode=`proc zebra()
+  sound("hit")
+end
+
+proc alpha()
+  sound("hit")
+end
+
+on init
   init_properties
     property gravity_mode = "script"
     property scale = 1.5
   end
+  zebra()
+  alpha()
 end
 on tick
   local.target = entity.original_named("maker")
@@ -714,8 +755,25 @@ end
     await page.locator('.blocklyBlockCanvas').getByText('For each player',{exact:true}).waitFor({state:'attached'});
     await page.locator('.blocklyBlockCanvas .waffle_for_range').waitFor({state:'attached'});
     assert.equal(await page.locator('.blocklyBlockCanvas').getByText('Current selected entity',{exact:true}).count(),2);
-    await page.locator('summary[aria-label="Script actions"]').click();
-    await page.getByRole('button',{name:'Auto-format blocks',exact:true}).click();
+    const canvasPoint=await page.locator('.block-workspace:visible').evaluate(workspace=>{
+      const {left,top,right,bottom}=workspace.getBoundingClientRect();
+      for(let y=top+12;y<bottom;y+=16)for(let x=left+12;x<right;x+=16){
+        if(document.elementFromPoint(x,y)?.matches('.blocklyMainBackground'))return {x,y};
+      }
+      return null;
+    });
+    assert.ok(canvasPoint,'Blockly has a blank canvas point for the workspace menu');
+    await page.mouse.click(canvasPoint.x,canvasPoint.y,{button:'right'});
+    const layoutSave=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/script/pilot'&&response.request().method()==='PUT');
+    await page.getByRole('menuitem',{name:/^Clean up Blocks/}).click();
+    const savedLayout=await layoutSave;
+    assert.ok(savedLayout.ok(),await savedLayout.text());
+    const {layout}=savedLayout.request().postDataJSON();
+    const {init,tick,'routine:zebra':first,'routine:alpha':second}=layout;
+    assert.ok(init[0]<first[0]&&init[1]===first[1]);
+    assert.equal(second[0],first[0],'The next stack fills the shorter column');
+    assert.equal(new Set([init,first,second,tick].map(([x])=>x)).size,2);
+    assert.deepEqual([init,first,second,tick].toSorted((a,b)=>a[1]-b[1]||a[0]-b[0]),[init,first,second,tick]);
     await page.getByRole('button',{name:'Text',exact:true}).click();
     const scriptText=await page.locator('.cm-content').evaluate(content=>content.cmTile.root.view.state.doc.toString());
     assert.equal(scriptText.trim(),typedCode.trim());
@@ -743,8 +801,27 @@ end
     await newField.getByRole('button',{name:'Create field'}).click();
     await newField.waitFor({state:'hidden'});
     await page.waitForFunction(async()=> (await(await fetch('./api/script/pilot')).json()).events?.tick?.some(row=>row.name==='current target?'));
+    const runFields=fields.filter({hasText:/^run$/});
+    assert.equal(await runFields.count(),2);
+    await runFields.first().click();
+    await page.getByRole('button',{name:'Rename field…',exact:true}).click();
+    const renameField=page.getByRole('dialog',{name:'Rename field',exact:true});
+    assert.equal(await renameField.getByLabel('Field name').inputValue(),'run');
+    await renameField.getByLabel('Field name').fill('is.running');
+    await renameField.getByRole('button',{name:'Rename field',exact:true}).click();
+    await renameField.getByRole('alert').filter({hasText:'Periods separate scopes'}).waitFor();
+    await renameField.getByLabel('Field name').fill('is running?');
+    await renameField.getByRole('button',{name:'Rename field',exact:true}).click();
+    await renameField.waitFor({state:'hidden'});
+    await page.waitForFunction(async()=>{
+      const {events}=await(await fetch('./api/script/pilot')).json();
+      return events?.tick?.some(row=>row.op==='set'&&row.scope==='local_bool'&&row.name==='is running?')&&
+        events.tick.some(row=>row.op==='if'&&row.condition?.scope==='local_bool'&&row.condition.get==='is running?');
+    });
     await page.getByRole('button',{name:'Text',exact:true}).click();
-    assert.match(await page.locator('.cm-content').innerText(),/local\.`current target\?` = entity\.original_named\("runner"\)/);
+    const renamedSource=await page.locator('.cm-content').evaluate(content=>content.cmTile.root.view.state.doc.toString());
+    assert.match(renamedSource,/local\.`current target\?` = entity\.original_named\("runner"\)/);
+    assert.match(renamedSource,/if local_bool\.`is running\?`/);
     await page.evaluate(()=>{
       const ctx=document.querySelector('canvas[aria-label="Room map"]').getContext('2d');
       const draw=ctx.drawImage;
@@ -1385,7 +1462,7 @@ await checkPalette(entityCode,entityWorkspace,'Control',{includes:['return','bre
 await checkPalette(entityCode,entityWorkspace,'Combat',{includes:['fire_projectile','damage','damage_entity','set_health','damage_amount'],excludes:['fire','break_entity']});
 await checkPalette(entityCode,entityWorkspace,'Entities',{includes:['edit_entity_tag','set_entity_field','entity_is_player','for_entity_players'],
   excludes:['add_component','remove_component','set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string']});
-await checkPalette(entityCode,entityWorkspace,'Math & logic',{includes:['reporter_math_lerp','reporter_math_random_normal','reporter_math_random_normal_integer']});
+await checkPalette(entityCode,entityWorkspace,'Math & logic',{includes:['negate','reporter_math_lerp','reporter_math_sign','reporter_math_random_normal','reporter_math_random_normal_integer']});
 for(const [category,type,count] of [['Control','if',1],['Math & logic','arithmetic',3]]){
   const flyout=await openPalette(entityCode,entityWorkspace,category);
   assert.equal(await flyout.locator('.blocklyBlockCanvas > .waffle_'+type).count(),count);
@@ -1609,9 +1686,20 @@ const rainPass=canvas.locator('.waffle_shader_pass').filter({hasText:'Rain'}).la
 await rainPass.getByText('Strength (%)',{exact:true}).waitFor();
 await rainPass.getByText('Speed (×)',{exact:true}).waitFor();
 await rainPass.getByText('Direction (°)',{exact:true}).waitFor();
-assert.equal(await rainPass.getByText('Tint red (0–1)',{exact:true}).count(),1);
+assert.equal(await rainPass.getByText('Tint',{exact:true}).count(),1);
 assert.equal(await rainPass.getByText('Auto ·',{exact:false}).count(),0);
 assert.deepEqual(await rainPass.locator('.waffle_integer .blocklyNumberField text').allTextContents(),['55','1','0.64','0.82','1','96']);
+await authoring.getByRole('button',{name:'Fit blocks',exact:true}).click();
+await rainPass.getByText('Choose color…',{exact:true}).click();
+const rainColor=authoring.locator('input[type=color][aria-label="Tint color"]:visible');
+await rainColor.fill('#000000');
+await authoring.keyboard.press('Escape');
+await until('Save black rain',async()=>{
+  const script=await(await authoring.request.get(url+'/api/room-script/vault')).json();
+  return script.events?.init?.[3]?.passes?.[1]?.parameters?.tint?.every(channel=>channel===0);
+});
+await authoring.getByRole('button',{name:'Text',exact:true}).click();
+assert.match(await authoring.locator('.cm-content').innerText(),/shader\("preset:rain", tint: \[0, 0, 0\]\)/);
 await workspaceTabs.getByRole('button',{name:'Room',exact:true}).click();
 const projectSidebar=authoring.locator('.project');
 await projectSidebar.getByRole('button',{name:'Pump Hall',exact:true}).click();

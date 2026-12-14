@@ -25,7 +25,7 @@ mod vm;
 pub mod weather;
 
 pub use camera::{Camera, viewport, viewport_zoom};
-pub use model::{ActorView, GameSettings, HudAnchor, HudText, Input, RuntimeEvent, ShadowPlacement, Snapshot, SoundCommand};
+pub use model::{ActorView, GameSettings, HudAnchor, HudText, Input, RuntimeEvent, ShadowPlacement, Snapshot, SoundCommand, loop_offsets};
 pub use vm::instruction_offsets;
 pub use shader::{RoomShader, ShaderKind, ShaderPass};
 
@@ -262,6 +262,13 @@ impl Actor {
             world.transform(body, p, 0.0);
         }
     }
+    fn wrap_position(&mut self, world: &mut World, p: Vec2) {
+        self.p = p;
+        if let Some(body) = self.body {
+            let angle = world.body(body).rotation().angle();
+            world.transform(body, p, angle);
+        }
+    }
     fn active_solid(&self) -> bool {
         matches!(
             self.physics.mode,
@@ -311,8 +318,8 @@ pub struct Runtime {
     named_entities: BTreeMap<String, u32>,
     entry_removed: HashSet<String>,
     static_ids: HashSet<u32>,
-    border_walls: Vec<(physics::Body, u8, bool)>,
-    seam_gates: Vec<(physics::Body, String, bool)>,
+    border_walls: Vec<(physics::Body, usize, u8, bool)>,
+    seam_gates: Vec<(physics::Body, usize, String, bool)>,
     tick: u64,
     next: u32,
     inputs: [Input; 4],
@@ -363,6 +370,7 @@ pub struct Runtime {
     menu: Option<model::Menu>,
     hud_font: String,
     hud_text: BTreeMap<String, HudText>,
+    game_hud_text: BTreeMap<String, HudText>,
     hud_sprites: BTreeMap<String, LayerSprite>,
     background_sprites: BTreeMap<String, LayerSprite>,
     icons: BTreeMap<String, [i32; 2]>,
@@ -570,10 +578,18 @@ impl Runtime {
         let [w,h] = [size[0].min(limits[0]), size[1].min(limits[1])];
         let focus = focus.or_else(|| self.scene_actors().find(|actor| !actor.hidden && actor.player == Some(0)).map(|actor| [actor.p.x, actor.p.y]))
             .unwrap_or([full[0] as f32 / 2., full[1] as f32 / 2.]);
+        let axes = self.active_loop_axes();
         let margins = if let Some((direction, extent)) = self.scroll_geometry() {
             if direction.axis() == 0 { [extent as u32, extent as u32, 0, 0] }
             else { [0, 0, extent as u32, extent as u32] }
         } else if self.camera_seams { room.seam_margins } else { [0; 4] };
+        let margins = if axes.contains(&true) {
+            let [x, y] = self.room_settings.loop_camera_entry.unwrap_or_default();
+            [if axes[0] { if x == -1 { 0 } else { w } } else { margins[0] },
+             if axes[0] { if x == 1 { 0 } else { w } } else { margins[1] },
+             if axes[1] { if y == -1 { 0 } else { h } } else { margins[2] },
+             if axes[1] { if y == 1 { 0 } else { h } } else { margins[3] }]
+        } else { margins };
         let axis = |center: f32, size: u32, limit: u32, before: u32, after: u32| {
             let half = size / 2;
             ((f64::from(center) + 0.5).floor() as i32).saturating_sub(half as i32)
@@ -733,6 +749,7 @@ impl Runtime {
             actors,
             focus,
             viewport: self.viewport_with_focus(focus),
+            loop_axes: self.active_loop_axes(),
             dialog: dialog.map(|(text, owner)| {
                 if owner.is_some() {
                     text.strip_suffix(YES_NO_CONTROLS).unwrap_or(text)
@@ -743,7 +760,8 @@ impl Runtime {
             dialog_controls,
             menu: self.menu.as_ref(),
             hud_font: &self.hud_font,
-            hud_text: &self.hud_text,
+            hud_text: self.game_hud_text.iter().chain(&self.hud_text)
+                .map(|(name, label)| (name.as_str(), label)).collect(),
             hud_sprites: self.layer_sprites(&self.hud_sprites),
             background_sprites: self.layer_sprites(&self.background_sprites),
             icons: &self.icons,
@@ -773,10 +791,42 @@ impl Runtime {
         &self.room_settings
     }
 
+    fn set_room_exit(&mut self, side: usize, target: &str, seamless: bool) -> Result<(), &'static str> {
+        let destination = (!target.is_empty()).then_some(target);
+        if destination.is_some_and(|id| !self.game.rooms.contains_key(id)) {
+            return Err("Unknown destination room");
+        }
+        let normal = destination.is_some() && !seamless;
+        if self.room_settings.exit_overrides[side].as_deref() != destination
+            || self.room_settings.normal_exits[side] != normal
+        {
+            self.room_settings.exit_overrides[side] = destination.map(str::to_owned);
+            self.room_settings.normal_exits[side] = normal;
+            self.apply_room_border();
+        }
+        Ok(())
+    }
+
+    fn active_loop_axes(&self) -> [bool; 2] {
+        let baked = self.game.rooms[&self.room].loop_axes(&self.room);
+        std::array::from_fn(|axis| baked[axis] && (axis * 2..axis * 2 + 2)
+            .all(|side| self.room_settings.exit_overrides[side].as_ref().is_none_or(|target|
+                !self.room_settings.normal_exits[side] && target == &self.room)))
+    }
+
     fn apply_room_border(&mut self) {
-        for &(body, edge, initial) in &self.border_walls {
-            let enabled = self.room_settings.border.map_or(initial, |mask| mask & edge != 0);
+        for &(body, side, edge, initial) in &self.border_walls {
+            let enabled = self.room_settings.exit_overrides[side].is_none()
+                && self.room_settings.border.map_or(initial, |mask| mask & edge != 0);
             self.world.set_body_enabled(body, enabled);
+        }
+        self.apply_seam_gates();
+    }
+
+    fn apply_seam_gates(&mut self) {
+        for (body, side, flag, when) in &self.seam_gates {
+            let enabled = self.room_settings.exit_overrides[*side].is_none() && self.flag(flag) != *when;
+            self.world.set_body_enabled(*body, enabled);
         }
     }
 
@@ -1005,6 +1055,7 @@ impl Runtime {
             menu: None,
             hud_font: String::new(),
             hud_text: Default::default(),
+            game_hud_text: Default::default(),
             hud_sprites: Default::default(),
             background_sprites: Default::default(),
             icons: Default::default(),
@@ -1082,6 +1133,7 @@ impl Runtime {
         self.counters.clear();
         self.hud_font.clear();
         self.hud_text.clear();
+        self.game_hud_text.clear();
         self.hud_sprites.clear();
         self.icons.clear();
         self.bars.clear();
@@ -1105,6 +1157,7 @@ impl Runtime {
         if !self.room.is_empty() {
             self.sounds.push(SoundCommand::RoomChanged);
         }
+        self.hud_text.clear();
         let game_actor = self.actors.remove(&0);
         if was_scroll {
             self.memory.remove(&room_key);
@@ -1171,9 +1224,13 @@ impl Runtime {
         }
         // Baked solids occupy a contiguous prefix of the room's actor IDs. Older
         // cartridges can supply other body modes here, so only skip fixed terrain in physics.
-        self.first_physics_actor = self.next + room.solids.iter()
+        let copies = room.loop_solids(id).collect::<Vec<_>>();
+        self.first_physics_actor = self.next + copies.len() as u32 + room.solids.iter()
             .take_while(|solid| solid.physics.mode == Mode::Static).count() as u32;
-        for solid in room.solids {
+        let mut solids = copies;
+        solids.extend(room.solids);
+        model::join_floor_colliders(&mut solids);
+        for solid in solids {
             let id = self.add(
                 None,
                 None,
@@ -1183,20 +1240,23 @@ impl Runtime {
                 (0, None),
             );
             self.static_ids.insert(id);
+            // Baked border walls and seam gates are centered outside the room.
+            let side = if solid.x < 0. { 0 } else if solid.x >= room.size * room.cols as f32 { 1 }
+                else if solid.y < 0. { 2 } else { 3 };
             if let Some((flag, when)) = solid.seam_gate
                 && let Some(body) = self.actors[&id].body
             {
                 let enabled = self.flag(&flag) != when;
                 self.world.set_body_enabled(body, enabled);
-                self.seam_gates.push((body, flag, when));
+                self.seam_gates.push((body, side, flag, when));
             }
             if solid.border != 0 {
                 if let Some(body) = self.actors[&id].body {
-                    self.border_walls.push((body, solid.border, !solid.disabled));
-                    if solid.disabled {
-                        self.world.set_body_enabled(body, false);
-                    }
+                    self.border_walls.push((body, side, solid.border, !solid.disabled));
                 }
+            }
+            if solid.disabled && let Some(body) = self.actors[&id].body {
+                self.world.set_body_enabled(body, false);
             }
         }
         self.first_scene_actor = self.next;
@@ -1324,10 +1384,7 @@ impl Runtime {
         if !std::mem::take(&mut self.gates_dirty) {
             return Ok(());
         }
-        for (body, flag, when) in &self.seam_gates {
-            let enabled = self.flag(flag) != *when;
-            self.world.set_body_enabled(*body, enabled);
-        }
+        self.apply_seam_gates();
         if self.gates.is_empty() {
             return Ok(());
         }
@@ -1629,7 +1686,21 @@ impl Runtime {
 
     pub fn step_inputs(&mut self, inputs: [Input; 4]) -> Result<(), String> {
         self.step_scene(inputs)?;
-        for text in self.hud_text.values_mut() {
+        if let Some(entry) = self.room_settings.loop_camera_entry {
+            let [x, y, w, h] = self.camera_viewport();
+            let room = &self.game.rooms[&self.room];
+            let limits = [(room.cols as f32 * room.size) as i32,
+                self.room_settings.camera_height.or(room.camera_height).unwrap_or(room.height as u32) as i32];
+            let stays_pinned = |side, start, size, limit| match side {
+                -1 => start <= 0,
+                1 => start + size >= limit,
+                _ => false,
+            };
+            if !stays_pinned(entry[0], x, w, limits[0]) && !stays_pinned(entry[1], y, h, limits[1]) {
+                self.room_settings.loop_camera_entry = None;
+            }
+        }
+        for text in self.hud_text.values_mut().chain(self.game_hud_text.values_mut()) {
             text.advance(self.tick);
         }
         if std::mem::take(&mut self.checkpoint_requested)
@@ -1927,11 +1998,11 @@ impl Runtime {
         self.world.step(&mut self.contacts);
         let room = &self.game.rooms[&self.room];
         let height = room.height;
-        let down_exit = room.exits.get("down").filter(|exit| {
+        let down_exit = Self::active_exit(room, &self.room_settings, "down").filter(|exit| {
             (exit.cross_through || exit.seam_span.is_some() || exit.adjacent && room.seams.contains_key("down"))
                 && !exit.targets.is_empty()
                 && exit.flag.as_ref().is_none_or(|flag| self.flag(flag) == exit.when)
-        });
+        }).map(|exit| exit.seam_span);
         let auto_scroll = self.scroll_geometry().is_some();
         let mut fallen = Vec::new();
         for actor in self.actors.values_mut().filter(|a| a.active()) {
@@ -1943,7 +2014,7 @@ impl Runtime {
                 actor.p += (PPM * STEP) * actor.v;
             }
             if actor.p.y > height + PPM * 4.0 && !(actor.player.is_some()
-                && (auto_scroll || down_exit.is_some_and(|exit| exit.includes(actor.p.x)))) {
+                && (auto_scroll || down_exit.is_some_and(|span| span.is_none_or(|[_, start, end]| (start as f32..end as f32).contains(&actor.p.x))))) {
                 fallen.push(actor.id);
             }
         }
@@ -2630,7 +2701,8 @@ impl Runtime {
                     .insert(name.into(), [(args[1] as i32).clamp(0, max), max]);
             }
             22 => {
-                self.hud_text.remove(name);
+                if id == 0 { self.game_hud_text.remove(name); }
+                else { self.hud_text.remove(name); }
                 self.hud_sprites.remove(name);
                 self.background_sprites.remove(name);
                 self.icons.remove(name);

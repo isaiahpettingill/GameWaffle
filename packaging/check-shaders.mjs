@@ -13,6 +13,8 @@ import {compileShader} from '../src/shader-assets.mjs';
 import {compileShaderGraph} from '../src/compile-shader-graph.mjs';
 import {shaderNodes,shaderTemplates,starterShader} from '../src/shader-graph.mjs';
 import {shaderPalette} from '../ui/shader-palette.js';
+import {runShaderPipeline} from '../ui/shader-pipeline.js';
+import {shaderPresets} from '../src/shader-presets.mjs';
 import {compileScript} from '../src/script.mjs';
 import {parseScript,formatScript} from '../src/wafflescript.mjs';
 import {Runtime,initSync,room_gradient_pixels,room_gradient_region,weather_segments} from '../web-built/runtime/runtime.js';
@@ -41,6 +43,7 @@ try{
     assert.match(result.msl,/fragment /,kind);
     assert.ok(result.spirv.length>20,kind);
   }
+  assert.equal((await compileShaderGraph(starterShader('mist'))).parameters.find(parameter=>parameter.name==='mist_color').color,true);
   const graph=starterShader('crt');
   const first=await compileShaderGraph(graph);
   graph.nodes.find(node=>node.name==='strength').value=.5;
@@ -98,6 +101,34 @@ end
     {},undefined,{roomScript:true,shaders:cart.shaderDefinitions}),/Invalid shader parameter tint/);
 
   initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
+  {
+    const navigation=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+    const Path=globalThis.Path2D;
+    const strokes=[];
+    const ctx={clearRect(){},drawImage(){},save(){},restore(){},stroke(){strokes.push(this.strokeStyle);}};
+    const surface={getContext:()=>ctx};
+    const owner={ownerDocument:{createElement:()=>surface}};
+    Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});
+    globalThis.Path2D=class{moveTo(){}lineTo(){}};
+    try{
+      const uniforms=new Float32Array(16);
+      uniforms[5]=100;
+      uniforms[7]=1;
+      uniforms[11]=96;
+      const rain={shader:'preset:rain',uniforms:[...new Uint32Array(uniforms.buffer)]};
+      const result=runShaderPipeline(owner,'room',{width:320,height:180},shaderPresets,[rain],42);
+      assert.equal(result.image,surface);
+      assert.equal(result.status,undefined);
+      assert.ok(strokes.length>0&&strokes.every(color=>color==='rgb(0,0,0)'));
+      const mixed=runShaderPipeline(owner,'room',{width:320,height:180},shaderPresets,[rain,{shader:'custom'}],42);
+      assert.equal(mixed.image,surface);
+      assert.match(mixed.status,/WebGPU/);
+    }finally{
+      if(navigation)Object.defineProperty(globalThis,'navigator',navigation);
+      else delete globalThis.navigator;
+      globalThis.Path2D=Path;
+    }
+  }
   const runtime=Runtime.from_cartridge(pack(cart));
   try{
     const frame=decodeFrame(runtime.step_buttons(0));

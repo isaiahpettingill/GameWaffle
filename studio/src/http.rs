@@ -13,6 +13,7 @@ use std::{
     fs,
     io::{Cursor, Read},
     path::{Path, PathBuf},
+    process::{Child, Command},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -25,6 +26,38 @@ use url::Url;
 
 type Result<T> = std::result::Result<T, Error>;
 const MAX_BODY: u64 = 32 * 1024 * 1024;
+
+struct Playtest {
+    child: Child,
+    _files: tempfile::TempDir,
+}
+
+impl Playtest {
+    fn start(player: &Path, bytes: &[u8], room: Option<&str>) -> Result<Self> {
+        let files = tempfile::tempdir()?;
+        let cartridge = files.path().join("playtest.waffle");
+        fs::write(&cartridge, bytes)?;
+        let mut command = Command::new(player);
+        command.arg("--playtest");
+        if let Some(room) = room {
+            command.args(["--room", room]);
+        }
+        let child = command.arg(cartridge).spawn()?;
+        Ok(Self { child, _files: files })
+    }
+}
+
+impl Drop for Playtest {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaytestRequest {
+    room: Option<String>,
+}
 
 enum Session {
     Project(Box<Editor>),
@@ -138,10 +171,14 @@ impl EditorServer {
         thread::Builder::new()
             .name("native-project-editor".into())
             .spawn(move || {
+                let mut playtest: Option<Playtest> = None;
                 let mut next_poll = std::time::Instant::now();
                 while !stopping.load(Ordering::Relaxed) {
                     let now = std::time::Instant::now();
                     if now >= next_poll {
+                        if playtest.as_mut().is_some_and(|player| player.child.try_wait().ok().flatten().is_some()) {
+                            playtest = None;
+                        }
                         session.poll();
                         next_poll = now + Duration::from_millis(500);
                     }
@@ -154,6 +191,7 @@ impl EditorServer {
                             &origin,
                             &host,
                             &releases,
+                            &mut playtest,
                             lan_origin.as_deref(),
                         ),
                         Ok(None) => (),
@@ -191,6 +229,7 @@ fn dispatch(
     origin: &str,
     host: &str,
     releases: &Releases,
+    playtest: &mut Option<Playtest>,
     lan: Option<&str>,
 ) {
     let header = |name: &'static str| {
@@ -324,6 +363,21 @@ fn dispatch(
         }
         let mut restart = false;
         let reply = match (method, path.as_str()) {
+            (Method::Post, "/api/playtest") => {
+                let cart = session.request(&Method::Get, "/game.waffle", &HashMap::new(), &[]);
+                if cart.status != 200 {
+                    cart
+                } else {
+                    let result = (|| -> Result<Reply> {
+                        let request: PlaytestRequest = serde_json::from_slice(&body)?;
+                        let player = releases.playtest_player()?;
+                        let child = Playtest::start(&player, &cart.bytes, request.room.as_deref())?;
+                        *playtest = Some(child);
+                        Reply::json(&serde_json::json!({"started": true}))
+                    })();
+                    result.unwrap_or_else(|error| Reply::error(400, error))
+                }
+            }
             (Method::Get | Method::Head, "/api/desktop") => {
                 let cart = session.request(&Method::Get, "/game.waffle", &parameters, &[]);
                 if cart.status == 200 {
@@ -568,6 +622,49 @@ mod tests {
         assert!(aot.starts_with(b"GW-AOT\x03"));
         assert_eq!(&aot[7..71], &bytes[bytes.len() - 64..]);
         assert!(aot[71..].starts_with(b"\0asm"));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn playtest_launches_the_native_player_with_the_selected_room() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("project.json"),
+            r#"{"name":"Native playtest","start":"first","rooms":{"first":{"cols":24,"rows":16},"next":{"cols":24,"rows":16}}}"#).unwrap();
+        let bin = dir.path().join("player/target/debug");
+        fs::create_dir_all(&bin).unwrap();
+        let player = bin.join("gamewaffle-player");
+        let record = bin.join("args");
+        fs::write(&player, format!(
+            "#!/bin/sh\n[ -s \"$4\" ] || exit 1\nprintf '%s\\n' \"$1\" \"$2\" \"$3\" > '{}'\n# GAMEWAFFLE_RUNTIME_ABI_{}\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
+            record.display(),
+            gamewaffle_compiler::build::RUNTIME_ABI,
+        )).unwrap();
+        fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).unwrap();
+        let server = EditorServer::start(dir.path(), &project, dir.path(), "http://127.0.0.1:9999/").unwrap();
+        let host = server.url.trim_start_matches("http://");
+        let denied = exchange(host, "/api/playtest", "POST", Some("https://example.invalid"), r#"{"room":"next"}"#);
+        assert!(denied.starts_with("HTTP/1.1 403"), "{denied}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = exchange(host, "/api/status", "GET", None, "");
+            if status.contains("\"building\":false") { break; }
+            assert!(std::time::Instant::now() < deadline, "{status}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let result = exchange(host, "/api/playtest", "POST", Some(&server.url), r#"{"room":"next"}"#);
+        assert!(result.starts_with("HTTP/1.1 200"), "{result}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(args) = fs::read_to_string(&record) && !args.is_empty() {
+                assert_eq!(args, "--playtest\n--room\nnext\n");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "Native child did not receive playtest arguments");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

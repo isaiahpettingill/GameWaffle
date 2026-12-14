@@ -1,7 +1,7 @@
 <script>
   import {browserStudio} from "./browser-projects.js";
   import productIcon from '../packaging/gamewaffle.svg?inline';
-  import {Network,Blocks,Images,Settings2,Play,DoorOpen as RoomIcon,Layers3,Search,SquareUserRound,Plus,Sparkles,Database,ExternalLink,Eye,EyeOff,FolderPlus} from '@lucide/svelte';
+  import {Network,Blocks,Images,Settings2,Play,DoorOpen as RoomIcon,Layers3,Search,SquareUserRound,Plus,Sparkles,Database,ExternalLink,Eye,EyeOff,FolderPlus,FileCode} from '@lucide/svelte';
   const viewIcons={world:Network,room:RoomIcon,actors:SquareUserRound,blocks:Blocks,assets:Images,shaders:Sparkles,resources:Database,game:Settings2};
   import {colorProfiles,displayModes} from '../src/display-profiles.mjs';
   import { buttons, platformGravity } from '../src/schema.mjs';
@@ -40,7 +40,7 @@
   import {resourceName} from '../src/resource-name.mjs';
   import {formatScript, locations, parseScript} from '../src/wafflescript.mjs';
   import ExportDialog from './ExportDialog.svelte';
-  import { scriptNameError, tileSizes } from '../src/script.mjs';
+  import { scriptNameError, staticScope, tileSizes } from '../src/script.mjs';
   import { decodeCbor, encodeCbor } from '../src/cartridge.mjs';
   import {growSeamNeighbors} from '../src/room-geometry.mjs';
   import {updateRoomExit} from '../src/room-exits.mjs';
@@ -119,6 +119,7 @@
   }
   let shaderDefinitions=$state.raw({});
   let gameScript=$state.raw(null), gameCode=$state(false), codeTile=$state(''), codeSpriteId=$state('');
+  let modules=$state([]),codeModule=$state('');
   const codeSprite=$derived(project?.sprites?.[codeSpriteId]);
   const activeTileCode=$derived(!gameCode&&Boolean(codeTile));
   const gameFlags=$derived({...project?.flags,...gameScript?.declarations?.flags});
@@ -128,6 +129,7 @@
     pixelUnits:project?.physicsUnits==='pixels',
     createResource:openResourceDialog,
     editResource:openResourceEdit,
+    resourceText:textEntries,
     names:[...new Set(Object.values(project?.rooms??{}).flatMap(room=>instanceNames(room.entities??[])))].sort(),
     componentsLabels:entityTagLabels,
     spritesLabels:Object.fromEntries(Object.entries(project?.sprites??{}).map(([id,sprite])=>[id,sprite.title??id])),
@@ -158,10 +160,10 @@
   const authoringView=$derived(tab==='room'||tab==='blocks');
   const hasInspector=$derived(tab==='room'||(tab==='assets'&&assetKind==='tile'));
 
-  function askName(kind,query,register,select){
+  function askName(kind,query,register,select,rename=false){
     newName=query.slice(0,100);
     nameError='';
-    nameDialog={kind,register,select};
+    nameDialog={kind,register,select,rename};
   }
   function openResourceDialog(suggestedName='',select){
     resourceDialog={suggestedName,select};
@@ -217,7 +219,7 @@
   async function registerScriptField(scope,name,choices){
     const reason=scriptNameError(name);
     if(reason)throw Error(reason+'.');
-    const local=scope.startsWith('local');
+    const local=scope.startsWith('local')||staticScope(scope);
     const values=scope==='flag'?gameFlags:local?null:gameGlobals;
     if(choices.includes(name)||Object.hasOwn(values??{},name))
       throw Error(JSON.stringify(name)+(local?' is already used in this script for that type.':' is already used for a Game declaration.'));
@@ -280,6 +282,31 @@
     const result=await response.json();
     if(!response.ok)throw Error(result.error ?? 'Request failed');
     return result;
+  }
+  async function refreshModules(){
+    const names=await request('./api/modules');
+    if(Array.isArray(names))modules=names.toSorted();
+    if(codeModule&&!modules.includes(codeModule)){
+      codeModule='';
+      if(sidebarSelection?.kind==='module')sidebarSelection=null;
+    }
+  }
+  function newModule(){
+    askName('module','',async label=>{
+      if(!await finishScript())throw Error(scriptBlocker||'Save the current script before creating a module.');
+      await refreshModules();
+      const name=resourceName(label,'module',[Object.fromEntries(modules.map(value=>[value,true]))]);
+      const {edit}=await request('./api/module/'+encodeURIComponent(name),'PUT',{events:{}});
+      recordFile(edit,'creation of '+name);
+      modules=[...modules,name].toSorted();
+      return name;
+    },openModule);
+  }
+  async function openModule(id){
+    if(!modules.includes(id)||codeModule!==id&&!await finishScript())return false;
+    codeModule=id;sidebarSelection={kind:'module',id};
+    openTab('blocks');
+    return true;
   }
   let previewVersion=0;
   async function updatePreviews(key, pending) {
@@ -372,6 +399,7 @@
   }
   onMount(()=>{
     load();
+    refreshModules().catch(err=>{error='Modules: '+err.message;});
     const monitor=setInterval(checkAssets,1600);
     return ()=>{
       clearTimeout(projectTimer);clearInterval(monitor);previewVersion++;
@@ -486,7 +514,9 @@
       busy=true;error='';
       try{
         const restored=await request('./api/file-history','POST',{id:entry.id,back});
-        active.pop();(back?redo:undo).push(entry);historyVersion++;scriptVersion++;
+        active.pop();(back?redo:undo).push(entry);historyVersion++;
+        await refreshModules();
+        scriptVersion++;
         const latest=await request('./api/project');
         if(restored.manifestChanged){
           savedProject=JSON.stringify(latest.project);
@@ -645,6 +675,16 @@
     }
     editRoom(next=>{next.entities[selectedEntity][key]=value;});
   }
+  let launchingPlaytest=$state(false);
+  async function playNative(room){
+    if(launchingPlaytest)return;
+    launchingPlaytest=true;error='';
+    try{
+      if(!await finishScript() || dirty&&!await saveProject())return;
+      await request('./api/playtest','POST',room?{room}:{});
+    }catch(err){error=err.message;}
+    finally{launchingPlaytest=false;}
+  }
   let inlinePlaytest=$state(false), playtestFrame=$state(), playtestRoom=$state('');
   function stopInlinePlaytest(){
     inlinePlaytest=false;
@@ -653,7 +693,8 @@
     if(event.origin===location.origin && event.source===playtestFrame?.contentWindow && event.data==='gamewaffle:stop-playtest')stopInlinePlaytest();
   }
   async function startInlinePlaytest(){
-    if(building)return;
+    if(building||tab!=='blocks')return;
+    if(window.__GAMEWAFFLE_STUDIO__)return playNative(activeRoomCode?codeRoomId:roomId);
     if(!await finishScript() || (dirty && !await saveProject()) || tab!=='blocks')return;
     playtestRoom=activeRoomCode?codeRoomId:roomId;
     inlinePlaytest=true;
@@ -678,23 +719,21 @@
     shaderTarget={session:++shaderSession,template};
   }
   async function selectEntityScript(id){
-    if(tab==='blocks'&&!gameCode&&!activeTileCode&&!activeRoomCode&&codeSpriteId===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
-    if((gameCode||activeTileCode||activeRoomCode||codeSpriteId!==id) && !await finishScript())return false;
-    gameCode=false;codeTile='';codeSpriteId=id;error='';
+    if((codeModule||gameCode||activeTileCode||activeRoomCode||codeSpriteId!==id) && !await finishScript())return false;
+    codeModule='';gameCode=false;codeTile='';codeSpriteId=id;error='';
     spriteId=placementSprite=id;
     sidebarSelection={kind:'entity',id};
     return true;
   }
   async function selectRoomScript(id){
-    const changed=gameCode||activeTileCode||codeRoomId!==id;
+    const changed=codeModule||gameCode||activeTileCode||codeRoomId!==id;
     if(!project.rooms[id] || (changed&&!await finishScript()))return false;
-    if(tab==='blocks'&&!changed&&scriptPanel&&!await scriptPanel.selectBase())return false;
     if(id!==roomId){
       roomPanel='layers';selectedEntity=-1;mapTool='select';hiddenLayers=new Set();
       roomId=id;layerIndex=chooseInitialLayer(project.rooms[id]);
       inlinePlaytest=false;
     }
-    gameCode=false;codeTile='';codeSpriteId='';error='';
+    codeModule='';gameCode=false;codeTile='';codeSpriteId='';error='';
     sidebarSelection={kind:'room',id};
     return true;
   }
@@ -722,8 +761,7 @@
   }
   async function selectGameScript(){
     if(!await finishScript())return false;
-    if(gameCode&&scriptPanel&&!await scriptPanel.selectBase())return false;
-    gameCode=true;codeTile='';
+    codeModule='';gameCode=true;codeTile='';
     sidebarSelection={kind:'game'};
     return true;
   }
@@ -739,8 +777,7 @@
   async function selectTileScript(id){
     const definition=project.tiles?.[id];
     if(!definition||!await finishScript())return false;
-    if(tab==='blocks'&&codeTile===id&&scriptPanel&&!await scriptPanel.selectBase())return false;
-    gameCode=false;codeTile=id;
+    codeModule='';gameCode=false;codeTile=id;
     sidebarSelection={kind:'tileset',id:definition.source};
     return true;
   }
@@ -750,6 +787,7 @@
     return true;
   }
   async function selectScriptFile(kind,id){
+    if(kind==='module')return openModule(id);
     if(kind==='game')return openGameScript();
     if(kind==='tile')return openTileScript(id);
     return kind==='room'?selectRoomScript(id):selectEntityScript(id);
@@ -922,12 +960,7 @@
     if(busy||building)return;
     const url=new URL(event.currentTarget.href);
     url.searchParams.set('playtest','1');
-    if(window.__GAMEWAFFLE_STUDIO__){
-      if(!await finishScript() || dirty&&!await saveProject())return;
-      url.pathname='/__playtest';
-      location.assign(url);
-      return;
-    }
+    if(window.__GAMEWAFFLE_STUDIO__)return playNative(url.searchParams.get('room'));
     const pending=new URL(url);
     if(dirty||scriptDirty)pending.searchParams.set('waiting','1');
     const player=window.open(pending,'GameWafflePlaytest','popup,width=960,height=640');
@@ -1271,7 +1304,7 @@
   <div class="row actions">
 
     <span class="status" role="status" title={scriptStatus||status}>{scriptStatus||status}</span>
-    <a class="button primary" href={building?undefined:'./player.html?playtest=1'} aria-disabled={building||undefined} onclick={playtest}><Play size={14}/>Play game</a>
+    <a class="button primary" href={building?undefined:'./player.html?playtest=1'} aria-disabled={building||launchingPlaytest||undefined} onclick={playtest}><Play size={14}/>Play game</a>
   </div>
 </header>
 <nav class="studio-menus" aria-label="Application menu">
@@ -1325,12 +1358,13 @@
 {#if nameDialog}
   {@const kind=nameDialog.kind}
   {@const label=kind[0].toUpperCase()+kind.slice(1)}
-  <Modal title={'New '+label} busy={creatingName} onClose={()=>nameDialog=null}>
+  <Modal title={nameDialog.rename?'Rename field':'New '+label} busy={creatingName} onClose={()=>nameDialog=null}>
     <form onsubmit={event=>{event.preventDefault();submitName();}}>
       <label>{label} name<input bind:value={newName} disabled={creatingName}></label>
+      {#if nameDialog.rename}<p>Updates the Get, Set, and Change blocks for this field in the current script.</p>{/if}
       {#if nameError}<p class="error" role="alert">{nameError}</p>{/if}
       <div class="dialog-actions"><button type="button" disabled={creatingName} onclick={()=>nameDialog=null}>Cancel</button>
-        <button class="primary" disabled={creatingName}>Create {kind}</button></div>
+        <button class="primary" disabled={creatingName}>{nameDialog.rename?'Rename field':'Create '+kind}</button></div>
     </form>
   </Modal>
 {/if}
@@ -1417,6 +1451,18 @@
           </button>
         {/snippet}</SidebarFolderTree>
       </section>
+      <section class="category compact" aria-label="Modules">
+        <div class="category-heading"><h3>Modules</h3>
+          <button class="small-button icon-button" title="New module" aria-label="New module" disabled={busy} onclick={newModule}><Plus size={14}/></button>
+        </div>
+        {#each modules.filter(name=>name.toLowerCase().includes(filter.trim().toLowerCase())) as name (name)}
+          <button class="item" class:selected={codeModule===name&&tab==='blocks'} aria-pressed={codeModule===name&&tab==='blocks'} onclick={()=>openModule(name)}>
+            <FileCode size={14}/><span>{name}</span>
+          </button>
+        {:else}
+          {#if !filter.trim()}<small class="project-path">Share routines between scripts.</small>{/if}
+        {/each}
+      </section>
     </aside>
     <div class="work">
       <nav class="row" aria-label="Editor views">
@@ -1435,18 +1481,18 @@
         {/if}
         </section>
         {#if scriptPanelModule}
-        <section tabindex="-1" class="code-pane" hidden={tab!=='blocks'} aria-label={gameCode?'Game code':activeTileCode?'Tile code':activeRoomCode?'Room code':'Entity code'}>
+        <section tabindex="-1" class="code-pane" hidden={tab!=='blocks'} aria-label={codeModule?'Module code':gameCode?'Game code':activeTileCode?'Tile code':activeRoomCode?'Room code':'Entity code'}>
           <div class="code-actions row">
-            <button type="button" disabled={busy||!room} onclick={startInlinePlaytest}><Play size={15}/>Play room…</button>
+            <button type="button" disabled={busy||launchingPlaytest||!room} onclick={startInlinePlaytest}><Play size={15}/>Play room…</button>
           </div>
-        {#if gameCode||activeTileCode||activeRoomCode||codeSpriteId}
+        {#if codeModule||gameCode||activeTileCode||activeRoomCode||codeSpriteId}
           {#await scriptPanelModule}
             <p class="empty card" role="status">Loading code editor…</p>
           {:then {default: ScriptPanel}}
-          {#key (gameCode?'game':activeTileCode?'tile:'+codeTile:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={activeRoomCode} isGame={gameCode} isTile={activeTileCode}
+          {#key (codeModule?'module:'+codeModule:gameCode?'game':activeTileCode?'tile:'+codeTile:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={!codeModule&&activeRoomCode} isGame={!codeModule&&gameCode} isTile={!codeModule&&activeTileCode}
             title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
-            {roomScripts} {entityScripts} {tileScripts} tilePreview={activeTileCode?tileArt[codeTile]?.[0]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
-            actorDefinition={gameCode||activeTileCode||activeRoomCode?null:codeSprite} newActor={!gameCode&&!activeTileCode&&!Object.hasOwn(JSON.parse(savedProject)[activeRoomCode?'rooms':'sprites']??{},activeRoomCode?codeRoomId:codeSpriteId)} onBeforeSave={async()=>!dirty||await saveProject()} onFileEdit={recordFile} onNewEvent={newEvent} onNewField={newScriptField}
+            {roomScripts} {entityScripts} {tileScripts} {modules} moduleName={codeModule} onNewModule={newModule} tilePreview={!codeModule&&activeTileCode?tileArt[codeTile]?.[0]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
+            actorDefinition={gameCode||activeTileCode||activeRoomCode?null:codeSprite} newActor={!gameCode&&!activeTileCode&&!Object.hasOwn(JSON.parse(savedProject)[activeRoomCode?'rooms':'sprites']??{},activeRoomCode?codeRoomId:codeSpriteId)} onBeforeSave={async()=>!dirty||await saveProject()} onFileEdit={recordFile} onNewEvent={newEvent} onNewField={newScriptField} onRenameField={(name,rename)=>askName('field',name,rename,undefined,true)}
             hasLegacyMovement={Object.values(project.rooms).some(room=>room.entities.some(entity=>entity.sprite===codeSpriteId&&entity.standardMovement))}
             initialMovement={roomView} onMovementPreset={({replaceLegacy})=>{
               if(!replaceLegacy)return;

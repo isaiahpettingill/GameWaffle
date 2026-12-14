@@ -257,6 +257,28 @@ impl Releases {
         Ok(info)
     }
 
+    pub fn playtest_player(&self) -> Result<PathBuf> {
+        let target = Target::parse(None)?;
+        let mut candidates = vec![
+            self.root.join("player/target/debug").join(target.binary()),
+            self.root.join("player/target/release").join(target.binary()),
+        ];
+        if let Some((_, player)) = self.installed(target)? {
+            candidates.push(player);
+        }
+        candidates.extend([
+            self.root.join("web-built/native").join(target.binary()),
+            self.root.join(target.binary()),
+        ]);
+        let abi = format!("GAMEWAFFLE_RUNTIME_ABI_{}\0", gamewaffle_compiler::build::RUNTIME_ABI);
+        for path in candidates {
+            if has_markers(&path, [abi.as_bytes(), b"GAMEWAFFLE_NATIVE_PLAYTEST_1\0"])? {
+                return Ok(path);
+            }
+        }
+        Err("A compatible native GameWaffle player was not found".into())
+    }
+
     pub fn desktop(&self, bytes: &[u8], target: Target) -> Result<Vec<u8>> {
         let mut candidates = Vec::new();
         if let Some((_, path)) = self.installed(target)? {
@@ -309,6 +331,33 @@ impl Releases {
         bundle.start_file("LICENSE", deflate)?;
         bundle.write_all(include_bytes!("../../LICENSE"))?;
         Ok(bundle.finish()?.into_inner())
+    }
+}
+
+fn has_markers(path: &Path, markers: [&[u8]; 2]) -> io::Result<bool> {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut buffer = vec![0; 64 * 1024];
+    let keep = markers.iter().map(|marker| marker.len()).max().unwrap() - 1;
+    let mut tail = 0;
+    let mut found = [false; 2];
+    loop {
+        let read = file.read(&mut buffer[tail..])?;
+        if read == 0 {
+            return Ok(false);
+        }
+        let end = tail + read;
+        for (marker, found) in markers.iter().zip(&mut found) {
+            *found |= buffer[..end].windows(marker.len()).any(|part| part == *marker);
+        }
+        if found == [true; 2] {
+            return Ok(true);
+        }
+        tail = keep.min(end);
+        buffer.copy_within(end - tail..end, 0);
     }
 }
 

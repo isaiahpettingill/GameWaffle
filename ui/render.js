@@ -158,8 +158,11 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const settings=snapshot.roomSettings??{};
   const player=snapshot.actors.find(actor=>actor.player===0);
   const focus=snapshot.focus??(player?[player.x,player.y]:[room.width/2,room.height/2]);
-  const localView=cameraView(snapshot.gameSettings?.display??cart.camera??{},room,atlas,[box.width,box.height],focus,settings.zoom,settings.cameraHeight);
-  const [x,y,width,height]=(settings.scrollDistance!=null||presentation&&cart.runtimeAbi>=15)&&snapshot.viewport
+  const axes=snapshot.loopAxes??[];
+  const offsets=(axes[0]?[-room.width,0,room.width]:[0]).flatMap(dx=>
+    (axes[1]?[-room.height,0,room.height]:[0]).map(dy=>[dx,dy]));
+  const localView=cameraView(snapshot.gameSettings?.display??cart.camera??{},room,atlas,[box.width,box.height],focus,settings.zoom,settings.cameraHeight,false,axes,settings.loopCameraEntry);
+  const [x,y,width,height]=(settings.scrollDistance!=null||presentation&&(cart.runtimeAbi>=15||axes.includes(true)))&&snapshot.viewport
     ? snapshot.viewport : [localView.x,localView.y,localView.width,localView.height];
   const {resolution}=localView;
   const roomCoordinates=[x,y,room.width,room.height];
@@ -226,14 +229,14 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   if(backdrop){
     const rect=atlas.entries[backdrop.image], scroll=backdrop.parallax??1;
     const [left,top,zoom]=settings.backgroundTransform??[0,0,1];
-    if(rect)artwork(rect,(backdrop.x??0)+left-x*scroll,(backdrop.y??0)+top-y*scroll,
+    if(rect)for(const [dx,dy] of offsets)if(scroll||!dx&&!dy)artwork(rect,(backdrop.x??0)+left-(x-dx)*scroll,(backdrop.y??0)+top-(y-dy)*scroll,
       (backdrop.width*scroll+width*(1-scroll))*zoom,(backdrop.height*scroll+height*(1-scroll))*zoom);
   }
   for(const sprite of Object.values(snapshot.backgroundSprites??{})){
     const rect=atlas.entries[sprite.image];
     if(!rect)continue;
     const [left,top]=sprite.offset;
-    artwork(rect,Math.round(left-x*sprite.parallax),Math.round(top-y*sprite.parallax),
+    for(const [dx,dy] of offsets)if(sprite.parallax||!dx&&!dy)artwork(rect,Math.round(left-(x-dx)*sprite.parallax),Math.round(top-(y-dy)*sprite.parallax),
       rect[2]*sprite.scale,rect[3]*sprite.scale);
   }
   drawShapes(ctx,backgroundShapes.sort(byZ),[x,y],convert);
@@ -243,10 +246,13 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     backgroundResult.image.close?.();
   }
   ctx.translate(-x,-y);
-  const render=room.baked.filter(layer=>layer.image!=='room/background');
+  const render=room.baked.filter(layer=>layer.image!=='room/background').flatMap(layer=>layer.parallax===0?[layer]:
+    offsets.map(([dx,dy])=>dx||dy?{...layer,x:(layer.x??0)+dx*(layer.parallax??1),y:(layer.y??0)+dy*(layer.parallax??1)}:layer));
   const ySort=settings.ySort??room.ySort;
   const visible=(left,top,w,h)=>left<x+width+grid&&left+w>x-grid&&top<y+height+grid&&top+h>y-grid;
-  for(const actor of snapshot.actors){
+  for(const original of snapshot.actors)for(const [dx,dy] of offsets){
+    const actor=dx||dy?{...original,x:original.x+dx,y:original.y+dy,
+      shadow:original.shadow&&{...original.shadow,rect:[original.shadow.rect[0]+dx,original.shadow.rect[1]+dy,...original.shadow.rect.slice(2)]}}:original;
     const {shadow}=actor;
     if(shadow?.placement==='ground'&&visible(...shadow.rect))render.push({layer:actor.layer,order:1,groundShadow:shadow});
     if(!visible(actor.x-actor.width,actor.y-actor.height,actor.width*2,actor.height*2)

@@ -64,7 +64,7 @@ export async function validateText(source,moduleName,registry){
         controls:{...registry.controls,...unit.declarations?.controls},menus:{...registry.menus,...unit.declarations?.menus},
         events:{...registry.events,...unit.declarations?.events},flags:{...registry.flags,...unit.declarations?.flags},text:tables[locale]??{}};
     }
-    compileScript(unit,modules,undefined,references);
+    compileScript(unit,modules,undefined,moduleName?{...references,moduleScript:true,staticOwner:'module:'+moduleName}:references);
   }catch(err){Object.assign(err,locations.get(err.node));throw err;}
   return unit;
 }

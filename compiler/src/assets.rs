@@ -429,7 +429,7 @@ impl<'a> Assets<'a> {
             None
         };
         let unit = script.unwrap_or_else(|| implicit_entity_script(authored));
-        let script = self.game.compile(&unit, self.store, Scope::Entity)?;
+        let script = self.game.compile(&unit, self.store, Scope::Entity, &format!("entity:{id}"))?;
         let settings = placement(authored, &script.initial.definition);
         let scale = value_bounded(
             &settings["scale"],
@@ -561,7 +561,7 @@ impl<'a> Assets<'a> {
             path.is_none().then_some(&fallback),
         )?;
         let script = source
-            .map(|source| self.game.compile(&source.unit, self.store, Scope::Tile))
+            .map(|source| self.game.compile(&source.unit, self.store, Scope::Tile, &format!("tile:{id}")))
             .transpose()?;
         let initial = script.as_ref().map(|script| &script.initial);
         let physics = if clips.inert {

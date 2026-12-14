@@ -160,7 +160,7 @@
     const targets=target?[target,...(mode==='fixed'?[]:alternates.filter(value=>value!==target))]:[];
     saving=true;error='';
     try{
-      await onExit(id,edge,{targets,mode,flag:target?flag:'',when,adjacent:Boolean(target)&&id!==target&&mode==='fixed'&&adjacent});
+      await onExit(id,edge,{targets,mode,flag:target?flag:'',when,adjacent:Boolean(target)&&mode==='fixed'&&adjacent});
       exitEdit=null;
     }catch(err){error=err.message;}
     finally{saving=false;}
@@ -187,7 +187,7 @@
       {@const span=target&&exit.adjacent?sharedRoomEdge(rooms,positions,roomId,edge,target):null}
       <div><dt><button type="button" aria-label={'Edit '+name.toLowerCase()+' exit'} onclick={()=>editExit(edge)}>{name}</button></dt>
         <dd>{target?exit.targets.map(label).join(', '):'No exit'}</dd>
-        {#if target&&exit.adjacent}<small>{span?'Aligned edge':'Line up the room edges'}</small>{/if}
+        {#if target&&exit.adjacent}<small>{target===roomId?'Repeat room seamlessly':span?'Aligned edge':'Line up the room edges'}</small>{/if}
         {#if target&&exit.flag}<small class="condition">{exit.flag} {exit.when?'on':'off'}</small>{/if}
       </div>
     {/each}
@@ -204,7 +204,11 @@
         <label>Routing<select aria-label="Routing" bind:value={exitEdit.mode} disabled={saving}>
           <option value="fixed">Fixed</option><option value="save">Random per save</option><option value="crossing">Random each crossing</option>
         </select></label>
-        {#if exitEdit.mode==='fixed'&&exitEdit.id!==exitEdit.target}<label class="toggle"><input type="checkbox" bind:checked={exitEdit.adjacent} disabled={saving}>Align to shared edge</label>
+        {#if exitEdit.mode==='fixed'}
+          {#if exitEdit.id===exitEdit.target}
+            <label class="toggle"><input type="checkbox" bind:checked={exitEdit.adjacent} disabled={saving}>Repeat room seamlessly</label>
+            <small>Enable this on both opposite edges with no required flag. The scenery and camera wrap without restarting the room.</small>
+          {:else}<label class="toggle"><input type="checkbox" bind:checked={exitEdit.adjacent} disabled={saving}>Align to shared edge</label>{/if}
         {:else}<label>Alternate destinations<select aria-label="Alternate destinations" multiple bind:value={exitEdit.alternates} disabled={saving}>
           {#each ids.filter(id=>id!==exitEdit.id&&id!==exitEdit.target) as id}<option value={id}>{label(id)}</option>{/each}
         </select></label>{/if}

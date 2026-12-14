@@ -7,7 +7,7 @@ To trim or expand a room, drag the handle on any edge of the Room canvas. The bo
 Both views use one compiler. The cartridge contains register bytecode. Studio
 keeps comments with the text until you change the program in Blocks.
 
-In Blocks, choose **Script actions → Auto-format blocks** to arrange connected stacks on the canvas. The editor keeps the order within each stack, and you can undo the layout in one step.
+In Blocks, choose **Script actions → Auto-format blocks** or right-click the canvas and choose **Clean up Blocks**. Both arrange stacks in two compact columns, starting with **On init** and the routines it directly calls. Blocks within a stack stay in order, and you can undo the layout in one step.
 
 Use the **+** on an **if** block to add **else if** or **else**. Use **−** on a branch to remove it and detach any blocks inside. In Text, write `if condition then` and `elif condition then`. The `then` keyword is optional. The chain runs the first matching branch. Put independent checks in separate `if` blocks to let both run on the same tick.
 
@@ -76,6 +76,8 @@ end
 ```
 
 Room view sets the defaults for gravity, borders, and depth sorting. Explicit settings for those behaviors in the Room script take precedence. Use `room_exit("right", "yard")` for a fixed destination or `room_exit("right", "")` to remove an existing route. Use `"save"` to pick a destination per save or `"crossing"` to pick on each crossing.
+An exit targeting its own room wraps the crossing player to the opposite edge without restarting the room, its scripts, or any HUD text.
+For a treadmill, set both opposite exits to the same room with **Repeat room seamlessly** on and no required flag. The camera and scenery repeat across the seam. Use a matching floor at both edges for a continuous path.
 
 In **World**, drag the room previews to line up their terrain. Rooms snap to the tile grid and nearby edges. Use the wheel to zoom, drag empty space to pan, and use the arrow keys on a focused room to move it one tile.
 
@@ -84,6 +86,8 @@ Select the source room and choose an edge below the map. Set its destination and
 The room switches as soon as 75% of the player's collision bounds cross the edge. Left and right exits measure width, while top and bottom exits measure height. For aligned exits, the player arrives at the matching position along the destination edge with their current movement and, for the same sprite, animation. The destination runs its startup scripts before the first frame is drawn. Only the active room's background, fluids, and entities are simulated.
 
 Every exit is directional. To add a locked return, declare `flag return_open = false` in the Game script, then choose that flag on the destination room's return edge. World writes the equivalent of `room_exit("left", "meadow", "fixed", "return_open", true, true)`. In the event that unlocks it, write `flag.return_open = true`.
+
+To redirect a border during play, use **Room → Set room exit** in Blocks or call `set_room_exit("right", "first_stage")` in a room or Game event. This opens that edge and bypasses its authored flag. **Seamless** is on by default, so the player crosses at the edge and keeps their momentum. Turn it off or write `set_room_exit("right", "first_stage", false)` for a normal room entry at the destination's player placement, if it has one. Use `set_room_exit("right", "")` (**Authored route** in Blocks) to restore the original border and transition style. Overrides survive saving and loading within the room, but reset on a new visit.
 
 To use an imported bitfont by default, set `property default_font = "my_font"` in the Game script's **On game startup → Init properties** block. Use the font's asset ID or `"builtin"`.
 
@@ -311,6 +315,7 @@ end
 ```
 
 Set the cartridge’s default font color under **Game → Text & HUD**. To override it in a script, use **Text & HUD → Set text color** in Blocks or `set_text_color("#f9e2af")` to tint text. A named **Draw HUD text** entry keeps the color that was set when it was drawn. Counters, dialogue, and menus use the current text color.
+**Draw HUD text** and **Type HUD text** stay in the current room when called by a room or entity script. Text called by the Game script survives room changes until you clear it. Wrapping within one room leaves both kinds of text alone. In Blocks, click a text value to edit it in a multiline dialog. Press Enter or type `\n` to add a line break.
 
 Use **Text & HUD → Type HUD text** to reveal a label at a rate from 1 to 600 characters per second. The script continues while the label types. Turn on **typing indicator** to show a `|` cursor until the last character appears. The finished text stays visible until you clear it with **Hide HUD element** or replace the label.
 
@@ -534,6 +539,8 @@ end
 
 Unset variables read as zero, false, or an empty string according to their type.
 Use the name picker on a variable block to create a field, flag, or variable for its selected scope.
+To rename a local field, open its picker on a Get, Set, or Change block and choose **Rename field…**.
+Studio updates matching blocks of the same scope and type in that script.
 The picker shows fields from the current script and selected type. Game declarations are available to every script for their declared type.
 Blockly preserves variable, constant, routine, and parameter names as entered. WaffleScript uses backticks for names with spaces, punctuation, or non-ASCII letters, for example ``local_real.`Swim speed?```. Escape a literal backtick or backslash with a backslash. Periods are reserved for scope and module separators.
 Conditions, logical operators, and boolean assignments or arguments accept
@@ -543,6 +550,8 @@ numbers. Zero is false and every other number is true. Read a button with
 with `==`, `!=`, `<`, `<=`, `>`, or `>=`. Use `+` to join two strings.
 
 Integer division truncates toward zero. Real division keeps the fraction.
+Unary minus negates an integer or real without changing its type. Write
+`-global.speed` or `-(a + b)`, or use the **−** block in **Math & logic**.
 Dividing by zero returns `0` for integers and `0.0` for reals.
 Arithmetic, comparisons, and functions such as `math.clamp` accept mixed
 numeric operands. An operation with a real operand uses real precision, so
@@ -553,6 +562,8 @@ promotes a value for arithmetic. `math.to_integer` also accepts booleans.
 Use an integer count for `repeat` and `wait`.
 `math.random_integer(a, b)` and `math.random_real(a, b)` accept bounds in either order. Integer rolls include both bounds. Equal bounds return that value without advancing the random generator.
 Use `math.random_chance(25)` for a 25% chance, or `math.random_sign()` to choose `-1` or `1`. Both use the game's seeded random generator.
+`math.sign(value)` (the **Sign of** block) accepts an integer or real and returns the integer `-1` for a negative value, `0` for zero, or `1` for a positive value.
+
 `math.random_normal(mean, standard_deviation)` draws a real from a normal distribution. `math.random_normal_integer(mean, standard_deviation)` rounds a draw to the nearest integer, with halves away from zero. A standard deviation of `0` returns the mean before rounding. Draws have no fixed minimum or maximum, so use `math.clamp` when a game mechanic needs limits.
 
 `math.lerp(a, b, fraction)` uses linear interpolation. A fraction of `0` gives `a`, `0.5` gives the midpoint, and `1` gives `b`. Fractions outside that range extrapolate along the same line.
@@ -676,7 +687,8 @@ Each row contains 16 cells of 6 × 8 pixels.
 
 ## Modules and routines
 
-Select **New module**. Enter a name such as `score`. Define a function in
+In the Project sidebar, find **Modules** below **Tilesets** and select **+**.
+Enter a name such as `score`. Define a function in
 the module. A function returns one expression and takes up to two parameters. Parameters
 default to integers. Annotate other types with `: real`, `: boolean`,
 or `: string`, as in `def wave(angle: real)`.
@@ -706,9 +718,16 @@ on tick
 end
 ```
 
-In Blocks, open **Routines** to find the same definitions and calls. The compiler
+In Blocks, open **Routines**, add **Use module**, and choose the module.
+Its functions and procedures then appear in **Routines**. The compiler
 expands each call at build time. Use a loop for repeated work. Recursive calls
 and circular module imports cause a build error.
+
+Drag a parameter from its routine's header into the body to read it. Number parameters are rounded, booleans are hexagonal, and text parameters are rectangular.
+
+Use `static.count` when a variable should belong to the script that defines it, rather than to the entity running it. In a module, all callers share that module's static state. In an entity script, instances of the same entity type share that script's state. Other scripts and modules can use the same variable name without sharing its value.
+
+`static`, `static_real`, `static_bool`, and `static_string` start at zero, zero, false, and empty text, respectively. They survive calls and room changes and are included in saves. In Blocks, use the **module** or **script** scope in **Variables**.
 
 ## Project files
 

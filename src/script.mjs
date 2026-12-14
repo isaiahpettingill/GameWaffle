@@ -5,8 +5,10 @@ import {compileInitProperties} from './init-properties.mjs';
 import {physicsArgumentDefault} from './physics-units.mjs';
 import {scriptType,scriptTypes} from './script-types.mjs';
 
-const variableScopes = {local:0,global:1,flag:2,local_real:9,global_real:10,local_bool:11,global_bool:12,local_string:13,global_string:14};
+const variableScopes = {local:0,global:1,flag:2,local_real:9,global_real:10,local_bool:11,global_bool:12,local_string:13,global_string:14,
+  static:1,static_real:10,static_bool:12,static_string:14};
 export const scopes = Object.keys(variableScopes);
+export const staticScope = scope => scope==='static'||scope?.startsWith('static_');
 const scopeType = scope => {
   if (scope.endsWith('_real')) return 'real';
   if (scope==='flag' || scope.endsWith('_bool')) return 'boolean';
@@ -140,6 +142,9 @@ function validateScriptDefinition(script,modules,routines,registry) {
 }
 function compileEvents(script, sourceEvents, modules, trace, registry, {collections,aliases}) {
   let unit=script, parameters=new Map(), bindings=new Map(), active=new Set(), current, contactRegister, entityRegister;
+  const qualify = owner => '@static.'+new TextEncoder().encode(owner).length+':'+owner+':';
+  const staticOwners=new Map(Object.entries(modules).map(([id,script])=>[script,qualify('module:'+id)]));
+  const rootOwner=staticOwners.get(script)??qualify(registry?.staticOwner??'script');
   const types=new WeakMap();
   function call(name,args,isFunction,run,checkArgument){
     const parts=name.split('.');
@@ -163,7 +168,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
   let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
   let requiresAbi30=false,requiresAbi31=false,requiresAbi32=false,requiresAbi33=false;
   let requiresAbi34=false,requiresAbi35=false,requiresAbi36=false,requiresAbi37=false;
-  let usesTextColor=false, requiresAbi41=false;
+  let usesTextColor=false, requiresAbi41=false, requiresAbi42=false, requiresAbi43=false, requiresAbi44=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -209,7 +214,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
       if(reason)throw Error('Name '+JSON.stringify(name)+': '+reason);
       const type = scope==null || scope==='flag' ? 'integer' : scopeType(scope);
       const prefix = {real:'real.',boolean:'bool.',string:'text.'}[type]??'';
-      return intern(names,prefix+name);
+      return intern(names,prefix+(staticScope(scope)?staticOwners.get(unit)??rootOwner:'')+name);
     };
     const scope = value => {
       const index = Object.hasOwn(variableScopes,value) ? variableScopes[value] : undefined;
@@ -306,6 +311,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if(value.call==='physics.gravity')requiresAbi19=true;
           if(value.call==='math.random_chance'||value.call==='math.random_sign')requiresAbi21=true;
           if(value.call==='math.random_normal'||value.call==='math.random_normal_integer')requiresAbi34=true;
+          if(value.call==='math.sign'&&!checking)requiresAbi42=true;
           if(namespace==='room')requiresAbi28=true;
           if(namespace==='tile')tileSensing=true;
           return result==='numeric'?numeric:result;
@@ -439,6 +445,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
       return 'integer';
     }
     function calculate(name,left,right,target,depth) {
+      if(name==='negate')return calculate('multiply',left,-1,target,depth);
       const op = operations.indexOf(name);
       if (op < 0) throw Error(`Unknown operation: ${name}`);
       if(integerBinary.includes(name)||name==='bit_not'){
@@ -841,7 +848,12 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
             }else emit(Opcodes[block.op],...track);
             continue;
           }
-          if(block.op==='set_room_border')scriptBorder=true;
+          if(block.op==='set_room_border'||block.op==='set_room_exit')scriptBorder=true;
+          if(block.op==='set_room_exit'){
+            requiresAbi43=true;
+            if(block.room&&registry?.rooms&&!Object.hasOwn(registry.rooms,block.room))
+              throw Error('Choose a destination room: '+block.room);
+          }
           if(block.op==='set_room_background_image'&&block.image)backgroundUses.add(block.image);
           if(block.op==='set_room_shader')shaderPresets.add(block.shader??Blocks.set_room_shader[1][0][2]);
           if(block.op==='set_room_wind')shaderPresets.add('wind');
@@ -885,7 +897,10 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
               }
             }
           }
-          const operands = Blocks[block.op][1].map(([key,type,fallback,optional],index)=>{
+          const exitMode=block.op==='set_room_exit'&&(block.seamless??true)!==true;
+          if(exitMode)requiresAbi44=true;
+          const fields=block.op==='set_room_exit'&&!exitMode?Blocks[block.op][1].slice(0,2):Blocks[block.op][1];
+          const operands = fields.map(([key,type,fallback,optional],index)=>{
             if(block[key]===null && !optional)throw Error('None requires an optional input: '+key);
             const value = block[key] ?? physicsArgumentDefault(block.op,key,fallback,registry?.pixelUnits);
             if (valueInput(type)) {
@@ -913,7 +928,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           if (block.op==='show_menu' && registry?.menus && !Object.hasOwn(registry.menus,block.menu??'pause'))throw Error('Declare menu '+(block.menu??'pause')+' in the Game script');
           if (block.op === 'spawn') dependencies.add(block.sprite ?? 'drone');
           if(dynamicMessage)emit(49,Opcodes[block.op],operands[0],...word(operands[1]??0),...word(operands[2]??0));
-          else emit(Opcodes[block.op],...operands.flatMap(word));
+          else emit(exitMode?Opcodes.set_room_exit_mode:Opcodes[block.op],...operands.flatMap(word));
         }
       }
       bindings=parent;
@@ -925,6 +940,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, usesTextColor, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, requiresAbi34, requiresAbi35, requiresAbi36, requiresAbi37, requiresAbi41, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, usesTextColor, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, requiresAbi34, requiresAbi35, requiresAbi36, requiresAbi37, requiresAbi41, requiresAbi42, requiresAbi43, requiresAbi44, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

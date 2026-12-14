@@ -1,6 +1,17 @@
 export const resourceTextLimit=4096;
 const encoder=new TextEncoder();
 export const validResourceText=value=>typeof value==='string'&&encoder.encode(value).length<=resourceTextLimit;
+const languageNames=new Intl.DisplayNames(['en'],{type:'language',fallback:'none'});
+
+export function resourceLanguageCode(value){
+  const code=value.trim().toLowerCase().replaceAll('_','-');
+  return code.length<=40&&/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/.test(code)?code:'';
+}
+
+export function resourceLanguageName(code){
+  try{return languageNames.of(code)??code;}
+  catch{return code;}
+}
 
 export function resourceTables(config, resources={}){
   const {locale:preferred='',tables={}}=config??{};

@@ -168,4 +168,13 @@ body.studio #app label:has(>input[type=checkbox]) { display:flex; align-items:ce
 .block-field-options button{text-align:left;overflow-wrap:anywhere}
 .block-field-options:empty{display:none}
 .block-field-create{width:100%;justify-content:flex-start;margin-top:.4rem}
+.block-field-picker--resources{box-sizing:border-box;width:min(25rem,86vw,var(--resource-picker-width,100vw));max-height:min(26rem,65vh,var(--resource-picker-height,65vh));display:flex;flex-direction:column;gap:.35rem}
+.block-field-picker--resources>input,.block-resource-actions{flex:none}
+.block-field-picker--resources .block-field-options{min-height:0;max-height:none;margin:0;grid-template-columns:minmax(0,1fr);overscroll-behavior:contain}
+.block-field-picker--resources .block-field-options>button{display:grid;min-width:0;padding-block:.3rem;line-height:1.25}
+.block-field-picker--resources .block-field-options>button>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.block-field-picker--resources .block-field-options>button>small{color:var(--muted,#abb0c8);font-size:.78em}
+.block-resource-actions{display:flex;flex-wrap:wrap;gap:.3rem}
+.block-resource-actions:empty{display:none}
+.block-resource-actions .block-field-create{width:auto;flex:1 1 auto;margin:0}
 .branch-options{margin:.25rem;min-width:7rem}

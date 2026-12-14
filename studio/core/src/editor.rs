@@ -1147,7 +1147,14 @@ impl Editor {
             ScriptPath::Tile(_) => Scope::Tile,
             _ => Scope::Entity,
         };
-        let compiled = declarations.compile_linked(&unit, &modules, scope)?;
+        let static_owner = match script {
+            ScriptPath::Game => "game".into(),
+            ScriptPath::Room(id) => format!("room:{id}"),
+            ScriptPath::Tile(id) => format!("tile:{id}"),
+            ScriptPath::Entity(id) => format!("entity:{id}"),
+            ScriptPath::Module(id) => format!("module:{id}"),
+        };
+        let compiled = declarations.compile_linked(&unit, &modules, scope, &static_owner)?;
         let mut output = Object::new();
         for (event, program) in &compiled.events {
             let mut lines = Vec::new();

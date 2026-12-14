@@ -92,6 +92,8 @@ pub struct World {
     pub font_fallback: Option<Font>,
     pub shader_assets: BTreeSet<String>,
     pub types_text: bool,
+    pub math_sign: bool,
+    pub dynamic_exits: u32,
 }
 
 #[derive(Clone)]
@@ -133,6 +135,8 @@ impl World {
         let mut font_ids = BTreeSet::new();
         let mut uses_text_color = false;
         let mut types_text = false;
+        let mut math_sign = false;
+        let mut dynamic_exits = 0u32;
         let mut tile_sensing = false;
         let mut assigns_player = false;
         let mut script_border = false;
@@ -142,6 +146,8 @@ impl World {
             font_ids.extend(startup.usage.fonts.iter().cloned());
             uses_text_color |= startup.usage.text_color;
             types_text |= startup.usage.type_text;
+            math_sign |= startup.usage.math_sign;
+            dynamic_exits = dynamic_exits.max(startup.usage.dynamic_exits);
             tile_sensing |= startup.usage.tile_sensing;
             assigns_player |= startup.usage.assigns_player;
             script_border |= startup.usage.script_border;
@@ -152,6 +158,8 @@ impl World {
             font_ids.extend(sprite.usage.fonts.iter().cloned());
             uses_text_color |= sprite.usage.text_color;
             types_text |= sprite.usage.type_text;
+            math_sign |= sprite.usage.math_sign;
+            dynamic_exits = dynamic_exits.max(sprite.usage.dynamic_exits);
             tile_sensing |= sprite.usage.tile_sensing;
             assigns_player |= sprite.usage.assigns_player;
         }
@@ -164,6 +172,8 @@ impl World {
                 font_ids.extend(script.usage.fonts.iter().cloned());
                 uses_text_color |= script.usage.text_color;
                 types_text |= script.usage.type_text;
+                math_sign |= script.usage.math_sign;
+                dynamic_exits = dynamic_exits.max(script.usage.dynamic_exits);
                 tile_sensing |= script.usage.tile_sensing;
                 assigns_player |= script.usage.assigns_player;
             }
@@ -290,6 +300,8 @@ impl World {
             font_fallback: fallback,
             shader_assets,
             types_text,
+            math_sign,
+            dynamic_exits,
         };
         let mut compiled = BTreeMap::new();
         for (id, original) in rooms {
@@ -458,7 +470,7 @@ fn read_room(
     };
     let background = setting("set_room_background", "color", "background");
     let background_image = setting("set_room_background_image", "image", "backgroundImage");
-    let script = source.map(|source| game.compile(&source.unit, store, Scope::Room)).transpose()?;
+    let script = source.map(|source| game.compile(&source.unit, store, Scope::Room, &format!("room:{id}"))).transpose()?;
     let mut exits = room["exits"].as_object().cloned().unwrap_or_default();
     if let Some(script) = &script {
         for (edge, exit) in &script.initial.exits {

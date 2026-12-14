@@ -1,3 +1,5 @@
+import {drawWeather} from './room-weather.js';
+
 const vertexSource = `
 struct Out {
   @builtin(position) position: vec4<f32>,
@@ -154,22 +156,53 @@ function writeUniforms(queue, slot, definition, data, width, height, tick, room)
 
 export function runShaderPipeline(owner, kind, source, shaders, passes, tick, size, room) {
   if (!passes?.length) return {};
+  const fallback=status=>{
+    const [width,height]=size??[source.width,source.height];
+    const rain=passes.filter(pass=>pass.shader==='preset:rain'&&Object.hasOwn(shaders??{},pass.shader));
+    if(!rain.length)return {status};
+    let layer=stages.get(owner);
+    if(!layer)stages.set(owner,layer={});
+    const surface=layer.rainFallback??=owner.ownerDocument.createElement('canvas');
+    if(surface.width!==width)surface.width=width;
+    if(surface.height!==height)surface.height=height;
+    const ctx=surface.getContext('2d');
+    ctx.clearRect(0,0,width,height);
+    ctx.imageSmoothingEnabled=false;
+    ctx.drawImage(source,0,0,width,height);
+    for(const pass of rain){
+      const words=Uint32Array.from(pass.uniforms??[]);
+      const floats=new Float32Array(words.buffer);
+      const parameters=shaders[pass.shader].parameters;
+      const get=(name,lane=0)=>{
+        const param=parameters.find(param=>param.name===name);
+        const value=param&&floats[param.offset/4+lane];
+        return Number.isFinite(value)?value:param?.defaults?.[lane];
+      };
+      const strength=Math.round(Math.min(100,Math.max(0,get('strength')??55)));
+      const tint=[0,1,2].map(lane=>Math.round(Math.min(1,Math.max(0,get('tint',lane)??0))*255));
+      const speed=get('speed')??1,angle=get('direction')??96;
+      const view=[room?.[0]??0,room?.[1]??0,width,height];
+      drawWeather(ctx,{kind:'rain',strength},view,Math.round(tick*Math.abs(speed)),
+        speed<0?angle+180:angle,`rgb(${tint.join(',')})`);
+    }
+    return {image:surface,...(rain.length<passes.length?{status}:{})};
+  };
   const gpu = getDevice();
-  if (!gpu.device) return {status:gpu.status};
+  if (!gpu.device) return fallback(gpu.status);
   const {device} = gpu;
   const pipeline = [];
   for (const pass of passes) {
     const definition = Object.hasOwn(shaders??{},pass.shader)?shaders[pass.shader]:null;
-    if (!definition) return {status:'Missing shader '+pass.shader};
+    if (!definition) return fallback('Missing shader '+pass.shader);
     const program = programFor(gpu,definition);
-    if (!program.pipeline) return {status:program.status};
+    if (!program.pipeline) return fallback(program.status);
     pipeline.push({definition,program,uniforms:pass.uniforms});
   }
   const [width,height] = size??[source.width,source.height];
   const scaling=width!==source.width||height!==source.height;
   if(scaling){
     const program=programFor(gpu,upscale);
-    if(!program.pipeline)return {status:program.status};
+    if(!program.pipeline)return fallback(program.status);
     pipeline.unshift({definition:upscale,program});
   }
   try {
@@ -191,6 +224,6 @@ export function runShaderPipeline(owner, kind, source, shaders, passes, tick, si
     device.queue.submit([encoder.finish()]);
     return {image:stage.surface.transferToImageBitmap()};
   } catch (error) {
-    return {status:error.message};
+    return fallback(error.message);
   }
 }

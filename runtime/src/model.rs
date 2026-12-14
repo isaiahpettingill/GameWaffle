@@ -42,7 +42,7 @@ pub enum Mode {
     Fluid,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Physics {
     pub mode: Mode,
@@ -277,6 +277,58 @@ pub struct Solid {
     pub physics: Physics,
 }
 
+/// Join flush stretches of fixed terrain so a moving collider cannot catch on
+/// the internal vertical faces. Keep the old slots for saved scene actor IDs.
+pub(crate) fn join_floor_colliders(solids: &mut [Solid]) {
+    let mut eligible = solids.iter().enumerate().filter_map(|(i, solid)| {
+        (solid.physics.mode == Mode::Static && solid.border == 0 && !solid.disabled
+            && solid.seam_gate.is_none()).then_some(i)
+    }).collect::<Vec<_>>();
+    eligible.sort_unstable_by(|&a, &b| {
+        let a = &solids[a];
+        let b = &solids[b];
+        a.y.total_cmp(&b.y).then(a.height.total_cmp(&b.height))
+            .then((a.x - a.width / 2.).total_cmp(&(b.x - b.width / 2.)))
+    });
+    let mut first: Option<usize> = None;
+    for next in eligible {
+        if let Some(i) = first {
+            let a = &solids[i];
+            let b = &solids[next];
+            let right = a.x + a.width / 2.;
+            let next_left = b.x - b.width / 2.;
+            if a.y == b.y && a.height == b.height && a.physics == b.physics
+                && (right - next_left).abs() <= f32::EPSILON
+            {
+                let left = a.x - a.width / 2.;
+                let right = b.x + b.width / 2.;
+                solids[i].x = (left + right) / 2.;
+                solids[i].width = right - left;
+                solids[next].disabled = true;
+                continue;
+            }
+        }
+        first = Some(next);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn joined_floors_remove_inner_faces_but_keep_actor_slots() {
+    let solid = |x, y| Solid {
+        x, y, width: 16., height: 16., border: 0, disabled: false, seam_gate: None,
+        physics: Physics { mode: Mode::Static, ..Physics::default() },
+    };
+    let mut solids = [solid(8., 24.), solid(-8., 24.), solid(24., 24.), solid(40., 24.),
+        solid(56., 24.), solid(56., 40.)];
+    solids[3].physics.friction = 0.9;
+    solids[4].seam_gate = Some(("open".into(), true));
+    join_floor_colliders(&mut solids);
+    assert_eq!((solids[1].x, solids[1].width), (8., 48.));
+    assert!(solids[0].disabled && solids[2].disabled);
+    assert!(solids[3..].iter().all(|solid| !solid.disabled));
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum View {
@@ -300,6 +352,41 @@ pub struct Exit {
 impl Exit {
     pub(crate) fn includes(&self, along: f32) -> bool {
         self.seam_span.is_none_or(|[_, start, end]| (start as f32..end as f32).contains(&along))
+    }
+}
+pub fn loop_offsets(axes: [bool; 2], width: f32, height: f32) -> impl Iterator<Item = [f32; 2]> {
+    (-1..=1).flat_map(move |y| (-1..=1).filter_map(move |x| {
+        ((x == 0 || axes[0]) && (y == 0 || axes[1])).then_some([x as f32 * width, y as f32 * height])
+    }))
+}
+
+impl Room {
+    pub(crate) fn loop_axes(&self, id: &str) -> [bool; 2] {
+        [["left", "right"], ["up", "down"]].map(|edges| edges.into_iter().all(|edge| {
+            self.exits.get(edge).is_some_and(|exit| {
+                exit.adjacent && exit.mode == "fixed" && exit.flag.is_none()
+                    && exit.targets.first().is_some_and(|target| target == id)
+            })
+        }))
+    }
+
+    pub(crate) fn loop_solids(&self, id: &str) -> impl Iterator<Item = Solid> + '_ {
+        let width = self.cols as f32 * self.size;
+        let height = self.height;
+        loop_offsets(self.loop_axes(id), width, height).filter(|offset| *offset != [0., 0.])
+            .flat_map(move |[dx, dy]| self.solids.iter().filter_map(move |solid| {
+                if solid.physics.mode != Mode::Static || solid.border != 0 || solid.seam_gate.is_some()
+                    || !(0. ..width).contains(&solid.x) || !(0. ..height).contains(&solid.y)
+                    || dx > 0. && solid.x - solid.width / 2. > self.size
+                    || dx < 0. && solid.x + solid.width / 2. < width - self.size
+                    || dy > 0. && solid.y - solid.height / 2. > self.size
+                    || dy < 0. && solid.y + solid.height / 2. < height - self.size
+                { return None; }
+                let mut solid = solid.clone();
+                solid.x += dx;
+                solid.y += dy;
+                Some(solid)
+            }))
     }
 }
 #[derive(Clone, Deserialize)]
@@ -469,7 +556,7 @@ impl Input {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ActorView<'a> {
     pub id: u32,
     #[serde(skip_serializing_if = "Option::is_none", rename = "cloneOf")]
@@ -506,7 +593,7 @@ pub struct SpriteShadow {
     pub opacity: u8,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ShadowView {
     #[serde(flatten)]
     pub style: SpriteShadow,
@@ -519,7 +606,7 @@ pub struct HealthBarStyle {
     pub track: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct HealthBarView {
     #[serde(flatten)]
     pub style: HealthBarStyle,
@@ -559,6 +646,8 @@ pub enum SoundCommand {
 #[serde(default, rename_all = "camelCase")]
 pub struct RoomSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_camera_entry: Option<[i8; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_distance: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader: Option<crate::RoomShader>,
@@ -590,6 +679,10 @@ pub struct RoomSettings {
     pub camera_height: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub border: Option<u8>,
+    #[serde(skip_serializing_if = "RoomSettings::no_exit_overrides")]
+    pub exit_overrides: [Option<String>; 4],
+    #[serde(skip_serializing_if = "RoomSettings::all_seamless")]
+    pub normal_exits: [bool; 4],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_sort: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -636,6 +729,14 @@ impl GameSettings {
 }
 
 impl RoomSettings {
+    fn all_seamless(exits: &[bool; 4]) -> bool {
+        !exits.iter().any(|mode| *mode)
+    }
+
+    fn no_exit_overrides(exits: &[Option<String>; 4]) -> bool {
+        exits.iter().all(Option::is_none)
+    }
+
     fn no_audio_restarts(restarts: &[u32; 2]) -> bool {
         *restarts == [0; 2]
     }
@@ -667,6 +768,7 @@ impl RoomSettings {
             })
             && self.camera_height.is_none_or(|height| (1..=4096).contains(&height))
             && self.border.is_none_or(|border| matches!(border, 0 | 1 | 3))
+            && self.exit_overrides.iter().flatten().all(|id| !id.is_empty() && id.len() <= 96)
             && self
                 .music
                 .iter()
@@ -808,6 +910,8 @@ pub struct Snapshot<'a> {
     pub particles: &'a [crate::particles::Batch],
     pub focus: Option<[f32; 2]>,
     pub viewport: [i32; 4],
+    #[serde(rename = "loopAxes")]
+    pub loop_axes: [bool; 2],
     pub dialog: Option<&'a str>,
     #[serde(rename = "dialogControls", skip_serializing_if = "Option::is_none")]
     pub dialog_controls: Option<&'a str>,
@@ -815,7 +919,7 @@ pub struct Snapshot<'a> {
     #[serde(rename = "hudFont", skip_serializing_if = "str::is_empty")]
     pub hud_font: &'a str,
     #[serde(rename = "hudText", skip_serializing_if = "BTreeMap::is_empty", serialize_with = "crate::frame::hud_text")]
-    pub hud_text: &'a BTreeMap<String, HudText>,
+    pub hud_text: BTreeMap<&'a str, &'a HudText>,
     #[serde(rename = "hudSprites", skip_serializing_if = "BTreeMap::is_empty")]
     pub hud_sprites: BTreeMap<&'a str, LayerSpriteView<'a>>,
     #[serde(rename = "backgroundSprites", skip_serializing_if = "BTreeMap::is_empty")]

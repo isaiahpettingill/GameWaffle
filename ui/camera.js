@@ -1,6 +1,6 @@
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 
-export function cameraView(config,room,atlas,_window,focus,zoom,cameraHeight=room.cameraHeight,showSeam=false){
+export function cameraView(config,room,atlas,_window,focus,zoom,cameraHeight=room.cameraHeight,showSeam=false,loopAxes=[],loopEntry=[]){
   const fitting=(pixels,min,max)=>{
     min=clamp(min??128,128,512);
     return clamp(Math.floor(pixels/Math.max(1,config.zoom??2)),min,clamp(max??512,min,512));
@@ -18,8 +18,8 @@ export function cameraView(config,room,atlas,_window,focus,zoom,cameraHeight=roo
     return clamp(Math.round(center)-half,-Math.min(half,before),limit-size+Math.min(size-half,after));
   };
   return {
-    x:origin(focus[0],width,extent[0],seam('left',2),seam('right',2)),
-    y:origin(focus[1],height,extent[1],seam('up',3),cameraHeight==null||cameraHeight===fullHeight?seam('down',3):0),
+    x:origin(focus[0],width,extent[0],loopAxes[0]?(loopEntry[0]===-1?0:width):seam('left',2),loopAxes[0]?(loopEntry[0]===1?0:width):seam('right',2)),
+    y:origin(focus[1],height,extent[1],loopAxes[1]?(loopEntry[1]===-1?0:height):seam('up',3),cameraHeight==null||cameraHeight===fullHeight?(loopAxes[1]?(loopEntry[1]===1?0:height):seam('down',3)):0),
     width,height,resolution,
   };
 }

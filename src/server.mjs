@@ -535,7 +535,8 @@ const server = createServer(async (req, res) => {
             const aliases=propertyAliases({...project.variables,...gameUnit?.declarations?.globals},
               {...project.flags,...gameUnit?.declarations?.flags},project.items);
             compileScript(unit,modules,(event,op,node)=>(events[event]??=[]).push({...labels.get(node),op:names[op]}),
-              {shaders:cartridge?.shaderDefinitions,tiles:project.tiles??{},collections:validateCollections(gameUnit?.collections),propertyAliases:aliases,gameScript:isGame,tileScript:isTile,roomScript:isRoom||isGame});
+              {shaders:cartridge?.shaderDefinitions,rooms:project.rooms,tiles:project.tiles??{},collections:validateCollections(gameUnit?.collections),propertyAliases:aliases,gameScript:isGame,tileScript:isTile,roomScript:isRoom||isGame,
+                staticOwner:isGame?'game':(isRoom?'room:':isTile?'tile:':'entity:')+id});
             return send(res,200,events);
           }
           return send(res,200,script);

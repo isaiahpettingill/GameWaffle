@@ -85,6 +85,7 @@ const ROOM_COMMANDS: &[&str] = &[
     "set_room_background_image",
     "set_camera_bottom_inset",
     "set_room_border",
+    "set_room_exit",
     "set_background_gradient",
     "set_gradient_axis",
     "set_gradient_stop",

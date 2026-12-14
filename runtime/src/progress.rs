@@ -123,6 +123,8 @@ struct Scene {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     hud_text: BTreeMap<String, HudText>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    game_hud_text: BTreeMap<String, HudText>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     background_sprites: BTreeMap<String, LayerSprite>,
     icons: BTreeMap<String, [i32; 2]>,
     bars: BTreeMap<String, [i32; 2]>,
@@ -382,6 +384,7 @@ impl Scene {
             shapes: runtime.shapes.clone(),
             hud_font: runtime.hud_font.clone(),
             hud_text: runtime.hud_text.clone(),
+            game_hud_text: runtime.game_hud_text.clone(),
             background_sprites: runtime.background_sprites.clone(),
             icons: runtime.icons.clone(),
             bars: runtime.bars.clone(),
@@ -391,7 +394,7 @@ impl Scene {
     }
 
     fn compatible(&self, runtime: &Runtime, room: &Room, run: Option<&room_style::RunRoom>, seed: u32) -> bool {
-        self.solids == room.solids.len()
+        self.solids == room.solids.len() + room.loop_solids(&self.room).count()
             && self.layout == room.layout_key
             && self.gates.len()
                 == room
@@ -434,8 +437,9 @@ impl Scene {
             || self.dialog.len() > 32
             || self.hud_font.len() > 64
             || self.hud_text.len() > 64
+            || self.game_hud_text.len() > 64
             || !valid_layer_sprites(&self.background_sprites)
-            || self.hud_text.iter().any(|(label, text)| {
+            || self.hud_text.iter().chain(&self.game_hud_text).any(|(label, text)| {
                 label.len() > 96
                     || text.value.len() > 4096
                     || text.typing.as_ref().is_some_and(|typing| {
@@ -549,6 +553,11 @@ impl Scene {
         runtime.camera_slot = self.camera_slot;
         runtime.camera_point = self.camera_point;
         runtime.room_settings = self.room_settings;
+        for exit in &mut runtime.room_settings.exit_overrides {
+            if exit.as_ref().is_some_and(|id| !runtime.game.rooms.contains_key(id)) {
+                *exit = None;
+            }
+        }
         runtime.apply_room_border();
         runtime.shapes = self.shapes;
         runtime.game_settings = self.game_settings;
@@ -560,6 +569,7 @@ impl Scene {
         runtime.dialog = self.dialog;
         runtime.hud_font = self.hud_font;
         runtime.hud_text = self.hud_text;
+        runtime.game_hud_text = self.game_hud_text;
         runtime.background_sprites = self.background_sprites;
         runtime.icons = self.icons;
         runtime.bars = self.bars;
@@ -792,6 +802,7 @@ struct RoomEdge {
     side: &'static str,
     offset: f32,
     adjacent: bool,
+    normal_override: bool,
     preview: Option<[f32; 2]>,
 }
 
@@ -848,7 +859,8 @@ impl Runtime {
     fn enter_instance(&mut self, id: &str, edge: Option<RoomEdge>, generated: Option<(room_style::RunRoom,room_style::Entry)>, inputs: &[Input; 4]) -> Result<(), String> {
         let adjacent = edge.as_ref().is_some_and(|edge| edge.adjacent);
         let entry = generated.as_ref().map(|(_, entry)| *entry);
-        let carry = entry.is_some() || (self.game.carry_players && id != self.room);
+        let normal_override = edge.as_ref().is_some_and(|edge| edge.normal_override);
+        let carry = entry.is_some() || (self.game.carry_players && (id != self.room || normal_override));
         let incoming: BTreeMap<_, _> = self.actors.values().filter_map(|actor| {
             let slot = actor.player?;
             let connected = self.connected_players & (1 << slot) != 0;
@@ -859,6 +871,16 @@ impl Runtime {
         if let Some((run, _)) = generated { self.load_instance(id, Some(run))?; }
         else { self.load(id)?; }
         let destination = &self.game.rooms[&self.room];
+        if let Some(edge) = &edge {
+            let [horizontal, vertical] = destination.loop_axes(&self.room);
+            self.room_settings.loop_camera_entry = match edge.side {
+                "right" if horizontal => Some([-1, 0]),
+                "left" if horizontal => Some([1, 0]),
+                "down" if vertical => Some([0, -1]),
+                "up" if vertical => Some([0, 1]),
+                _ => None,
+            };
+        }
         let width = destination.size * destination.cols as f32;
         let height = destination.height;
         for (slot, mut player) in incoming {
@@ -870,14 +892,29 @@ impl Runtime {
             if let Some(actor) = self.actors.values_mut().find(|actor| actor.player == Some(slot)) {
                 if adjacent {
                     let arrival = edge.as_ref().unwrap().arrival(player.xy, width, height, actor.collider_bounds);
-                    actor.teleport(&mut self.world, arrival);
+                    actor.p = arrival;
                     actor.velocity(&mut self.world, Vec2::from_array(player.velocity));
+                    if let Some(body) = actor.body {
+                        self.world.transform(body, arrival, player.angles[0]);
+                        self.world.body_mut(body).set_angvel(player.angles[1], true);
+                    }
                     if actor.sprite == player.sprite {
+                        // A second placement of the same player is an entry marker,
+                        // not a fresh character whose init should overwrite motion.
+                        self.pending_start.retain(|&id| id != actor.id);
+                        actor.variables.replace_from(variables(&player.locals)?);
+                        actor.standard_movement = player.standard_movement;
+                        actor.tick_gravity = player.tick_gravity;
+                        actor.physics.friction = player.physics.friction;
+                        if let Some(body) = actor.body {
+                            self.world.set_friction(body, player.physics.friction);
+                        }
                         actor.animation = player.animation;
                         actor.animation_start = player.animation_start;
                         actor.animation_once = player.animation_once;
                         actor.animation_finished = player.animation_finished;
                         actor.facing = player.facing;
+                        actor.aim = Vec2::from_array(player.aim);
                         actor.visual_flip_x = player.visual_flip_x;
                         actor.visual_flip_y = player.visual_flip_y;
                         actor.visual_rotation = player.visual_rotation;
@@ -896,7 +933,12 @@ impl Runtime {
                     entry_axis(player.xy[0], width, bounds[0], bounds[2], None),
                     entry_axis(player.xy[1], height, bounds[1], bounds[3], None),
                 ), |edge| edge.arrival(player.xy, width, height, bounds)) };
-                if matches!(entry, Some(room_style::Entry::Dungeon { .. })) { player.velocity = [0.; 2]; }
+                if normal_override {
+                    player.velocity = [0.; 2];
+                    player.angles[1] = 0.;
+                } else if matches!(entry, Some(room_style::Entry::Dungeon { .. })) {
+                    player.velocity = [0.; 2];
+                }
 
                 player.id = self.next;
                 player.spawn = arrival.to_array();
@@ -924,13 +966,33 @@ impl Runtime {
         Ok(())
     }
 
+    pub(super) fn active_exit<'a>(room: &'a model::Room, settings: &RoomSettings, edge: &str) -> Option<std::borrow::Cow<'a, model::Exit>> {
+        use std::borrow::Cow;
+        let authored = room.exits.get(edge);
+        let side = room_style::side_index(edge)?;
+        match &settings.exit_overrides[side] {
+            None => authored.map(Cow::Borrowed),
+            Some(target) => Some(Cow::Owned(model::Exit {
+                targets: vec![target.clone()],
+                mode: "fixed".into(),
+                flag: None,
+                when: true,
+                adjacent: !settings.normal_exits[side],
+                cross_through: true,
+                seam_span: authored.filter(|exit| !settings.normal_exits[side] && exit.targets.first() == Some(target))
+                    .and_then(|exit| exit.seam_span),
+            })),
+        }
+    }
+
     pub(super) fn cross_exit(&mut self, inputs: &[Input; 4]) -> Result<(), String> {
         let room = &self.game.rooms[&self.room];
-        if room.exits.is_empty() {
+        if room.exits.is_empty() && self.room_settings.exit_overrides.iter().all(Option::is_none) {
             return Ok(());
         }
         let old_width = room.size * room.cols as f32;
         let old_height = room.height;
+        let axes = room.loop_axes(&self.room);
         for actor in self.actors.values().filter(|a| a.player.is_some() && a.active()) {
             let input = inputs[actor.player.unwrap()];
             let [left, top, right, bottom] = actor.collider_bounds;
@@ -943,9 +1005,15 @@ impl Runtime {
                 ("down", x, y + bottom - old_height, height, input.down),
             ];
             for (edge, along, penetration, extent, pressed) in edges {
-                let Some(exit) = room.exits.get(edge) else { continue };
-                let preview = exit.adjacent && room.seams.contains_key(edge);
-                let hit = if preview || exit.cross_through || exit.seam_span.is_some() {
+                let Some(exit) = Self::active_exit(room, &self.room_settings, edge) else { continue };
+                let preview = exit.adjacent && room.seams.contains_key(edge)
+                    && matches!(exit, std::borrow::Cow::Borrowed(_));
+                let horizontal = matches!(edge, "left" | "right");
+                let seamless_loop = axes[usize::from(!horizontal)];
+                let hit = if seamless_loop {
+                    match edge { "left" => x < 0., "right" => x >= old_width,
+                        "up" => y < 0., _ => y >= old_height }
+                } else if preview || exit.cross_through || exit.seam_span.is_some() {
                     penetration >= 0.75 * extent
                 } else {
                     // Older cartridges can have a solid border across an exit.
@@ -967,8 +1035,23 @@ impl Runtime {
                     side: edge,
                     offset: exit.seam_span.map_or(0., |span| span[0] as f32),
                     adjacent: exit.adjacent,
+                    normal_override: !exit.adjacent && matches!(exit, std::borrow::Cow::Owned(_)),
                     preview: preview.then_some([old_width, old_height]),
                 };
+                if target == self.room && !arrival.normal_override {
+                    // A loop is a wrap, not a new room visit. Keep scripts and HUD state running.
+                    let id = actor.id;
+                    let position = if seamless_loop {
+                        if horizontal { Vec2::new(x.rem_euclid(old_width), y) }
+                        else { Vec2::new(x, y.rem_euclid(old_height)) }
+                    } else { arrival.arrival([x, y], old_width, old_height, actor.collider_bounds) };
+                    let actor = self.actors.get_mut(&id).expect("Crossing player is present");
+                    actor.wrap_position(&mut self.world, position);
+                    if seamless_loop && self.room_settings.loop_camera_entry.is_some_and(|entry| entry[usize::from(!horizontal)] != 0) {
+                        self.room_settings.loop_camera_entry = None;
+                    }
+                    return Ok(());
+                }
                 return self.enter_room(&target, Some(arrival), inputs);
             }
         }

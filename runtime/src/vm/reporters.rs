@@ -236,6 +236,16 @@ pub(super) fn evaluate(
                     .ok_or("Normal random integer result is not finite")?
             }
         }
+        40 => Value::Small(match a {
+            Value::Small(a) => a.signum(),
+            Value::Large(a) => match a.sign() {
+                num_bigint::Sign::Minus => -1,
+                num_bigint::Sign::NoSign => 0,
+                num_bigint::Sign::Plus => 1,
+            },
+            Value::Real(a) => i64::from(*a > 0.0) - i64::from(*a < 0.0),
+            _ => return Err("Sign requires a number"),
+        }),
         _ => unreachable!(),
     };
     m.registers[usize::from(dest)] = value;

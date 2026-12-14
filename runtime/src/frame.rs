@@ -55,7 +55,7 @@ pub(crate) fn inspect(runtime: &Runtime, id: u32) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn hud_text<S: Serializer>(
-    labels: &&BTreeMap<String, crate::HudText>,
+    labels: &BTreeMap<&str, &crate::HudText>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]

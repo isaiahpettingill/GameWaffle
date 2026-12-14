@@ -6,12 +6,83 @@ import {decodeFrame} from '../src/frame.mjs';
 import {pack} from '../src/pack.mjs';
 import {formatScript,parseScript} from '../src/wafflescript.mjs';
 import {Runtime,compile_aot_scripts,initSync} from '../web-built/runtime/runtime.js';
+import {projectStore} from '../src/project-store.mjs';
 
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
 const project={name:'Language runtime',start:'one',rooms:{one:{cols:16,rows:12,entities:[],layers:[]}}};
 const compile=source=>compileProject('demo',{project,scripts:new Map([['game',parseScript(source)]])});
 const run=compiled=>Runtime.from_cartridge(pack(compiled));
 const globals=runtime=>decodeCbor(runtime.inspect_actor(0)).globals;
+const counterModule=`proc add(line: string)
+  change static.calls by 1
+  static_string.last_line = line
+  static_bool.started = true
+  change static_real.elapsed by 0.5
+end
+def calls()
+  return static.calls
+end
+def latest()
+  return static_string.last_line
+end
+def started()
+  return static_bool.started
+end
+def elapsed()
+  return static_real.elapsed
+end
+`;
+const baseStore=await projectStore('demo');
+const moduleStore={...baseStore,read:(path,encoding)=>/^scripts\/modules\/(intro|other)\.ws$/.test(path)
+  ? Promise.resolve(encoding?counterModule:Buffer.from(counterModule)) : baseStore.read(path,encoding)};
+const staticGame=parseScript(`use intro
+use other
+on init
+  static.calls = 7
+  intro.add("first")
+  other.add("separate")
+end
+on tick
+  global.game_calls = static.calls
+  global.other_calls = other.calls()
+end
+`);
+const staticRoom=parseScript(`use intro
+on tick
+  change static.calls by 1
+  static_string.last_line = "from room"
+  intro.add(static_string.last_line)
+  global.room_calls = static.calls
+  global.calls = intro.calls()
+  global_string.line = intro.latest()
+  global_bool.started = intro.started()
+  global_real.elapsed = intro.elapsed()
+end
+`);
+assert.deepEqual(parseScript(formatScript(staticRoom)),staticRoom);
+const staticCart=await compileProject('demo',{project,store:moduleStore,scripts:new Map([['game',staticGame],['room:one',staticRoom]])});
+const staticRun=run(staticCart);
+try{
+  staticRun.advance_buttons(0,1);
+  const once=globals(staticRun);
+  assert.equal(once.calls,'2');
+  assert.equal(once.game_calls,'7');
+  assert.equal(once.room_calls,'1');
+  assert.equal(once.other_calls,'1');
+  assert.equal(once['text.line'],'from room');
+  assert.equal(once['bool.started'],'1');
+  assert.equal(once['real.elapsed'],'1');
+  const save=staticRun.save_game();
+  staticRun.advance_buttons(0,1);
+  assert.equal(globals(staticRun).calls,'3');
+  assert.equal(globals(staticRun).room_calls,'2');
+  staticRun.load_game(save);
+  assert.deepEqual(globals(staticRun),once);
+  staticRun.reset();
+  staticRun.advance_buttons(0,1);
+  assert.deepEqual(globals(staticRun),once);
+}finally{staticRun.free();}
+console.log('Passed typed static variables shared by module callers and isolated by script');
 const source=`enum State { Idle, Moving(integer, real, boolean) }
 bitflags Traits { Visible, Jumping, Moving }
 on tick

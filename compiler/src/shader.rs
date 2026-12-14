@@ -194,6 +194,7 @@ fn parameter_defaults(descriptor: &mut Map<String, Value>, graph: &Value) -> Res
                 value.clone()
             }
             Some("color_parameter") => {
+                parameter["color"] = true.into();
                 let hex = value
                     .as_str()
                     .filter(|color| {
@@ -245,7 +246,7 @@ mod tests {
         let project = json!({"name":"Shader test"});
         let game = GameDeclarations::load(&project, &store).unwrap();
         let script = parse_script("on init\n apply_shaders\n shader(\"preset:tint\", strength: 30)\n shader(\"preset:scanlines\")\n end\nend").unwrap();
-        let compiled = game.compile(&script, &store, Scope::Room).unwrap();
+        let compiled = game.compile(&script, &store, Scope::Room, "room:test").unwrap();
         let program = &compiled.events["init"];
         assert_eq!(compiled.usage.shader_assets.len(), 2);
         assert_eq!(program.names, ["preset:tint", "preset:scanlines"]);

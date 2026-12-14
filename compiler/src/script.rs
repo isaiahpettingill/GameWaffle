@@ -885,6 +885,10 @@ fn is_scope(scope: &str) -> bool {
             | "global_bool"
             | "local_string"
             | "global_string"
+            | "static"
+            | "static_real"
+            | "static_bool"
+            | "static_string"
     )
 }
 

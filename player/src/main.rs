@@ -2,7 +2,8 @@ mod update;
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(player) = std::env::current_exe()
+    let playtest = std::env::args_os().skip(1).any(|arg| arg == "--playtest");
+    if !playtest && let Some(player) = std::env::current_exe()
         .ok()
         .and_then(|exe| update::installed_player(&exe))
     {
@@ -13,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut path = None;
     let mut verify = false;
+    let mut room = None;
     let mut touch = false;
     let mut network = None;
     let mut online = false;
@@ -37,7 +39,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             network = Some((address, guests));
             continue;
         }
-        if arg == "--online" {
+        if arg == "--playtest" {
+            continue;
+        } else if arg == "--room" {
+            room = Some(args.next().ok_or("Supply a room name")?.into_string().map_err(|_| "Invalid room name")?);
+        } else if arg == "--online" {
             online = true;
         } else if arg == "--verify" {
             verify = true;
@@ -46,8 +52,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if path.is_none() {
             path = Some(PathBuf::from(arg));
         } else {
-            return Err("Usage: gamewaffle-player [--online] [--verify] [--touch] [cartridge.waffle]".into());
+            return Err("Usage: gamewaffle-player [--online] [--verify] [--touch] [--playtest [--room ROOM]] [cartridge.waffle]".into());
         }
+    }
+    if playtest {
+        if online || network.is_some() || touch {
+            return Err("Playtest cannot be combined with online, LAN, or touch shortcuts".into());
+        }
+        return main::run_playtest(path.ok_or("Supply a cartridge for playtest")?, room, verify);
+    } else if room.is_some() {
+        return Err("--room requires --playtest".into());
     }
     if path.is_none() {
         if let Ok(exe) = std::env::current_exe() {

@@ -1,5 +1,6 @@
 import * as Blockly from 'blockly/core';
 import {readValue,slot} from './logic-blocks.js';
+import {ColorPicker} from './block-picker.js';
 
 const parameterNames = parameter => Array.from({length:parameter.lanes},(_,index)=>
   'param:'+parameter.name+':'+index);
@@ -10,13 +11,59 @@ const presetLabels={
   spacing:'Spacing (px)', radius:'Radius (%)',
 };
 const labelFor=(shader,parameter,lane)=>{
+  if(parameter.color)return ['Red','Green','Blue','Alpha'][lane];
   if(shader.startsWith('preset:')){
-    if(parameter.name==='tint')return ['Tint red (0–1)','Green','Blue'][lane];
     if(Object.hasOwn(presetLabels,parameter.name))return presetLabels[parameter.name];
   }
   return parameter.name+(parameter.lanes===1?'':' '+['X','Y','Z','W'][lane]);
 };
 const defaultShadow=value=>({type:'waffle_integer',fields:{value}});
+
+class ShaderColorField extends ColorPicker {
+  constructor(block,keys,label){
+    super('#000000');
+    this.SERIALIZABLE=false;
+    this.block=block;
+    this.keys=keys.slice(0,3);
+    this.colorLabel=label;
+  }
+  getDisplayText_(){return this.getValue()?'Choose color…':'RGB expressions';}
+  literals(){
+    return this.keys.map(key=>{
+      const child=this.block.getInputTargetBlock(key);
+      return ['waffle_real','waffle_integer','waffle_whole'].includes(child?.type)?child:null;
+    });
+  }
+  refresh(){
+    const literals=this.literals();
+    const hex=literals.every(Boolean)?'#'+literals.map(child=>
+      Math.round(Math.min(1,Math.max(0,Number(child.getFieldValue('value'))))*255).toString(16).padStart(2,'0')
+    ).join(''):'';
+    this.setValue(hex,false);
+  }
+  showEditor_(){
+    this.refresh();
+    if(this.getValue())super.showEditor_();
+  }
+  applyColor(hex){
+    const literals=this.literals();
+    if(!literals.every(Boolean))return;
+    const previous=Blockly.Events.getGroup();
+    if(!previous)Blockly.Events.setGroup(true);
+    try{
+      for(const [index,child] of literals.entries()){
+        const value=parseInt(hex.slice(1+index*2,3+index*2),16)/255;
+        if(child.type==='waffle_whole'&&!Number.isInteger(value)){
+          const connection=child.outputConnection.targetConnection;
+          child.dispose(false);
+          const real=Blockly.serialization.blocks.append({type:'waffle_real',fields:{value}},this.block.workspace);
+          connection.connect(real.outputConnection);
+        }else child.setFieldValue(value,'value');
+      }
+      this.refresh();
+    }finally{Blockly.Events.setGroup(previous);}
+  }
+}
 
 export function registerShaderBlocks(registry, menu) {
   for(const op of ['apply_shaders','apply_background_shaders'])Blockly.Blocks['waffle_'+op] = {init(){
@@ -41,6 +88,7 @@ export function registerShaderBlocks(registry, menu) {
       return value;
     });
     this.configureShader(this.getFieldValue('shader'));
+    this.setOnChange(event=>{if(!event.isUiEvent)this.refreshShaderColors();});
   },
   configureShader(value){
     const definition=registry(this).shaders?.[value], declared=parameters(definition);
@@ -48,6 +96,7 @@ export function registerShaderBlocks(registry, menu) {
     const sameShader=value===this.shaderId;
     if(sameShader&&shape===this.shaderShape)return;
     this.shaderId=value;this.shaderShape=shape;
+    this.shaderColors=[];
     const attached=new Map();
     for(const input of [...this.inputList]){
       if(!input.name.startsWith('param:'))continue;
@@ -58,7 +107,14 @@ export function registerShaderBlocks(registry, menu) {
       this.removeInput(input.name);
     }
     for(const parameter of declared){
-      for(const [index,key] of parameterNames(parameter).entries()){
+      const keys=parameterNames(parameter);
+      if(parameter.color&&keys.length>=3){
+        const label=parameter.name==='tint'?'Tint':parameter.name.replaceAll('_',' ');
+        const field=new ShaderColorField(this,keys,label+' color');
+        this.shaderColors.push(field);
+        this.appendDummyInput('param:'+parameter.name+':color').appendField(label).appendField(field);
+      }
+      for(const [index,key] of keys.entries()){
         const input=this.appendValueInput(key).setCheck('WaffleValue');
         input.appendField(labelFor(value,parameter,index));
         const previous=attached.get(key);
@@ -68,8 +124,10 @@ export function registerShaderBlocks(registry, menu) {
         if(previous?.connection)input.connection.connect(previous.connection);
       }
     }
-    this.setTooltip('Use the starting values, edit a number, or plug in an expression. Direction is 0° right and 90° down. Speed 1× is normal. Tint channels run from 0 to 1.');
+    this.refreshShaderColors();
+    this.setTooltip('Edit a number or plug in an expression. Color pickers set literal RGB channels; color channels and alpha run from 0 to 1.');
   },
+  refreshShaderColors(){this.shaderColors?.forEach(field=>field.refresh());},
   saveExtraState(){return {shader:this.getFieldValue('shader')};},
   loadExtraState(state){this.configureShader(state.shader);}
   };
@@ -81,7 +139,11 @@ export function encodeShaderPipeline(block, registry, encodeValue=slot) {
     for(const parameter of parameters(registry?.[pass.shader])){
       parameterNames(parameter).forEach((key,index)=>{
         const value=pass.parameters?.[parameter.name]?.[index];
-        if(value!==undefined)inputs[key]=encodeValue(value);
+        if(value!==undefined){
+          const encoded=encodeValue(value);
+          if(parameter.color&&encoded.shadow?.type==='waffle_whole')encoded.shadow.type='waffle_integer';
+          inputs[key]=encoded;
+        }
       });
     }
     return {type:'waffle_shader_pass',fields:{shader:pass.shader},extraState:{shader:pass.shader},inputs,

@@ -121,7 +121,11 @@ impl<'a> Parser<'a> {
             }
             "-" => {
                 self.cursor += 1;
-                self.number(true)
+                if self.peek().is_some_and(|token| token.kind == Kind::Number) {
+                    self.number(true)
+                } else {
+                    Ok(json!({"calc":"negate","left":self.expression(10, depth)?}))
+                }
             }
             "none" => {
                 self.cursor += 1;
@@ -209,7 +213,8 @@ impl<'a> Parser<'a> {
         };
         let result = match first.as_str() {
             "local" | "global" | "flag" | "local_real" | "global_real" | "local_bool"
-            | "global_bool" | "local_string" | "global_string" => json!({"scope":first,"get":name}),
+            | "global_bool" | "local_string" | "global_string" | "static" | "static_real"
+            | "static_bool" | "static_string" => json!({"scope":first,"get":name}),
             "const" => json!({"constant":name}),
             "contact" if name == "entity" => json!({"contact":true}),
             "each" if name == "entity" => json!({"selectedEntity":true}),

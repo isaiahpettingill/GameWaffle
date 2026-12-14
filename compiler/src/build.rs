@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 41;
+pub const RUNTIME_ABI: u32 = 44;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -310,7 +310,7 @@ fn assemble(
     };
     let card = Card {
         name: &game.name,
-        runtime_abi: if world.types_text { RUNTIME_ABI } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
+        runtime_abi: if world.dynamic_exits != 0 { world.dynamic_exits } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
         shareable: project["shareable"] != false,
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),

@@ -6,8 +6,7 @@ const colors={
   wind:'#e3f0ff',
 };
 
-export function drawWeather(ctx,shader,view,tick,direction) {
-  const color=colors[shader.kind];
+export function drawWeather(ctx,shader,view,tick,direction,color=colors[shader.kind]) {
   if(!color||!shader.strength)return;
   const segments=weather_segments(shader.kind,new Int32Array(view),tick??0,direction,shader.strength);
   const paths=[];

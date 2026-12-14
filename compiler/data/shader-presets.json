@@ -68,7 +68,8 @@
           0,
           0,
           0
-        ]
+        ],
+        "color": true
       }
     ]
   },
@@ -150,7 +151,8 @@
           0,
           0,
           0
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",
@@ -241,7 +243,8 @@
           0,
           0,
           0
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",
@@ -323,7 +326,8 @@
           0,
           0,
           0
-        ]
+        ],
+        "color": true
       },
       {
         "name": "radius",
@@ -513,7 +517,8 @@
           0.77,
           0.83,
           0.89
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",
@@ -605,7 +610,8 @@
           1,
           0.88,
           0.66
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",
@@ -687,7 +693,8 @@
           1,
           0.84,
           0.69
-        ]
+        ],
+        "color": true
       }
     ]
   },
@@ -779,7 +786,8 @@
           0.93,
           0.96,
           1
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",
@@ -880,7 +888,8 @@
           0.64,
           0.82,
           1
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",
@@ -971,7 +980,8 @@
           0.89,
           0.91,
           0.96
-        ]
+        ],
+        "color": true
       },
       {
         "name": "direction",

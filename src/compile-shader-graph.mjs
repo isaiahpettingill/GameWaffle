@@ -48,7 +48,8 @@ function compileSource(source){
 export async function compileShaderGraph(graph,{preview=false}={}) {
   const {source,previewSource,defaults}=shaderSource(graph);
   const result=await compileShader(await compileSource(source));
+  const colors=new Set(graph.nodes.filter(node=>node.kind==='color_parameter').map(node=>node.name));
   const parameters=result.parameters.map(parameter=>Object.hasOwn(defaults,parameter.name)
-    ? {...parameter,defaults:defaults[parameter.name]}:parameter);
+    ? {...parameter,defaults:defaults[parameter.name],...(colors.has(parameter.name)?{color:true}:{})}:parameter);
   return {...result,parameters,...(preview?{previewSource}:{})};
 }

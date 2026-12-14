@@ -392,14 +392,14 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       allShaders[id]={...definition,title:shader.title??id};
     }catch(error){throw Error('Shader '+(shader.title??id)+': '+error.message);}
   }
-  const registry={pixelUnits,shaders:allShaders,tiles:project.tiles??{},fonts:{...project.bitfonts,builtin:true},controls,menus,events,sounds:project.audio??{},roomScript:false,
+  const registry={pixelUnits,rooms:project.rooms,shaders:allShaders,tiles:project.tiles??{},fonts:{...project.bitfonts,builtin:true},controls,menus,events,sounds:project.audio??{},roomScript:false,
     sprites:project.sprites??{},flags:flagValues,constants:gameUnit?.constants,collections,items:project.items??{},
     propertyAliases:propertyAliases({...project.variables,...declarations?.globals},flagValues,project.items),text:localization.tables[localization.locale]??{}};
   if(changedModule){
     const modules=await loadModules({imports:[changedModule]},read);
-    compileScript(modules[changedModule],modules,undefined,{...registry,moduleScript:true});
+    compileScript(modules[changedModule],modules,undefined,{...registry,moduleScript:true,staticOwner:'module:'+changedModule});
   }
-  const gameScript=gameUnit?compileScript(gameUnit,await loadModules(gameUnit,read),undefined,{...registry,gameScript:true,roomScript:true}):null;
+  const gameScript=gameUnit?compileScript(gameUnit,await loadModules(gameUnit,read),undefined,{...registry,gameScript:true,roomScript:true,staticOwner:'game'}):null;
   const frames = new Map(), sources = new Map();
   async function source(file, asSheet=false) {
     const sheet=asSheet?project.assetInfo?.[file]?.sheet:undefined;
@@ -414,7 +414,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi41?41:script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi44?44:script?.requiresAbi43?43:script?.requiresAbi42?42:script?.requiresAbi41?41:script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   let runtimeAbi=Math.max(defaultTextColor?40:displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
@@ -452,7 +452,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     clips.default=clip(firstRow?all.slice(0,firstRow.to+1):all,0);
     for (const tag of ase.tags) clips[tag.name]=clip(tagFrames(tag).map(i=>all[i]),tag.repeat);
     const unit=scripts.get(id)??(asset.script?(await readScriptFile(read,asset.script)).unit:null);
-    const script=unit?compileScript(unit,await loadModules(unit,read),undefined,registry):compileScript(initialScript(asset));
+    const script=unit?compileScript(unit,await loadModules(unit,read),undefined,{...registry,staticOwner:'entity:'+id}):compileScript(initialScript(asset));
     const sprite=placementProperties(asset,script.definition);
     entityTypes.set(id,sprite);
     if(sprite.gravityMode!=null && !['room','script'].includes(sprite.gravityMode))throw Error('Invalid gravity control for '+id);
@@ -535,7 +535,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(!inert)compiled.physics=compilePhysics(tile.physics??{},mode,id);
       continue;
     }
-    const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true,inertTile:inert});
+    const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true,inertTile:inert,staticOwner:'tile:'+id});
     if(colliderMass&&script.scriptGravity)throw Error(`${id}: apply_gravity is not supported on tiles.`);
     const variantPhysics=inert?undefined:compilePhysics({...tile.physics,...script.initPhysics},mode,id);
     assignsPlayer||=script.assignsPlayer;
@@ -617,7 +617,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     key(id, 'room');
     const unit=scripts.get('room:'+id)??(await readRoomScriptFile(id,room,read)).unit;
     if(unit){
-      const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,roomScript:true});
+      const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,roomScript:true,staticOwner:'room:'+id});
       assignsPlayer||=script.assignsPlayer;
       roomScripts.set(id,{unit,script});
       for(const target of script.hudSprites)hudSprites.add(target);

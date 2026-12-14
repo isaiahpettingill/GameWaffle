@@ -27,7 +27,7 @@ export const shaderPresets=Object.fromEntries(presets.map(([id,strength,tint,spa
       // These presets have a nonzero heading and did not previously use offset 24.
       ...(directions[id]?[{...scalar('has_direction',24,1),hidden:true}]:[]),
       ...(speed==null?[]:[scalar('speed',28,speed)]),
-      ...(tint? [vector('tint',32,tint)]:[]),
+      ...(tint? [{...vector('tint',32,tint),color:true}]:[]),
       ...(Object.hasOwn(directions,id)?[scalar('direction',44,directions[id])]:radius==null?[]:[scalar('radius',44,radius)]),
     ],
   },

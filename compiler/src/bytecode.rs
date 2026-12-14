@@ -150,14 +150,14 @@ pub(crate) fn command_fields(name: &str) -> Option<&'static [Field]> {
 fn scopes(name: &str) -> Result<(u8, Type, &'static str)> {
     match name {
         "local" => Ok((0, Type::Integer, "")),
-        "global" => Ok((1, Type::Integer, "")),
+        "global" | "static" => Ok((1, Type::Integer, "")),
         "flag" => Ok((2, Type::Boolean, "")),
         "local_real" => Ok((9, Type::Real, "real.")),
-        "global_real" => Ok((10, Type::Real, "real.")),
+        "global_real" | "static_real" => Ok((10, Type::Real, "real.")),
         "local_bool" => Ok((11, Type::Boolean, "bool.")),
-        "global_bool" => Ok((12, Type::Boolean, "bool.")),
+        "global_bool" | "static_bool" => Ok((12, Type::Boolean, "bool.")),
         "local_string" => Ok((13, Type::String, "text.")),
-        "global_string" => Ok((14, Type::String, "text.")),
+        "global_string" | "static_string" => Ok((14, Type::String, "text.")),
         _ => Err(format!("Unknown variable scope: {name}")),
     }
 }
@@ -199,6 +199,8 @@ pub struct Usage {
     pub fonts: BTreeSet<String>,
     pub text_color: bool,
     pub type_text: bool,
+    pub math_sign: bool,
+    pub dynamic_exits: u32,
     pub shader_presets: BTreeSet<String>,
     pub shader_assets: BTreeSet<String>,
     pub assigns_player: bool,
@@ -217,6 +219,8 @@ impl Usage {
         self.fonts.extend(other.fonts);
         self.text_color |= other.text_color;
         self.type_text |= other.type_text;
+        self.math_sign |= other.math_sign;
+        self.dynamic_exits = self.dynamic_exits.max(other.dynamic_exits);
         self.shader_presets.extend(other.shader_presets);
         self.shader_assets.extend(other.shader_assets);
         self.assigns_player |= other.assigns_player;
@@ -254,7 +258,10 @@ impl Usage {
                 self.text_color |= op == "set_text_color";
                 self.script_jump |= matches!(op, "jump" | "jump_force");
                 self.script_gravity |= op == "apply_gravity";
-                self.script_border |= op == "set_room_border";
+                self.script_border |= matches!(op, "set_room_border" | "set_room_exit");
+                if op == "set_room_exit" {
+                    self.dynamic_exits = self.dynamic_exits.max(if exit_mode(row) { 44 } else { 43 });
+                }
                 return;
             }
         };
@@ -264,11 +271,16 @@ impl Usage {
     }
 }
 
+fn exit_mode(row: &Value) -> bool {
+    !row["seamless"].is_null() && row["seamless"].as_bool() != Some(true)
+}
+
 struct Emitter<'a> {
     program: Program,
     usage: Usage,
     unit: &'a Value,
     modules: &'a Object,
+    static_owner: &'a str,
     parameters: HashMap<String, Rc<Argument<'a>>>,
     active: Vec<usize>,
     stack: u8,
@@ -347,6 +359,7 @@ pub fn compile_with_scope(
         ScriptRegistry {
             pixel_units,
             scope,
+            static_owner: "script",
             schema: &schema,
             aliases: &aliases,
             global_constants: &empty,
@@ -361,6 +374,7 @@ pub fn compile_with_scope(
 pub struct ScriptRegistry<'a> {
     pub pixel_units: bool,
     pub scope: Option<Scope>,
+    pub static_owner: &'a str,
     pub schema: &'a Schema,
     pub aliases: &'a Aliases,
     pub global_constants: &'a Object,
@@ -378,6 +392,7 @@ pub fn compile_for_project(
     let ScriptRegistry {
         pixel_units,
         scope,
+        static_owner,
         schema,
         aliases,
         global_constants,
@@ -395,6 +410,7 @@ pub fn compile_for_project(
         usage: Usage::default(),
         unit: script,
         modules,
+        static_owner,
         parameters: HashMap::new(),
         active: Vec::new(),
         stack: 0,
@@ -796,8 +812,8 @@ impl<'a> Emitter<'a> {
             return self.argument(name, &argument, target, depth);
         }
         if let Some(name) = text(value, "get") {
-            let (scope, ty, prefix) = scopes(text(value, "scope").unwrap_or_default())?;
-            let name = self.named(&format!("{prefix}{name}"));
+            let (scope, ty, name) = self.variable(text(value, "scope").unwrap_or_default(), name)?;
+            let name = self.named(&name);
             self.load(target, scope, name);
             return Ok(ty);
         }
@@ -878,6 +894,7 @@ impl<'a> Emitter<'a> {
         {
             let inferred = self.typed_arguments(name, args, params, target, depth, usize::MAX)?;
             self.usage.tile_sensing |= namespace == "tile";
+            self.usage.math_sign |= name == "math.sign";
             self.bytes(&[REPORTER, target, code]);
             for offset in 0..3 {
                 self.word(u16::from(if offset < params.len() {
@@ -1044,6 +1061,9 @@ impl<'a> Emitter<'a> {
         target: u8,
         depth: u8,
     ) -> Result<Type> {
+        if operation == "negate" {
+            return self.calculate("multiply", lhs, &Value::from(-1), target, depth);
+        }
         if index(&instructions().operations, operation).is_none() {
             return Err(format!("Unknown operation: {operation}"));
         }
@@ -1245,10 +1265,21 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    fn variable(&self, scope: &str, name: &str) -> Result<(u8, Type, String)> {
+        let (code, ty, prefix) = scopes(scope)?;
+        let name = if scope == "static" || scope.starts_with("static_") {
+            let owner = self.modules.iter().find(|(_, unit)| std::ptr::eq(*unit, self.unit))
+                .map_or_else(|| std::borrow::Cow::Borrowed(self.static_owner),
+                    |(id, _)| std::borrow::Cow::Owned(format!("module:{id}")));
+            format!("{prefix}@static.{}:{owner}:{name}", owner.len())
+        } else { format!("{prefix}{name}") };
+        Ok((code, ty, name))
+    }
+
     fn assignment(&mut self, row: &Value, op: &str, depth: u8) -> Result<()> {
         let name = text(row, "name").ok_or("Expected a variable name")?;
         let scope = text(row, "scope").unwrap_or_default();
-        let (code, ty, prefix) = scopes(scope)?;
+        let (code, ty, storage) = self.variable(scope, name)?;
         let default = ty.default_value();
         let mut value = row.get("value").unwrap_or(&default);
         let changed;
@@ -1266,7 +1297,7 @@ impl<'a> Emitter<'a> {
             ));
         }
         self.coerce(actual, ty, &format!("Variable {name}"), 0)?;
-        let id = self.named(&format!("{prefix}{name}"));
+        let id = self.named(&storage);
         self.bytes(&[STORE, code]);
         self.word(id);
         self.bytes(&[0]);
@@ -1635,6 +1666,12 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
 
+        let fields = if op == "set_room_exit" && !exit_mode(row) {
+            &command.fields[..2]
+        } else {
+            &command.fields[..]
+        };
+        let opcode = if op == "set_room_exit" && exit_mode(row) { 169 } else { opcode };
         let message = instructions().message_inputs.get(op);
         let dynamic = message.is_some_and(|key| {
             let value = row
@@ -1647,7 +1684,7 @@ impl<'a> Emitter<'a> {
         });
         let collection_type = self.collection_command(row, op)?;
         let mut operands = Vec::with_capacity(command.fields.len());
-        for (index, field) in command.fields.iter().enumerate() {
+        for (index, field) in fields.iter().enumerate() {
             let provided = row.get(&field.name);
             if provided.is_some_and(Value::is_null) && !field.optional {
                 return Err(format!("None requires an optional input: {}", field.name));
@@ -1869,6 +1906,55 @@ mod tests {
             .unwrap()
             .remove("tick")
             .unwrap()
+    }
+
+    #[test]
+    fn room_exit_mode_uses_compatible_bytecode_for_the_seamless_default() {
+        let default = tick("on tick\n set_room_exit(\"right\", \"stage\")\nend");
+        let seamless = tick("on tick\n set_room_exit(\"right\", \"stage\", true)\nend");
+        let normal = tick("on tick\n set_room_exit(\"right\", \"stage\", false)\nend");
+        assert_eq!(default.code, [168, 0, 0, 1, 0]);
+        assert_eq!(default.code, seamless.code);
+        assert!(normal.code.ends_with(&[169, 0, 0, 1, 0, 2, 0]));
+    }
+
+    #[test]
+    fn compiles_unary_minus_using_existing_multiplication() {
+        let source = "on tick\n global_real.a = -(0.25)\n global.b = -global.count * 2\nend";
+        let parsed = parse_script(source).unwrap();
+        let formatted = crate::format::format_script(&parsed).unwrap();
+        assert_eq!(parse_script(&formatted).unwrap(), parsed);
+        let program = tick(source);
+        assert!(program.code.windows(5).any(|op| op == [13, 0, 2, 0, 1]));
+        assert!(program.integers.contains(&-1));
+        assert_eq!(program.reals, ["0.25"]);
+    }
+
+    #[test]
+    fn links_static_variables_to_the_defining_module() {
+        let script = parse_script(
+            "use first\nuse second\non tick\nstatic.count = 5\nfirst.bump()\nsecond.bump()\nend",
+        ).unwrap();
+        let module = parse_script("proc bump()\nchange static.count by 1\nend").unwrap();
+        let modules = Map::from_iter([("first".into(), module.clone()), ("second".into(), module)]);
+        let events = compile_linked_events(&script, &modules, false).unwrap();
+        assert_eq!(events["tick"].names, [
+            "@static.6:script:count", "@static.12:module:first:count", "@static.13:module:second:count",
+        ]);
+    }
+
+    #[test]
+    fn compiles_sign_reporter_for_integers_and_reals() {
+        let program = tick("on tick\n global.a = math.sign(42)\n global.b = math.sign(0.25)\nend");
+        assert_eq!(
+            program.code.windows(3).filter(|bytes| *bytes == [REPORTER, 0, 40]).count(),
+            2,
+        );
+        assert_eq!(program.integers, [42]);
+        assert_eq!(program.reals, ["0.25"]);
+
+        let invalid = parse_script("on tick\n global.a = math.sign(true)\nend").unwrap();
+        assert!(compile_events(&invalid, false).is_err());
     }
 
     #[test]

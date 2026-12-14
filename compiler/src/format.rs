@@ -147,6 +147,9 @@ fn expression(value: &Value) -> Result<String> {
     if op == "bit_not" {
         return Ok(format!("~({left})"));
     }
+    if op == "negate" {
+        return Ok(format!("-({left})"));
+    }
     if matches!(
         op,
         "abs"
@@ -480,9 +483,11 @@ impl Formatter<'_> {
                     let inputs = fields
                         .iter()
                         .filter(|field| {
-                            field.name != "playback"
+                            (field.name != "playback"
                                 || !matches!(op, "set_room_music" | "set_room_ambience")
-                                || row["playback"] == "restart"
+                                || row["playback"] == "restart")
+                                && (op != "set_room_exit" || field.name != "seamless"
+                                    || (!row["seamless"].is_null() && row["seamless"] != true))
                         })
                         .map(|field| {
                             let fallback = if field.optional {

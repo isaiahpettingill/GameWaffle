@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct References {
+    pub rooms: BTreeSet<String>,
     pub sprites: BTreeSet<String>,
     pub tiles: BTreeSet<String>,
     pub fonts: BTreeSet<String>,
@@ -158,6 +159,7 @@ pub fn scope(op: &str, scope: Option<Scope>) -> Result<()> {
             | "set_background_image_transform"
             | "set_camera_bottom_inset"
             | "set_room_border"
+            | "set_room_exit"
             | "set_room_depth_sort"
             | "set_room_music"
             | "set_room_ambience"
@@ -241,6 +243,7 @@ pub fn command(op: &str, row: &Value, references: Option<&References>) -> Result
         }
     };
     match op {
+        "set_room_exit" => lookup("room", "", &catalog.rooms, true, "Choose a destination room"),
         "give" | "take" | "place_item" => {
             lookup("item", "coin", &catalog.items, false, "Register the item")
         }

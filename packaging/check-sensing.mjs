@@ -6,7 +6,7 @@ import {compileProject} from '../src/compiler.mjs';
 import {compileScript} from '../src/script.mjs';
 import {pack} from '../src/pack.mjs';
 import {reporters} from '../src/schema.mjs';
-import {formatScript,parseScript} from '../src/wafflescript.mjs';
+import {formatScript,parseScript,formatScriptValue,parseScriptValue} from '../src/wafflescript.mjs';
 import {numericSlot,reporterBlock,readValue,writeValue} from '../ui/logic-blocks.js';
 import {createAudio} from '../ui/audio.js';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
@@ -128,6 +128,13 @@ for (const [name,[,,,parameters]] of Object.entries(reporters)) {
 const inlineNumber=numericSlot(2).shadow;
 inlineNumber.fields.value=2.75;
 assert.deepEqual(readValue(blockModel(inlineNumber)),{real:2.75});
+for(const source of ['-(5)','-(2.75)','-global.speed','-(-global.speed)']){
+  const expression=parseScriptValue(source);
+  const block=writeValue(expression);
+  assert.equal(block.type,'waffle_negate');
+  assert.deepEqual(readValue(blockModel(block)),expression);
+  assert.deepEqual(parseScriptValue(formatScriptValue(expression)),expression);
+}
 const importedClamp={call:'math.clamp',args:[1,2,3]};
 const importedBlock=writeValue({call:'string.from_integer',args:[importedClamp]},new Set(['math']));
 assert.equal(importedBlock.inputs.arg0.block.type,'waffle_function_call');
@@ -283,6 +290,51 @@ try{
   assert.ok(Math.abs(deviation-2)<.25);
 }finally{normal.free();}
 console.log('Passed seeded normal distributions for real and integer reporters');
+
+const signSource=`on tick
+  global.negative = math.sign(-7)
+  global.zero_offset = math.sign(0) + 10
+  global.positive = math.sign(7)
+  global.negative_real = math.sign(-0.125)
+  global.zero_real_offset = math.sign(0.0) + 10
+  global.negative_zero_offset = math.sign(0.0 * -1.0) + 10
+  global.positive_real = math.sign(0.125)
+  global.large = math.sign(-10000000000 * 10000000000)
+end
+`;
+const signScript=parseScript(signSource);
+assert.deepEqual(parseScript(formatScript(signScript)),signScript);
+const signCart=await compileProject('demo',{project,scripts:new Map([['hero',signScript]])});
+assert.equal(signCart.runtimeAbi,42);
+const signRuntime=Runtime.from_cartridge(pack(signCart));
+try{
+  signRuntime.advance_buttons(0,1);
+  assert.deepEqual(decodeSave(signRuntime.save_game()).globals,{
+    negative:'-1',zero_offset:'10',positive:'1',negative_real:'-1',zero_real_offset:'10',
+    negative_zero_offset:'10',positive_real:'1',large:'-1',
+  });
+}finally{signRuntime.free();}
+assert.throws(()=>compileScript(parseScript('on tick\n  global.x = math.sign(true)\nend')),/requires numeric values/);
+console.log('Passed sign of integers, arbitrary-precision integers, and reals');
+
+const negateScript=parseScript(`on tick
+  global.input = 7
+  global.output = -global.input * 2 + 1
+  global.big = -(10000000000 * 10000000000)
+  global_real.output = -(-0.25)
+end
+`);
+const negateCart=await compileProject('demo',{project,scripts:new Map([['hero',negateScript]])});
+assert.ok(negateCart.runtimeAbi<42,'Negation uses existing player bytecode');
+const negateRuntime=Runtime.from_cartridge(pack(negateCart));
+try{
+  negateRuntime.advance_buttons(0,1);
+  assert.deepEqual(decodeSave(negateRuntime.save_game()).globals,{
+    input:'7',output:'-13',big:'-100000000000000000000','real.output':'0.25',
+  });
+}finally{negateRuntime.free();}
+assert.throws(()=>compileScript(parseScript('on tick\n  global.x = -(true)\nend')),/requires numeric operands/);
+console.log('Passed unary minus for integers, arbitrary-precision integers, and reals');
 
 const pixelProject={name:'Pixel physics',start:'room',tileSize:24,physicsUnits:'pixels',
   sprites:{body:{source:'assets/sprites/key.png',width:8,height:8,physics:{mode:'dynamic',mass:64}}},
@@ -452,7 +504,7 @@ const across=trackFrame(32);
 assert.equal(across.room,'other');
 assert.equal(across.roomSettings.music,'music');
 assert.deepEqual(across.roomSettings.textColor,entered.roomSettings.textColor);
-assert.deepEqual(across.hudText,entered.hudText);
+assert.equal(across.hudText,undefined,'Room-local labels are cleared when the room changes');
 assert.deepEqual(across.hudSprites.portrait.offset,entered.hudSprites.portrait.offset);
 assert.deepEqual(across.counters,{berries:4});
 assert.deepEqual(across.bars,{stamina:[3,10]});
@@ -461,7 +513,7 @@ assert.deepEqual(across.shapes.map(shape=>shape.hud),[true]);
 assert.deepEqual(across.roomSettings.audioRestarts,[1,0]);
 const changed=trackFrame(16);
 assert.deepEqual(changed.roomSettings.audioRestarts,[1,1]);
-assert.equal(changed.hudText.first,undefined);
+assert.equal(changed.hudText,undefined);
 trackRuntime.load_game(trackRuntime.save_game());
 assert.deepEqual(decodeFrame(trackRuntime.snapshot()).hudText,changed.hudText);
 trackRuntime.reset();

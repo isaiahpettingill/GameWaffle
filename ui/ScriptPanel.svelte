@@ -9,16 +9,15 @@
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
   import {validateCollections} from '../src/collections.mjs';
   import {movementPreset} from '../src/movement-preset.mjs';
-  import {resourceName} from '../src/resource-name.mjs';
   import {formatScript,locations,parseScript} from '../src/wafflescript.mjs';
-  let modules=$state([]),selected=$state(''),newModule=$state(''),dialog=$state('');
+  let dialog=$state('');
   let preset=$state('platformer'),dynamic=$state(false),replaceLegacy=$state(false),dialogError=$state('');
   const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':(isTile?'./api/tile-script/':isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
   let textHost,textEditor,original;
-  let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField } = $props();
+  let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, modules=[], moduleName: selected='', onNewModule, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField,onRenameField } = $props();
   const baseFile=$derived(isGame?'game':(isTile?'tile:':isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
-  const registry=()=>({localization,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,moduleScript:Boolean(selected),gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
+  const registry=()=>({localization,staticOwner:baseFile,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,moduleScript:Boolean(selected),gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
   let timer,pendingSave,editNumber=0,saving=$state(false);
   let draft,recovered=$state(false);
   function changed(){
@@ -29,6 +28,16 @@
   }
   let host, blockEditor=$state.raw(), version=0;
   let compactToolbox=$state(false), selectedCategory=$state(-1), routineEditor=$state.raw(null);
+  let textFieldEdit=$state.raw(null),fieldText=$state('');
+  function editTextField(value,apply){
+    fieldText=value.replace(/\\+n/g,match=>'\\'+match);
+    textFieldEdit=apply;
+  }
+  function saveTextField(event){
+    event.preventDefault();
+    textFieldEdit(fieldText.replace(/(\\+)n/g,(_,slashes)=>slashes.length===1?'\n':slashes.slice(1)+'n'));
+    textFieldEdit=null;
+  }
   let importsRequest=0;
   async function routineModules(imports){
     const current=++importsRequest;
@@ -39,7 +48,7 @@
       if(current===importsRequest&&response.ok)blockEditor?.setRoutineModules(modules);
     }catch{}
   }
-  $effect(()=>{blockEditor?.updateRegistry(sprites,items,actions,animations,textKeys,menus,references);});
+  $effect(()=>{blockEditor?.updateRegistry(sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules});});
   let error=$state(''), errorNotice=$state(), ready=$state(false), busy=$state(false);
   export function reportSaveError(){
     if(!error)return '';
@@ -48,11 +57,10 @@
   }
   $effect(()=>{status=recovered?'Recovered script draft':saving?'Saving script…':dirty?'Unsaved script':'';});
   onMount(()=>{
-    blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,references,(compact,index)=>{
+    blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules},(compact,index)=>{
       compactToolbox=compact;selectedCategory=index;
     },definition=>routineEditor=definition,routineModules,isRoom||isGame,isGame?undefined:onNewEvent,
-    onNewField,isGame,isTile);
-    fetch('./api/modules').then(r=>r.json()).then(data=>{if(Array.isArray(data))modules=data;}).catch(err=>error=err.message);
+    onNewField,isGame,isTile,onRenameField,editTextField);
     open(sprite);
     return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor.dispose();textEditor?.dispose();};
   });
@@ -106,24 +114,12 @@
       if(recovered){clearTimeout(timer);timer=setTimeout(flush,650);}
     }catch(err){if(current===version)error=err.message;}
   }
-  export async function selectBase(){
-    if(!selected)return true;
-    if(!await flush())return false;
-    selected='';
-    await open(sprite);
-    return true;
-  }
   async function chooseFile(picker){
     const next=picker.value;
     if(next===currentFile)return;
     picker.value=currentFile;
     const [kind,id]=next.split(':');
-    if(next===baseFile){await selectBase();return;}
-    if(kind==='module'){
-      if(!await flush())return;
-      selected=id;
-      await open(sprite);
-    }else await onSelectFile(kind,id);
+    await onSelectFile(kind,id);
   }
   export async function flush(){
     while(ready&&dirty){
@@ -228,17 +224,6 @@
       dialog='';
     }catch(err){dialogError=err.message;}
   }
-  async function createModule(){
-    if(!newModule.trim() || busy)return;
-    const name=resourceName(newModule,'module',[Object.fromEntries(modules.map(value=>[value,true]))]);
-    busy=true;dialogError='';
-    try{
-      const r=await fetch('./api/module/'+name,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({events:{}})});
-      if(!r.ok)throw Error((await r.json()).error);
-      onFileEdit((await r.json()).edit,'creation of '+name);
-      selected=name;modules=[...modules,name].sort();dialog='';await open(sprite);
-    }catch(err){dialogError=err.message;}finally{busy=false;}
-  }
   let scriptMenu=$state(), menuTrigger=$state();
   function closeScriptMenu(restoreFocus=false){
     if(!scriptMenu?.open)return;
@@ -311,7 +296,7 @@
             {#if mode==='blocks'}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);blockEditor.autoFormat();}}>Auto-format blocks</button>{/if}
             <button onclick={()=>{closeScriptMenu(true);onNewEvent();}}>New event…</button>
             <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);addConstant();}}>Add constant</button>
-            <button disabled={dirty||busy} onclick={()=>{closeScriptMenu(true);newModule='';dialogError='';dialog='module';}}>New module…</button>
+            <button disabled={dirty||busy} onclick={()=>{closeScriptMenu(true);onNewModule();}}>New module…</button>
             {#if !selected&&!isRoom&&!isGame&&!isTile}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);chooseMovement();}}>Movement preset…</button>{/if}
             {#if dirty}<button disabled={busy||saving} onclick={()=>{closeScriptMenu(true);clearTimeout(timer);dialog='discard';}}>Discard draft…</button>{/if}
           </div>
@@ -334,14 +319,6 @@
       <div class="dialog-actions"><button type="button" onclick={()=>dialog=''}>Cancel</button><button class="primary">Add blocks</button></div>
     </form>
   </Modal>
-{:else if dialog==='module'}
-  <Modal title="New Module" {busy} onClose={()=>dialog=''}>
-    <form onsubmit={event=>{event.preventDefault();createModule();}}>
-      <label>Module name<input bind:value={newModule} required maxlength="100" disabled={busy}></label>
-      {#if dialogError}<p class="error" role="alert">{dialogError}</p>{/if}
-      <div class="dialog-actions"><button type="button" disabled={busy} onclick={()=>dialog=''}>Cancel</button><button class="primary" disabled={busy}>Create module</button></div>
-    </form>
-  </Modal>
 {:else if dialog==='discard'}
   <Modal title="Discard Script Draft" {busy} onClose={closeDiscard}>
     <p>Discard the unsaved changes to {selected||sprite}?</p>
@@ -353,6 +330,17 @@
   <RoutineEditor definition={routineEditor} onClose={()=>routineEditor=null} onApply={(name,parameters)=>{
     blockEditor.editRoutine(routineEditor.id,name,parameters);routineEditor=null;
   }}/>
+{/if}
+{#if textFieldEdit}
+  <Modal title="Edit text" onClose={()=>textFieldEdit=null}>
+    <form onsubmit={saveTextField}>
+      <label>Text<textarea rows="7" bind:value={fieldText}></textarea></label>
+      <div class="dialog-actions">
+        <button type="button" onclick={()=>textFieldEdit=null}>Cancel</button>
+        <button class="primary">Save text</button>
+      </div>
+    </form>
+  </Modal>
 {/if}
 <style>
   .script-editor{display:flex;flex-direction:column;flex:1;min-height:0}

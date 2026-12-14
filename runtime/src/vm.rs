@@ -188,6 +188,8 @@ fn instruction_layout(opcode: u8) -> Result<&'static str, String> {
         165 => "NWW",
         166 => "WWW",
         167 => "NWNNWWWW",
+        168 => "NN",
+        169 => "NNW",
         2 => "WWW",
         3 | 9 => "NWW",
         5 | 7 | 8 => "N",
@@ -351,7 +353,7 @@ impl Program {
                     b'u' => index <= crate::shader::MAX_SHADER_WORDS,
                     b'o' if opcode == 137 => index < 3,
                     b'o' if opcode == 138 => index < 3,
-                    b'o' if opcode == 143 => index < 40,
+                    b'o' if opcode == 143 => index < 41,
                     b'o' if opcode == 154 => index < 2,
                     b'o' if opcode == 50 => index < 27,
                     b'o' if opcode == 157 => index < 10,
@@ -824,7 +826,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 168] = [
+const HANDLERS: [Handler; 170] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -993,6 +995,8 @@ const HANDLERS: [Handler; 168] = [
     execute::<165>,
     execute::<166>,
     execute::<167>,
+    execute::<168>,
+    execute::<169>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -1127,7 +1131,7 @@ fn execute<const OP: u8>(
             );
             Ok(())
         }
-        74..=83 | 127..=129 | 154 | 162 | 164..=166 => room_command::<OP>(i, m, cx),
+        74..=83 | 127..=129 | 154 | 162 | 164..=166 | 168..=169 => room_command::<OP>(i, m, cx),
         84 | 99 => {
             let name = &program.names[i.args[0] as usize];
             if cx.runtime.game.events.contains(name.as_ref())
@@ -1905,7 +1909,8 @@ fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>, animate: bo
     if !font.is_empty() && !cx.runtime.game.fonts.contains(font.as_ref()) {
         return Err("Choose a registered bitfont");
     }
-    if !cx.runtime.hud_text.contains_key(label.as_ref()) && cx.runtime.hud_text.len() >= 64 {
+    let labels = if cx.id == 0 { &mut cx.runtime.game_hud_text } else { &mut cx.runtime.hud_text };
+    if !labels.contains_key(label.as_ref()) && labels.len() >= 64 {
         return Ok(());
     }
     let offset = hud_offset(m, [x, y]);
@@ -1919,7 +1924,7 @@ fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>, animate: bo
         }
         Some((rate as u16, !m.registers[indicator as usize].zero()))
     } else { None };
-    if let Some(old) = cx.runtime.hud_text.get_mut(label.as_ref()) {
+    if let Some(old) = labels.get_mut(label.as_ref()) {
         let same_content = match (&old.typing, typing) {
             (None, None) => old.value == text.as_ref(),
             (Some(old), Some((rate, indicator))) => {
@@ -1950,7 +1955,7 @@ fn draw_hud_text(i: &Instruction, m: &Machine, cx: &mut Context<'_>, animate: bo
         typing,
     };
     hud.advance(cx.runtime.tick);
-    cx.runtime.hud_text.insert(label.to_string(), hud);
+    labels.insert(label.to_string(), hud);
     Ok(())
 }
 
@@ -2134,6 +2139,11 @@ fn room_command<const OP: u8>(
             let room = &runtime.game.rooms[&runtime.room];
             let rows = m.registers[operand].float().clamp(0.0, room.rows.saturating_sub(1) as f64);
             runtime.room_settings.camera_height = Some((room.height - rows as f32 * room.size) as u32);
+        }
+        168 | 169 => {
+            let side = crate::room_style::side_index(&m.program.names[operand]).ok_or("Unknown room border")?;
+            let target = m.program.names[i.args[1] as usize].as_ref();
+            runtime.set_room_exit(side, target, OP == 168 || !m.registers[i.args[2] as usize].zero())?;
         }
         129 => {
             let border = match m.program.names[operand].as_ref() {

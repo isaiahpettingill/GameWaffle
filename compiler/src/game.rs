@@ -142,6 +142,7 @@ impl GameDeclarations {
             .flat_map(|entries| entries.keys().cloned())
             .collect();
         let references = References {
+            rooms: keys("rooms"),
             sprites: keys("sprites"),
             tiles: keys("tiles"),
             sounds: keys("audio"),
@@ -185,7 +186,7 @@ impl GameDeclarations {
             references,
         };
         declarations.startup = unit
-            .map(|unit| declarations.compile(unit, store, Scope::Game))
+            .map(|unit| declarations.compile(unit, store, Scope::Game, "game"))
             .transpose()?;
         declarations.source = source;
         Ok(declarations)
@@ -196,9 +197,10 @@ impl GameDeclarations {
         unit: &Value,
         store: &ProjectStore,
         scope: Scope,
+        static_owner: &str,
     ) -> Result<CompiledScript> {
         let modules = load_modules(unit, store)?;
-        self.compile_linked(unit, &modules, scope)
+        self.compile_linked(unit, &modules, scope, static_owner)
     }
 
     pub fn validate_module(&self, id: &str, store: &ProjectStore) -> Result<()> {
@@ -213,7 +215,7 @@ impl GameDeclarations {
         {
             return Err("Move game declarations into the Game script".into());
         }
-        self.compile_with_scope(unit, &modules, None)?;
+        self.compile_with_scope(unit, &modules, None, &format!("module:{id}"))?;
         Ok(())
     }
 
@@ -222,8 +224,9 @@ impl GameDeclarations {
         unit: &Value,
         modules: &Object,
         scope: Scope,
+        static_owner: &str,
     ) -> Result<CompiledScript> {
-        self.compile_with_scope(unit, modules, Some(scope))
+        self.compile_with_scope(unit, modules, Some(scope), static_owner)
     }
 
     fn compile_with_scope(
@@ -231,6 +234,7 @@ impl GameDeclarations {
         unit: &Value,
         modules: &Object,
         scope: Option<Scope>,
+        static_owner: &str,
     ) -> Result<CompiledScript> {
         Ok(compile_for_project(
             unit,
@@ -238,6 +242,7 @@ impl GameDeclarations {
             ScriptRegistry {
                 pixel_units: self.pixel_units,
                 scope,
+                static_owner,
                 schema: &self.schema,
                 aliases: &self.aliases,
                 global_constants: &self.constants,

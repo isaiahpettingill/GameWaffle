@@ -98,7 +98,7 @@ impl Video {
                 environment(SET_GEOMETRY, std::ptr::from_mut(&mut geometry).cast());
             }
         }
-        let view = if game.media.runtime_abi >= 15 {
+        let view = if game.media.runtime_abi >= 15 || snapshot.loop_axes.contains(&true) {
             snapshot.viewport.map(|pixel| pixel as u32)
         } else {
             gamewaffle_runtime::viewport_zoom(

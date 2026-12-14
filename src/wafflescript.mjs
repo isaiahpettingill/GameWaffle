@@ -99,7 +99,7 @@ function parse(source,mode){
     if(eat('(')){value=expr();need(')');}
     else if(eat('not'))value={calc:'not',left:expr(10)};
     else if(eat('~'))value={calc:'bit_not',left:expr(10)};
-    else if(eat('-')){if(!/^\d/.test(peek()??''))fail('Expected a number');value=numeric(-1);}
+    else if(eat('-'))value=/^\d/.test(peek()??'')?numeric(-1):{calc:'negate',left:expr(10)};
     else if(/^\d/.test(peek()??''))value=numeric();
     else if(peek()?.startsWith('"'))value=stringLiteral();
     else if(eat('none'))value=null;
@@ -441,6 +441,7 @@ function value(v){
   if(v.button || v.item)return v.button?'button.'+v.button:'item.'+v.item;
   if(v.calc==='not')return '(not '+value(v.left)+')';
   if(v.calc==='bit_not')return '~('+value(v.left)+')';
+  if(v.calc==='negate')return '-('+value(v.left)+')';
   if(unaryMath.includes(v.calc))return 'math.'+v.calc+'('+value(v.left)+')';
   if(binaryMath.includes(v.calc))return 'math.'+v.calc+'('+value(v.left)+', '+value(v.right)+')';
   return '('+value(v.left)+' '+operators[v.calc]+' '+value(v.right)+')';
@@ -527,7 +528,9 @@ export function formatScript(script){
       else if(controlTransfers.includes(b.op))line=b.op;
       else if(b.op==='call')line=formatCall(b.name)+'('+b.args.map(value).join(', ')+')';
       else {
-        const inputs=Blocks[b.op][1].filter(([key])=>key!=='playback'||!roomTrackCommands.includes(b.op)||b.playback==='restart');
+        const inputs=Blocks[b.op][1].filter(([key])=>
+          (key!=='playback'||!roomTrackCommands.includes(b.op)||b.playback==='restart')
+          && (b.op!=='set_room_exit'||key!=='seamless'||(b.seamless??true)!==true));
         line=(script.routines?.[b.op]?.body?'builtin.':'')+b.op+'('+inputs.map(([key,,fallback,optional])=>value(Object.hasOwn(b,key)?b[key]:optional?null:fallback)).join(', ')+')';
       }
       lines.push(pad+line);

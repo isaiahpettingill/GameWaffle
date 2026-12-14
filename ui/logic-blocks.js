@@ -33,6 +33,7 @@ const scopeLabels = {
   local:'entity integer', global:'game integer', flag:'game flag',
   local_real:'entity real', global_real:'game real', local_bool:'entity boolean', global_bool:'game boolean',
   local_string:'entity string', global_string:'game string',
+  static:'script integer', static_real:'script real', static_bool:'script boolean', static_string:'script string',
 };
 const buttonLabels = {a: 'A', b: 'B', x: 'X', menu: 'Start'};
 const options = (name, values, labels = {}) => ({
@@ -116,6 +117,7 @@ const definitions = {
   button:['input','Button %1 is down?',[options('button',buttons,buttonLabels)],'condition','Read a controller button directly.'],
   calc:['operators','%1 %2 %3',binary([...arithmetic,...comparisons,...booleanOperators]),'value'],
   arithmetic:['operators','%1 %2 %3',binary(arithmetic),'value'],
+  negate:['operators','− %1',[input('left')],'value','Negate an integer or real number.'],
   compare:['operators','%1 %2 %3',binary(comparisons),'condition'],
   boolean_op:['operators','%1 %2 %3',binary(booleanOperators),'condition'],
   variant:['collections','Type member %1',[text('value','Mode::Idle')],'value'],
@@ -125,7 +127,7 @@ const definitions = {
   conversion:['operators','%1 %2',[options('operation',conversions,operatorLabels),input('left')],'value'],
   not:['operators','not %1',[input('left')],'condition'],
   set:['variables','Set %1 %2 to %3',[options('scope',scopes,scopeLabels),text('name','score'),input('value')]],
-  change:['variables','Change %1 %2 by %3',[options('scope',['local','global','local_real','global_real'],scopeLabels),text('name','score'),input('value')]],
+  change:['variables','Change %1 %2 by %3',[options('scope',['local','global','local_real','global_real','static','static_real'],scopeLabels),text('name','score'),input('value')]],
   repeat:['control','Repeat %1 times %2',[input('times'),body('body')]],
   for_range:['control','For %1 from %2 to %3 by %4 %5',[text('name','i'),input('first'),input('last'),input('step'),body('body')],null,'Count through an inclusive integer range. Use the counter with the named value block. A negative step counts down and a zero step skips the loop.'],
   for_contact:['entities','For each entity touching me %1',[body('body')],null,'Run this stack once for each contacting entity. Use Current contact entity inside the stack.'],
@@ -248,6 +250,7 @@ export function readValue(block) {
     case 'actor':return {actor:field('actor')};
     case 'button': return {button:field('button')};
     case 'bit_not': return {calc:'bit_not',left:child('left')};
+    case 'negate': return {calc:'negate',left:child('left')};
     case 'arithmetic':
     case 'compare':
     case 'boolean_op':
@@ -328,6 +331,7 @@ export function writeValue(value,imports) {
     return {type:prefix+'join',inputs:{left:child(value.left),right:child(value.right)}};
   if (value.calc === 'not') return {type:prefix+'not',inputs:{left:child(value.left)}};
   if(value.calc==='bit_not')return {type:prefix+'bit_not',inputs:{left:numericInput(value.left)}};
+  if(value.calc==='negate')return {type:prefix+'negate',inputs:{left:numericInput(value.left)}};
   const type=arithmetic.includes(value.calc)?'arithmetic':comparisons.includes(value.calc)?'compare':
     booleanOperators.includes(value.calc)?'boolean_op':'calc';
   return {type:prefix+type,fields:{operation:value.calc},inputs:{left:child(value.left),right:child(value.right)}};
