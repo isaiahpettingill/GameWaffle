@@ -299,6 +299,14 @@ enum Action {
     Broadcast(Broadcast),
 }
 
+#[derive(Default)]
+struct TickBuffers {
+    actions: Vec<Action>,
+    views: Vec<[f32; 2]>,
+    suspended: Vec<(u32, String)>,
+    scripted: Vec<(u32, Option<usize>)>,
+}
+
 #[wasm_bindgen]
 pub struct Runtime {
     particles: particles::Particles,
@@ -329,6 +337,7 @@ pub struct Runtime {
     gates_dirty: bool,
     sounds: Vec<SoundCommand>,
     events: Vec<RuntimeEvent>,
+    tick_buffers: TickBuffers,
     transition: Option<String>,
     run_transition: Option<room_style::RunTransition>,
     pending_start: Vec<u32>,
@@ -364,6 +373,7 @@ pub struct Runtime {
     zones_by_x: Vec<usize>,
     checkpoint: Option<Vec<u8>>,
     checkpoint_requested: bool,
+    save_requested: bool,
     retry: bool,
     inventory: BTreeMap<String, u32>,
     dialog: std::collections::VecDeque<(String, Option<u32>)>,
@@ -442,6 +452,10 @@ impl Runtime {
     pub fn inspect_actor(&self, id: u32) -> Result<Vec<u8>, String> {
         frame::inspect(self, id)
     }
+    pub fn take_save_request(&mut self) -> bool {
+        std::mem::take(&mut self.save_requested)
+    }
+
     pub fn save_id(&self) -> String {
         self.game.id.clone()
     }
@@ -508,6 +522,7 @@ impl Runtime {
         self.game_properties.player_items = Default::default();
         self.checkpoint = None;
         self.checkpoint_requested = false;
+        self.save_requested = false;
         self.retry = false;
         self.inventory.clear();
         self.removed.clear();
@@ -1010,6 +1025,7 @@ impl Runtime {
             gates_dirty: false,
             sounds: Vec::new(),
             events: Vec::new(),
+            tick_buffers: TickBuffers::default(),
             transition: None,
             run_transition: None,
             pending_start: Vec::new(),
@@ -1049,6 +1065,7 @@ impl Runtime {
             zones_by_x: Vec::new(),
             checkpoint: None,
             checkpoint_requested: false,
+            save_requested: false,
             retry: false,
             inventory: Default::default(),
             dialog: Default::default(),
@@ -1338,6 +1355,9 @@ impl Runtime {
     }
 
     fn process_respawns(&mut self) -> Result<(), String> {
+        if self.respawns.is_empty() {
+            return Ok(());
+        }
         let key = self.room_key();
         let Some(queue) = self.respawns.remove(&key) else {
             return Ok(());
@@ -1639,13 +1659,13 @@ impl Runtime {
         Some(id)
     }
 
-    fn update_activity(&mut self) {
+    fn update_activity(&mut self, views: &mut Vec<[f32; 2]>) {
         let room = &self.game.rooms[&self.room];
         let [w, h] = self.view_size.map(|v| v as f32);
         let center = |v: f32, size: f32, extent: f32| {
             (v - size / 2.).clamp(0., (extent - size).max(0.)) + size / 2.
         };
-        let views: Vec<_> = self
+        views.extend(self
             .scene_actors()
             .filter(|a| a.player.is_some())
             .map(|a| [a.p.x, a.p.y])
@@ -1655,8 +1675,7 @@ impl Runtime {
                     center(x, w, room.cols as f32 * room.size),
                     center(y, h, room.height),
                 ]
-            })
-            .collect();
+            }));
         for id in &self.entity_ids {
             let actor = self.actors.get_mut(id).unwrap();
             if actor.clone_pending {
@@ -1685,7 +1704,14 @@ impl Runtime {
     }
 
     pub fn step_inputs(&mut self, inputs: [Input; 4]) -> Result<(), String> {
-        self.step_scene(inputs)?;
+        let mut buffers = std::mem::take(&mut self.tick_buffers);
+        let result = self.step_scene(inputs, &mut buffers);
+        buffers.actions.clear();
+        buffers.views.clear();
+        buffers.suspended.clear();
+        buffers.scripted.clear();
+        self.tick_buffers = buffers;
+        result?;
         if let Some(entry) = self.room_settings.loop_camera_entry {
             let [x, y, w, h] = self.camera_viewport();
             let room = &self.game.rooms[&self.room];
@@ -1711,7 +1737,8 @@ impl Runtime {
         Ok(())
     }
 
-    fn step_scene(&mut self, inputs: [Input; 4]) -> Result<(), String> {
+    fn step_scene(&mut self, inputs: [Input; 4], buffers: &mut TickBuffers) -> Result<(), String> {
+        let TickBuffers { actions, views, suspended, scripted } = buffers;
         self.prior_buttons = self.inputs.map(Input::bits);
         self.sounds.clear();
         self.events.clear();
@@ -1750,11 +1777,10 @@ impl Runtime {
                         .and_then(|index| menu.items.get(index))
                         .cloned()
                         .unwrap_or_default();
-                    let mut actions = Vec::new();
                     self.script_fuel = SCRIPT_FUEL;
                     self.control_fuel = 0;
-                    self.run(menu.owner, "menu_selected", &inputs, &mut actions);
-                    self.apply(&mut actions, &inputs);
+                    self.run(menu.owner, "menu_selected", &inputs, actions);
+                    self.apply(actions, &inputs);
                     if let Some(result) = self.apply_transition(Some(&inputs)) {
                         result?;
                     }
@@ -1788,9 +1814,8 @@ impl Runtime {
         self.shapes.clear();
         self.script_fuel = RESUME_FUEL;
         self.control_fuel = CONTROL_RESUME_FUEL;
-        self.update_activity();
-        let mut actions = Vec::new();
-        let suspended: Vec<_> = self
+        self.update_activity(views);
+        suspended.extend(self
             .actors
             .get(&0)
             .into_iter()
@@ -1804,8 +1829,7 @@ impl Runtime {
                             && (!actor.dormant || event.starts_with("received."))
                     })
                     .map(move |(event, _)| (actor.id, event.clone()))
-            })
-            .collect();
+            }));
         let resume_start = self
             .resume_cursor
             .take()
@@ -1824,7 +1848,7 @@ impl Runtime {
                 *id,
                 event,
                 &inputs,
-                &mut actions,
+                actions,
                 false,
                 ScriptPayload::Numbers([0; 2]),
             );
@@ -1841,11 +1865,11 @@ impl Runtime {
                 .map(|actor| actor.id)
                 .collect();
             for id in actors {
-                self.run(id, "restored", &inputs, &mut actions);
+                self.run(id, "restored", &inputs, actions);
             }
         }
         self.sync_gates()?;
-        self.start_pending(&inputs, &mut actions);
+        self.start_pending(&inputs, actions);
         self.control_fuel += CONTROL_FUEL;
         let changed = self.reported_players ^ self.connected_players;
         self.reported_players = self.connected_players;
@@ -1853,14 +1877,14 @@ impl Runtime {
             for slot in 0..4 {
                 if changed & (1 << slot) == 0 { continue; }
                 let event = if self.connected_players & (1 << slot) == 0 {"disconnected"} else {"connected"};
-                self.run(0, &format!("controller_{event}.{}", slot + 1), &inputs, &mut actions);
+                self.run(0, &format!("controller_{event}.{}", slot + 1), &inputs, actions);
             }
         }
-        self.deliver_broadcasts(&inputs, &mut actions);
-        self.run_timers(&inputs, &mut actions);
+        self.deliver_broadcasts(&inputs, actions);
+        self.run_timers(&inputs, actions);
         self.script_fuel += TICK_FUEL;
         let mut emitter_ids = Vec::new();
-        let scripted: Vec<_> = self
+        scripted.extend(self
             .entity_ids
             .iter()
             .filter_map(|id| self.actors.get(id))
@@ -1873,8 +1897,7 @@ impl Runtime {
                     emitter_ids.push(actor.id);
                 }
                 (actor.id, player)
-            })
-            .collect();
+            }));
         let edges: [Vec<Rc<str>>; 4] = std::array::from_fn(|slot| {
             let now = inputs[slot].bits();
             let before = self.inputs[slot].bits();
@@ -1930,16 +1953,16 @@ impl Runtime {
                     });
             if finished {
                 actor.animation_finished = true;
-                self.run(id, "animation_finished", &inputs, &mut actions);
+                self.run(id, "animation_finished", &inputs, actions);
             }
             let Some(actor) = self.actors.get(&id) else { continue };
             if let Some(slot) = player.filter(|_| actor.standard_movement) {
                 let jump = inputs[slot].x
                     && !self.inputs[slot].x
                     && actor.sprite.as_ref().is_none_or(|sprite| !self.game.sprites[sprite].script_jump);
-                self.engine(id, inputs[slot], 0, [4., 0., 0.], "", &mut actions);
+                self.engine(id, inputs[slot], 0, [4., 0., 0.], "", actions);
                 if jump {
-                    self.engine(id, inputs[slot], 1, [8., 0., 0.], "", &mut actions);
+                    self.engine(id, inputs[slot], 1, [8., 0., 0.], "", actions);
                 }
             }
             if self.script_fuel < vm::SLICE
@@ -1948,10 +1971,10 @@ impl Runtime {
             {
                 self.tick_cursor = Some(id);
             }
-            self.run(id, "tick", &inputs, &mut actions);
+            self.run(id, "tick", &inputs, actions);
             if let Some(slot) = player {
                 for event in &edges[slot] {
-                    self.run(id, event, &inputs, &mut actions);
+                    self.run(id, event, &inputs, actions);
                 }
                 let now = inputs[slot];
                 let before = self.inputs[slot];
@@ -1962,22 +1985,22 @@ impl Runtime {
                     ("menu", now.menu && !before.menu),
                 ] {
                     if pressed {
-                        self.run(id, name, &inputs, &mut actions);
+                        self.run(id, name, &inputs, actions);
                     }
                 }
             }
         }
         self.inputs = inputs;
         self.script_fuel += LATE_FUEL + std::mem::take(&mut self.control_fuel);
-        self.apply(&mut actions, &inputs);
+        self.apply(actions, &inputs);
         if let Some(result) = self.apply_transition(Some(&inputs)) {
             return result;
         }
 
         self.sync_gates()?;
         self.sync_colliders();
-        self.zones(&inputs, &mut actions);
-        self.move_bullets(&mut actions);
+        self.zones(&inputs, actions);
+        self.move_bullets(actions);
         self.contacts.previous.clear();
         let top_down = self.game.rooms[&self.room].is_top_down();
         for (_, actor) in self.actors.range(self.first_physics_actor..) {
@@ -2019,7 +2042,7 @@ impl Runtime {
             }
         }
         for id in fallen {
-            self.run(id, "fall", &inputs, &mut actions);
+            self.run(id, "fall", &inputs, actions);
             let Some(actor) = self.actors.get_mut(&id) else { continue; };
             if actor.uses_default_player_respawn() {
                 actor.teleport(&mut self.world, actor.spawn);
@@ -2039,7 +2062,7 @@ impl Runtime {
                 a,
                 event,
                 &inputs,
-                &mut actions,
+                actions,
                 true,
                 ScriptPayload::Numbers([i64::from(b), 0]),
             );
@@ -2047,13 +2070,13 @@ impl Runtime {
                 b,
                 event,
                 &inputs,
-                &mut actions,
+                actions,
                 true,
                 ScriptPayload::Numbers([i64::from(a), 0]),
             );
         }
         self.contacts.events = contacts;
-        self.apply(&mut actions, &inputs);
+        self.apply(actions, &inputs);
         let size = self.game.rooms[&self.room].size;
         for _ in 0..SPAWNS_PER_TICK {
             if self.pending_instances.is_empty() || !self.has_spawn_capacity() { break; }
@@ -2973,6 +2996,9 @@ impl Runtime {
     }
 
     fn apply(&mut self, actions: &mut Vec<Action>, inputs: &[Input; 4]) {
+        if actions.is_empty() {
+            return;
+        }
         let mut queue = std::collections::VecDeque::from(std::mem::take(actions));
         let mut budget = MAX_ACTIONS;
         while let Some(action) = queue.pop_front() {
@@ -3129,6 +3155,10 @@ impl Runtime {
                 }
             }
             queue.extend(actions.drain(..));
+        }
+        queue.clear();
+        if queue.capacity() > actions.capacity() {
+            *actions = queue.into();
         }
     }
 

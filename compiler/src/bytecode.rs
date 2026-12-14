@@ -200,7 +200,7 @@ pub struct Usage {
     pub text_color: bool,
     pub type_text: bool,
     pub math_sign: bool,
-    pub dynamic_exits: u32,
+    pub command_abi: u32,
     pub shader_presets: BTreeSet<String>,
     pub shader_assets: BTreeSet<String>,
     pub assigns_player: bool,
@@ -220,7 +220,7 @@ impl Usage {
         self.text_color |= other.text_color;
         self.type_text |= other.type_text;
         self.math_sign |= other.math_sign;
-        self.dynamic_exits = self.dynamic_exits.max(other.dynamic_exits);
+        self.command_abi = self.command_abi.max(other.command_abi);
         self.shader_presets.extend(other.shader_presets);
         self.shader_assets.extend(other.shader_assets);
         self.assigns_player |= other.assigns_player;
@@ -259,8 +259,11 @@ impl Usage {
                 self.script_jump |= matches!(op, "jump" | "jump_force");
                 self.script_gravity |= op == "apply_gravity";
                 self.script_border |= matches!(op, "set_room_border" | "set_room_exit");
+                if op == "save_game" {
+                    self.command_abi = 45;
+                }
                 if op == "set_room_exit" {
-                    self.dynamic_exits = self.dynamic_exits.max(if exit_mode(row) { 44 } else { 43 });
+                    self.command_abi = self.command_abi.max(if exit_mode(row) { 44 } else { 43 });
                 }
                 return;
             }

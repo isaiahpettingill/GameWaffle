@@ -123,6 +123,7 @@ export const Blocks = {
   use_player_item:['Use %1 for player %2',[['item','text','key'],['player','number',1]]],
   item_icon:['Draw item %1 at X %2 Y %3',[['item','text','key'],['x','number',2],['y','number',2]]],
   bar:['Show bar %1 value %2 maximum %3',[['label','text','Health'],['value','number',1],['maximum','number',10]]],
+  save_game:['Save game',[]],
   checkpoint:['Set checkpoint',[]],
   retry_checkpoint:['Go to last checkpoint',[]],
   go_to_last_checkpoint:['Go to last checkpoint',[]],
@@ -232,7 +233,7 @@ export const Opcodes = Object.freeze({
   set_room_wind:164,
   set_room_weather:165,
   set_background_image_transform:166,
-  type_text:167,set_room_exit:168,set_room_exit_mode:169,
+  type_text:167,set_room_exit:168,set_room_exit_mode:169,save_game:170,
   go_to_last_checkpoint:32,
   set_entity_layer:130,set_entity_team:131,set_entity_max_health:132,set_entity_friction:133,set_emitter:134,
 });

@@ -17,7 +17,8 @@
   let cart = $state.raw(null), snapshot = $state.raw(null);
   let touch = $state(false), muted = $state(true), players = $state(1);
   let status = $state('Loading cartridge…'), error = $state(''), lanSlots = $state([]);
-  let runtime, atlasImages = {}, socket, loop, loadVersion = 0, lanPaint=false;
+  let runtime, atlasImages = Object.create(null), requestedAtlases = new Set();
+  let socket, loop, loadVersion = 0, lanPaint=false;
   let slot=$state(1), savePending=$state(false);
   const audio = createAudio();
   let manuallyMuted=false, audioPending=false;
@@ -69,7 +70,8 @@
     currentBytes = bytes;
     currentAot = aot;
     startingRoom = room;
-    atlasImages = {[first.room]:firstAtlas};
+    atlasImages = Object.assign(Object.create(null),{[first.room]:firstAtlas});
+    requestedAtlases = new Set([first.room]);
     audio.setCart(next);
     error = '';
     show(first);
@@ -78,10 +80,8 @@
   }
   function show(frame,paint=true) {
     if (snapshot?.room!==frame.room || snapshot?.tick>frame.tick) {
-      const current=cart;
       for(const id of cart.rooms[frame.room].neighbors??[]){
-        if(atlasImages[id])continue;
-        loadAtlas(cart.atlases[id]).then(image=>{if(current===cart)atlasImages[id]=image;}).catch(e=>{if(current===cart)error=e.message;});
+        requestAtlas(id);
       }
     }
     snapshot = frame;
@@ -94,14 +94,19 @@
   function paintFrame(frame){
     if (atlasImages[frame.room]) {
       if (canvas) shaderStatus=drawRoom(canvas,cart,frame,atlasImages,false,presentation)??'';
-    } else if (cart.atlases[frame.room]) {
-      const expected=cart;
-      loadAtlas(cart.atlases[frame.room]).then(image=>{
-        if (cart!==expected) return;
-        atlasImages[frame.room]=image;
-        if (canvas && snapshot?.room===frame.room) shaderStatus=drawRoom(canvas,cart,snapshot,atlasImages,false,presentation)??'';
-      }).catch(err=>{error=String(err.message??err);});
-    }
+    } else requestAtlas(frame.room);
+  }
+  function requestAtlas(room){
+    if (requestedAtlases.has(room) || !Object.hasOwn(cart.atlases,room)) return;
+    requestedAtlases.add(room);
+    const expected=cart;
+    loadAtlas(expected.atlases[room]).then(image=>{
+      if (stopped || cart!==expected) return;
+      atlasImages[room]=image;
+      if (snapshot?.room===room) paintFrame(snapshot);
+    }).catch(err=>{
+      if (!stopped && cart===expected) error=String(err.message??err);
+    });
   }
   function disconnect() {
     const connection = socket;
@@ -208,6 +213,7 @@
           const mask = data.reduce((bits,input,slot)=>buttons.reduce((value,button,index)=>
             input[button] ? value | (1 << (slot*8+index)) : value,bits),0) >>> 0;
           show(decodeFrame(runtime.step_buttons(mask)),false);
+          if(runtime.take_save_request())saveScriptProgress(runtime,slot);
           updated=true;
         }
         for(const pending of taps)pending.clear();
@@ -302,6 +308,13 @@
     }catch(err){
       if(engine===runtime&&!socket)error=String(err.message??err);
     }finally{savePending=false;}
+  }
+  async function saveScriptProgress(engine,saveSlot){
+    try{
+      await accessSaveSlot(engine.save_id(),saveSlot,engine.save_game());
+    }catch(err){
+      if(engine===runtime)error=String(err.message??err);
+    }
   }
   function localReset() {
     disconnect();

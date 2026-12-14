@@ -24,38 +24,40 @@ pub fn scale(
             ((base * (100 - strength) + edge * strength + 50) / 100) as u8
         })
     };
-    let pixel = |row: &[u8], x: usize| <[u8; 4]>::try_from(&row[4 * x..][..4]).unwrap();
+    let row = |y: usize| src[y * pitch..][..w * 4].as_chunks::<4>().0;
     for y in 0..h {
-        let row = |y: usize| &src[y * pitch..][..w * 4];
         let north = row(y.saturating_sub(1));
         let main = row(y);
         let south = row((y + 1).min(h - 1));
         let (top_out, bottom_out) = dst[2 * y * stride..].split_at_mut(stride);
-        for x in 0..w {
-            let center = pixel(main, x);
+        let top_out = top_out[..w * 8].as_chunks_mut::<8>().0;
+        let bottom_out = bottom_out[..w * 8].as_chunks_mut::<8>().0;
+        for (x, ((top, bottom), &center)) in top_out.iter_mut().zip(bottom_out).zip(main).enumerate() {
             let mut quad = [center; 4];
-            let north = pixel(north, x);
-            let south = pixel(south, x);
-            if strength > 0 && north != south {
-                let west = pixel(main, x.saturating_sub(1));
-                let east = pixel(main, (x + 1).min(w - 1));
+            if strength > 0 && north[x] != south[x] {
+                let west = main[x.saturating_sub(1)];
+                let east = main[(x + 1).min(w - 1)];
                 if west != east {
-                    for (index, (a, b)) in
-                        [(north, west), (north, east), (south, west), (south, east)]
-                            .into_iter()
-                            .enumerate()
-                    {
-                        if a == b && a != center {
-                            quad[index] = mix(center, a);
+                    let north = north[x];
+                    let south = south[x];
+                    if north != center {
+                        if north == west {
+                            quad[0] = mix(center, north);
+                        } else if north == east {
+                            quad[1] = mix(center, north);
+                        }
+                    }
+                    if south != center {
+                        if south == west {
+                            quad[2] = mix(center, south);
+                        } else if south == east {
+                            quad[3] = mix(center, south);
                         }
                     }
                 }
             }
-            let offset = 8 * x;
-            top_out[offset..offset + 4].copy_from_slice(&quad[0]);
-            top_out[offset + 4..offset + 8].copy_from_slice(&quad[1]);
-            bottom_out[offset..offset + 4].copy_from_slice(&quad[2]);
-            bottom_out[offset + 4..offset + 8].copy_from_slice(&quad[3]);
+            *top = [quad[0], quad[1]].as_flattened().try_into().unwrap();
+            *bottom = [quad[2], quad[3]].as_flattened().try_into().unwrap();
         }
     }
 }

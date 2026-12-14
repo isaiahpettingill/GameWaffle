@@ -43,6 +43,10 @@ export async function launch(port,open){
           res.setHeader('Content-Type','text/html; charset=utf-8');
           res.end(await readFile(join(site,'projects.html')));return;
         }
+        if(path==='/index.html'){
+          res.setHeader('Content-Type','text/html; charset=utf-8');
+          res.end(await readFile(join(site,'index.html')));return;
+        }
         if(!/^\/assets\/[a-zA-Z0-9_.-]+\.(js|css|svg)$/.test(path)){res.writeHead(404);res.end();return;}
         res.setHeader('Content-Type',path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'image/svg+xml');
         res.end(await readFile(join(site,path)));return;

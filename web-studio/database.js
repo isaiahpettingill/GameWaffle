@@ -39,6 +39,13 @@ export async function projects(){
   return result(db.transaction('projects').objectStore('projects').getAll());
 }
 
+export async function manifest(id){
+  const db=await database();
+  const file=await result(db.transaction('files').objectStore('files').get([id,'project.json']));
+  if(!file)throw Error('This project is no longer in browser storage.');
+  return JSON.parse(new TextDecoder().decode(file.bytes));
+}
+
 export async function load(id){
   const db=await database();
   const transaction=db.transaction(['projects','files']);

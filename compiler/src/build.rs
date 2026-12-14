@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 44;
+pub const RUNTIME_ABI: u32 = 45;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -200,7 +200,6 @@ fn assemble(
             .sprites
             .insert("@game".into(), assets::helper_sprite(physics, program, 1.0));
     }
-    let world = World::compile(project, store, &game, &mut assets)?;
     let thumbnails = if let Some(previews) = previews {
         let thumbnails = thumbnails(&assets)?;
         previews(&thumbnails)?;
@@ -208,6 +207,7 @@ fn assemble(
     } else {
         Thumbnails::default()
     };
+    let world = World::compile(project, store, &game, &mut assets)?;
     let (audio, mut warnings) = audio()?;
     warnings.extend(assets.warnings.take().unwrap_or_default());
     warnings.extend(game.unavailable_shaders.values().cloned());
@@ -308,9 +308,12 @@ fn assemble(
         tile_previews: None,
         sprite_previews: None,
     };
+    if display_mode == "ascii" {
+        media.shaders.insert("@display/ascii", crate::shader::ascii_display()?);
+    }
     let card = Card {
         name: &game.name,
-        runtime_abi: if world.dynamic_exits != 0 { world.dynamic_exits } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
+        runtime_abi: if world.command_abi != 0 { world.command_abi } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
         shareable: project["shareable"] != false,
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),
@@ -611,6 +614,42 @@ mod tests {
     use super::*;
     use ciborium::value::Value as Cbor;
     use miniz_oxide::inflate::decompress_to_vec;
+
+    #[test]
+    fn scripted_save_requires_a_player_that_can_persist_it() {
+        let store = ProjectStore::from_memory(BTreeMap::from([
+            ("project.json".into(),
+                br#"{"name":"Save game","rooms":{"room":{"cols":16,"rows":12}}}"#.to_vec()),
+            ("scripts/rooms/room.ws".into(), b"on start\n  save_game()\nend\n".to_vec()),
+        ])).unwrap();
+        let bytes = compile_cartridge(&store, None, &SigningKey::from_bytes(&[7; 32])).unwrap();
+        let size = u32::from_le_bytes(bytes[14..18].try_into().unwrap()) as usize;
+        let card: Value = ciborium::from_reader(&bytes[22..22 + size]).unwrap();
+        assert_eq!(card["runtimeAbi"], 45);
+    }
+
+    #[test]
+    fn ascii_cartridge_includes_the_compiled_glyph_shader() {
+        let store = ProjectStore::from_memory(BTreeMap::from([(
+            "project.json".into(),
+            br#"{"name":"ASCII","displayMode":"ascii","rooms":{"room":{"cols":16,"rows":12}}}"#.to_vec(),
+        )])).unwrap();
+        let bytes = compile_cartridge(&store, None, &SigningKey::from_bytes(&[7; 32])).unwrap();
+        let header = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let media_start = 22 + header(14) + header(6);
+        let media = &bytes[media_start..bytes.len() - 96];
+        let expanded;
+        let media = if header(18) != 0 {
+            expanded = decompress_to_vec(media).unwrap();
+            expanded.as_slice()
+        } else {
+            media
+        };
+        let media: Cbor = ciborium::from_reader(media).unwrap();
+        let shaders = media.as_map().unwrap().iter()
+            .find(|(key, _)| key.as_text() == Some("shaders")).unwrap().1.as_map().unwrap();
+        assert!(shaders.iter().any(|(key, _)| key.as_text() == Some("@display/ascii")));
+    }
 
     #[test]
     fn compiles_and_signs_the_demo_from_its_source_project() {

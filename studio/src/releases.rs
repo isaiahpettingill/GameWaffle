@@ -259,16 +259,14 @@ impl Releases {
 
     pub fn playtest_player(&self) -> Result<PathBuf> {
         let target = Target::parse(None)?;
-        let mut candidates = vec![
-            self.root.join("player/target/debug").join(target.binary()),
-            self.root.join("player/target/release").join(target.binary()),
-        ];
+        let mut candidates = vec![self.root.join("player/target/release").join(target.binary())];
         if let Some((_, player)) = self.installed(target)? {
             candidates.push(player);
         }
         candidates.extend([
             self.root.join("web-built/native").join(target.binary()),
             self.root.join(target.binary()),
+            self.root.join("player/target/debug").join(target.binary()),
         ]);
         let abi = format!("GAMEWAFFLE_RUNTIME_ABI_{}\0", gamewaffle_compiler::build::RUNTIME_ABI);
         for path in candidates {

@@ -88,12 +88,11 @@ async function library(request,url){
     return json({ok:true});
   }
   if(request.method!=='POST')return json({error:'Method not allowed.'},405);
-  await engine();
   const id=crypto.randomUUID();
   const seed=crypto.getRandomValues(new Uint8Array(32));
-  const label='browser/'+id;
   let files, name;
   if(url.searchParams.has('import')){
+    await engine();
     files=read_project_archive(await readBytes(request));
     const manifest=files.find(([file])=>file==='project.json')[1];
     name=JSON.parse(new TextDecoder().decode(manifest)).name??'Untitled game';
@@ -113,11 +112,7 @@ async function library(request,url){
     const text=new TextEncoder();
     files=Object.entries(starter).map(([file,value])=>[file,text.encode(value)]);
   }
-  const session=new BrowserProject(files,label,seed,0);
-  try{
-    await storage.create({id,name,seed,revision:0,updated:Date.now()},files);
-    remember(id,session);
-  }catch(error){session.free();throw error;}
+  await storage.create({id,name,seed,revision:0,updated:Date.now()},files);
   return json({url:urlFor('p/'+id+'/').href});
 }
 
@@ -176,6 +171,9 @@ async function projectRequest(id,request,path,url,client){
     if(!key||key.length>250)return json({error:'Invalid draft request.'},400);
     const data=await storage.recovery(id,key,method,method==='PUT'?await readBytes(request,16*1024*1024):null);
     return data===null?json(method==='GET'?null:{ok:true}):output(data,'application/json');
+  }
+  if(method==='GET'&&path==='/api/project'&&url.searchParams.has('manifest')&&!sessions.has(id)){
+    return json({path:'browser/'+id,project:await storage.manifest(id),building:true,previewKey:''});
   }
   const project=await open(id);
   const prior=project.revision();

@@ -231,7 +231,7 @@ impl Core {
             }
         }
         self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks % 60 == 1 {
+        if self.game.runtime.take_save_request() || self.ticks % 60 == 1 {
             self.refresh_ram();
         }
         Ok(())

@@ -633,7 +633,7 @@ mod tests {
         fs::create_dir(&project).unwrap();
         fs::write(project.join("project.json"),
             r#"{"name":"Native playtest","start":"first","rooms":{"first":{"cols":24,"rows":16},"next":{"cols":24,"rows":16}}}"#).unwrap();
-        let bin = dir.path().join("player/target/debug");
+        let bin = dir.path().join("player/target/release");
         fs::create_dir_all(&bin).unwrap();
         let player = bin.join("gamewaffle-player");
         let record = bin.join("args");
@@ -643,10 +643,21 @@ mod tests {
             gamewaffle_compiler::build::RUNTIME_ABI,
         )).unwrap();
         fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).unwrap();
+        let debug_player = dir.path().join("player/target/debug/gamewaffle-player");
+        fs::create_dir_all(debug_player.parent().unwrap()).unwrap();
+        fs::write(&debug_player, format!(
+            "#!/bin/sh\nexit 1\n# GAMEWAFFLE_RUNTIME_ABI_{}\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
+            gamewaffle_compiler::build::RUNTIME_ABI,
+        )).unwrap();
+        fs::set_permissions(&debug_player, fs::Permissions::from_mode(0o755)).unwrap();
         let server = EditorServer::start(dir.path(), &project, dir.path(), "http://127.0.0.1:9999/").unwrap();
         let host = server.url.trim_start_matches("http://");
         let denied = exchange(host, "/api/playtest", "POST", Some("https://example.invalid"), r#"{"room":"next"}"#);
         assert!(denied.starts_with("HTTP/1.1 403"), "{denied}");
+        let manifest = exchange(host, "/api/project?manifest=1", "GET", None, "");
+        assert!(manifest.contains("\"building\":true"), "{manifest}");
+        let details = exchange(host, "/api/project", "GET", None, "");
+        assert!(details.starts_with("HTTP/1.1 200"), "{details}");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let status = exchange(host, "/api/status", "GET", None, "");

@@ -31,7 +31,7 @@ const groups = {
   combat: {name:'Combat',color:'#933c56',commands:['set_health','damage_entity','heal_entity','damage','fire_projectile',
     'set_entity_team','set_entity_max_health','set_health_bar']},
   tile: {name:'Tiles',color:'#784f89',commands:tileCommands},
-  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_exit','set_room_gravity','set_air_drag','checkpoint','go_to_last_checkpoint']},
+  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_exit','set_room_gravity','set_air_drag','save_game','checkpoint','go_to_last_checkpoint']},
   camera: {name:'Camera',color:'#475d8a',commands:['camera_follow_entity','follow_player','group_camera','follow','camera',
     'camera_zoom','set_camera_bottom_inset','reset_room_camera','set_default_camera','set_split_screen']},
   background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','set_background_image_transform','draw_background_sprite',...gradientCommands]},

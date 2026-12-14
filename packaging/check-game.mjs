@@ -198,6 +198,17 @@ console.log('Passed room shader cartridge and parameter checks');
 
 // Two physical controls can hold one action across several input frames.
 const {parseScript}=await import('../src/wafflescript.mjs');
+const scriptedSave=await compileProject('demo',{
+  project:{name:'Scripted save',start:'room',tileSize:16,rooms:{room:{cols:16,rows:8,script:'scripts/rooms/room.ws'}}},
+  scripts:new Map([['room:room',parseScript('on start\n  global.saved = 23\n  save_game()\nend')]]),
+});
+assert.equal(scriptedSave.runtimeAbi,45);
+const saveRuntime=Runtime.from_cartridge(pack(scriptedSave));
+saveRuntime.advance_buttons(0,1);
+assert.equal(saveRuntime.take_save_request(),true);
+assert.equal(decodeSave(saveRuntime.save_game()).globals.saved,'23');
+assert.equal(saveRuntime.take_save_request(),false);
+saveRuntime.free();
 const dialogUnit=parseScript('on start\n  ask("Open the door?")\n  say("Choose a route.")\nend');
 const dialogCart=await compileProject('demo',{project:{name:'Dialogue controls',start:'room',tileSize:16,rooms:{room:{cols:12,rows:8}}},
   scripts:new Map([['room:room',dialogUnit]])});
@@ -1056,6 +1067,8 @@ const terminal=unpack(pack(await compileProject(resolve('demo'),{project:display
 assert.equal(terminal.displayMode,'ascii');
 assert.equal(terminal.colorProfile,'grayscale');
 assert.equal(terminal.runtimeAbi,39);
+assert.equal(terminal.shaders['@display/ascii'].title,'ASCII display');
+assert.equal(terminal.shaders['@display/ascii'].uniformSize,48);
 const displayAtlas=terminal.atlases[terminal.start];
 const ordinaryAtlas=cart.atlases[terminal.start];
 const [terminalSprite,terminalRect]=Object.entries(displayAtlas.entries).find(([id])=>id.startsWith('sprite/'));

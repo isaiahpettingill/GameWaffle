@@ -5,6 +5,28 @@ pub const CELL_SIZE: usize = 8;
 pub const DISPLAY_CELLS_ABI: u32 = 39;
 const CP437: &[u8; 256 * CELL_SIZE] = include_bytes!("../../asset-codec/data/cp437-8x8.bin");
 
+const GLYPHS: [[[u32; CELL_SIZE]; CELL_SIZE]; 6] = {
+    let codes = [b'.', b':', 0xb0, b'+', 0xb1, 0xb2];
+    let mut patterns = [[[0; CELL_SIZE]; CELL_SIZE]; 6];
+    let mut glyph = 0;
+    while glyph < codes.len() {
+        let mut row = 0;
+        while row < CELL_SIZE {
+            let bits = CP437[codes[glyph] as usize * CELL_SIZE + row];
+            let mut col = 0;
+            while col < CELL_SIZE {
+                if bits & (0x80 >> col) != 0 {
+                    patterns[glyph][row][col] = u32::MAX;
+                }
+                col += 1;
+            }
+            row += 1;
+        }
+        glyph += 1;
+    }
+    patterns
+};
+
 #[derive(Clone, Copy)]
 pub enum DisplayCells {
     Ascii,
@@ -24,62 +46,55 @@ impl DisplayCells {
         target: &mut [u8],
         target_pitch: usize,
     ) {
-        const RAMP: [usize; 6] = [
-            b'.' as usize,
-            b':' as usize,
-            0xb0,
-            b'+' as usize,
-            0xb1,
-            0xb2,
-        ];
-
         let [width, height] = size;
+        if matches!(self, Self::Pixel) {
+            let background = profile.background(background);
+            let paper = [background[0], background[1], background[2], 255];
+            let gaps = cell_size >= 3;
+            let ink_size = cell_size - usize::from(gaps);
+            let line_width = width * cell_size * 4;
+            for y in 0..height {
+                let start = y * cell_size * target_pitch;
+                let row = &source[y * source_pitch..][..width * 4];
+                for (pixel, cell) in row.chunks_exact(4)
+                    .zip(target[start..start + line_width].chunks_exact_mut(cell_size * 4))
+                {
+                    let ink = [pixel[0], pixel[1], pixel[2], 255];
+                    for col in cell[..ink_size * 4].chunks_exact_mut(4) {
+                        col.copy_from_slice(&ink);
+                    }
+                    if gaps { cell[ink_size * 4..].copy_from_slice(&paper); }
+                }
+                for row in 1..ink_size {
+                    target.copy_within(start..start + line_width, start + row * target_pitch);
+                }
+                if gaps {
+                    let last = start + ink_size * target_pitch;
+                    for pixel in target[last..last + line_width].chunks_exact_mut(4) {
+                        pixel.copy_from_slice(&paper);
+                    }
+                }
+            }
+            return;
+        }
+
+        let to_word = |[r, g, b]: [u8; 3]| u32::from_ne_bytes([r, g, b, 255]);
         let pale = profile.background([255; 3]);
         let dark = profile.background([0; 3]);
-        let background = profile.background(background);
-        let backdrop = [background[0], background[1], background[2], 255];
-        // At low magnification a full-device-pixel gap would overwhelm the ink.
-        let ink_size = cell_size - usize::from(cell_size >= 3);
+        let papers = [(luma(dark), to_word(dark)), (luma(pale), to_word(pale))];
         for y in 0..height {
             let row = &source[y * source_pitch..][..width * 4];
             for (x, pixel) in row.chunks_exact(4).enumerate() {
-                let ink = [pixel[0], pixel[1], pixel[2], 255];
-                let start = y * cell_size * target_pitch + x * cell_size * 4;
-                if matches!(self, Self::Pixel) {
-                    for row in 0..cell_size {
-                        let offset = start + row * target_pitch;
-                        for (col, pixel) in target[offset..offset + cell_size * 4]
-                            .chunks_exact_mut(4)
-                            .enumerate()
-                        {
-                            pixel.copy_from_slice(if row < ink_size && col < ink_size {
-                                &ink
-                            } else {
-                                &backdrop
-                            });
-                        }
-                    }
-                    continue;
-                }
-                let (rows, paper) = {
-                    let luminance = luma([ink[0], ink[1], ink[2]]);
-                    let paper = if luminance < 32 { pale } else { dark };
-                    let contrast = luminance.abs_diff(luma(paper));
-                    let code = RAMP[usize::from(contrast) * RAMP.len() / 256];
-                    (&CP437[code * CELL_SIZE..][..CELL_SIZE], paper)
-                };
-                let paper = [paper[0], paper[1], paper[2], 255];
-                for (row, &bits) in rows.iter().enumerate() {
+                let rgb = [pixel[0], pixel[1], pixel[2]];
+                let ink = to_word(rgb);
+                let luminance = luma(rgb);
+                let (paper_luma, paper) = papers[usize::from(luminance < 32)];
+                let glyph = &GLYPHS[usize::from(luminance.abs_diff(paper_luma)) * GLYPHS.len() / 256];
+                let start = y * CELL_SIZE * target_pitch + x * CELL_SIZE * 4;
+                for (row, mask) in glyph.iter().enumerate() {
                     let offset = start + row * target_pitch;
-                    for (col, pixel) in target[offset..offset + CELL_SIZE * 4]
-                        .chunks_exact_mut(4)
-                        .enumerate()
-                    {
-                        pixel.copy_from_slice(if bits & (0x80 >> col) != 0 {
-                            &ink
-                        } else {
-                            &paper
-                        });
+                    for (pixel, mask) in target[offset..offset + CELL_SIZE * 4].chunks_exact_mut(4).zip(mask) {
+                        pixel.copy_from_slice(&((ink & mask) | (paper & !mask)).to_ne_bytes());
                     }
                 }
             }

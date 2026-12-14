@@ -183,6 +183,7 @@ impl State {
             let path = request.url().split('?').next().unwrap_or("/");
             let file = match path {
                 "/" | "/projects" => Some(("projects.html", "text/html; charset=utf-8")),
+                "/index.html" => Some(("index.html", "text/html; charset=utf-8")),
                 path => static_asset(path),
             };
             if let Some((file, mime)) = file

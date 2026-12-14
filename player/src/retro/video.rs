@@ -28,6 +28,13 @@ struct RoomTextures<'a> {
     gradient: crate::gradient::Layer<'a>,
     split: [split::Targets<'a>; 4],
 }
+
+struct CellSurfaces {
+    source: Surface<'static>,
+    cells: Surface<'static>,
+    output: Surface<'static>,
+}
+
 self_cell!(
     struct CachedAtlas {
         owner: TextureCreator<SurfaceContext<'static>>,
@@ -39,7 +46,7 @@ self_cell!(
 pub(super) struct Video {
     canvas: Canvas<Surface<'static>>,
     presentation: Option<Surface<'static>>,
-    cells: Option<(Surface<'static>, Surface<'static>)>,
+    cells: Option<CellSurfaces>,
     atlas: Option<(String, bool, bool, CachedAtlas)>,
     pub dimensions: [u32; 2],
     rectangles: Vec<FRect>,
@@ -225,14 +232,18 @@ impl Video {
         } else { output_scale };
         if let Some(mode) = cell_mode {
             let [cw, ch] = [w * cell_pitch, h * cell_pitch];
-            if self.cells.as_ref().is_none_or(|(cells, _)| cells.width() != cw || cells.height() != ch) {
-                self.cells = Some((
-                    Surface::new(cw, ch, PixelFormat::RGBA32)?,
-                    Surface::new(cw, ch, PixelFormat::XRGB8888)?,
-                ));
+            if self.cells.as_ref().is_none_or(|buffers| {
+                buffers.source.width() != w || buffers.source.height() != h
+                    || buffers.cells.width() != cw || buffers.cells.height() != ch
+            }) {
+                self.cells = Some(CellSurfaces {
+                    source: Surface::new(w, h, PixelFormat::RGBA32)?,
+                    cells: Surface::new(cw, ch, PixelFormat::RGBA32)?,
+                    output: Surface::new(cw, ch, PixelFormat::XRGB8888)?,
+                });
             }
-            let (cells, converted) = self.cells.as_mut().unwrap();
-            let rgba = surface.convert_format(PixelFormat::RGBA32)?;
+            let CellSurfaces { source: rgba, cells, output } = self.cells.as_mut().unwrap();
+            surface.blit(None, rgba, None)?;
             let pitch = cells.pitch() as usize;
             rgba.with_lock(|source| cells.with_lock_mut(|target| {
                 let background = snapshot.room_settings.background.as_deref().unwrap_or(&room.background);
@@ -240,8 +251,8 @@ impl Video {
                 mode.draw(game.media.color_profile, background, cell_pitch as usize, source, [w as usize, h as usize],
                     rgba.pitch() as usize, target, pitch);
             }));
-            cells.blit(None, converted, None)?;
-            surface = converted;
+            cells.blit(None, output, None)?;
+            surface = output;
         }
         let [width, height] = display.map(|pixels| pixels * output_scale);
         if display != [w, h] {

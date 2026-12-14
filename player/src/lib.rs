@@ -4,6 +4,7 @@ mod mapping;
 mod media;
 mod relay;
 mod relay_lobby;
+mod recording;
 mod shaders;
 #[cfg(feature = "libretro")]
 mod retro;
@@ -22,7 +23,7 @@ use sdl3::{
     video::Window,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
@@ -32,6 +33,14 @@ type Error = Box<dyn std::error::Error>;
 const TICK: Duration = Duration::from_nanos(16_666_667);
 const MAX_CATCH_UP: u32 = 3;
 const UPDATE_BUDGET: Duration = Duration::from_millis(8);
+const MAX_CACHED_ATLASES: usize = 3;
+const ATLAS_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+struct RoomTexture<'a> {
+    room: String,
+    texture: Texture<'a>,
+    bytes: usize,
+}
 
 fn active_track<'a>(setting: &'a Option<String>, default: &'a Option<String>) -> Option<&'a str> {
     setting
@@ -65,7 +74,7 @@ impl Game {
     }
     fn from_cartridge(bytes: &[u8], connected: u8, gamepads: Option<u8>, window: [u32; 2], seed: Option<u32>, room: Option<&str>) -> Result<Self, Error> {
         std::hint::black_box(
-            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0GAMEWAFFLE_RUNTIME_ABI_40\0GAMEWAFFLE_RUNTIME_ABI_41\0GAMEWAFFLE_RUNTIME_ABI_42\0GAMEWAFFLE_RUNTIME_ABI_43\0GAMEWAFFLE_RUNTIME_ABI_44\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
+            b"GAMEWAFFLE_CARTRIDGE_3\0GAMEWAFFLE_RUNTIME_ABI_3\0GAMEWAFFLE_RUNTIME_ABI_4\0GAMEWAFFLE_RUNTIME_ABI_5\0GAMEWAFFLE_RUNTIME_ABI_6\0GAMEWAFFLE_RUNTIME_ABI_7\0GAMEWAFFLE_RUNTIME_ABI_8\0GAMEWAFFLE_RUNTIME_ABI_9\0GAMEWAFFLE_RUNTIME_ABI_10\0GAMEWAFFLE_RUNTIME_ABI_11\0GAMEWAFFLE_RUNTIME_ABI_12\0GAMEWAFFLE_RUNTIME_ABI_13\0GAMEWAFFLE_RUNTIME_ABI_14\0GAMEWAFFLE_RUNTIME_ABI_15\0GAMEWAFFLE_RUNTIME_ABI_16\0GAMEWAFFLE_RUNTIME_ABI_17\0GAMEWAFFLE_RUNTIME_ABI_18\0GAMEWAFFLE_RUNTIME_ABI_19\0GAMEWAFFLE_RUNTIME_ABI_20\0GAMEWAFFLE_RUNTIME_ABI_21\0GAMEWAFFLE_RUNTIME_ABI_22\0GAMEWAFFLE_RUNTIME_ABI_23\0GAMEWAFFLE_RUNTIME_ABI_24\0GAMEWAFFLE_RUNTIME_ABI_25\0GAMEWAFFLE_RUNTIME_ABI_26\0GAMEWAFFLE_RUNTIME_ABI_27\0GAMEWAFFLE_RUNTIME_ABI_28\0GAMEWAFFLE_RUNTIME_ABI_29\0GAMEWAFFLE_RUNTIME_ABI_30\0GAMEWAFFLE_RUNTIME_ABI_31\0GAMEWAFFLE_RUNTIME_ABI_32\0GAMEWAFFLE_RUNTIME_ABI_33\0GAMEWAFFLE_RUNTIME_ABI_34\0GAMEWAFFLE_RUNTIME_ABI_35\0GAMEWAFFLE_RUNTIME_ABI_36\0GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_RUNTIME_ABI_38\0GAMEWAFFLE_RUNTIME_ABI_39\0GAMEWAFFLE_RUNTIME_ABI_40\0GAMEWAFFLE_RUNTIME_ABI_41\0GAMEWAFFLE_RUNTIME_ABI_42\0GAMEWAFFLE_RUNTIME_ABI_43\0GAMEWAFFLE_RUNTIME_ABI_44\0GAMEWAFFLE_RUNTIME_ABI_45\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
         );
         let seed = match seed {
             Some(seed) => seed,
@@ -136,46 +145,264 @@ fn buttons(keys: [bool; 8]) -> Input {
     }
 }
 
-fn overlay(width: u32, height: u32) -> [FRect; 12] {
-    let (w, h) = (width as f32, height as f32);
-    let size = (h * 0.17).min(w * 0.125).clamp(12., 54.);
-    let y = h - size * 3. - 4.;
-    let right = w - size * 3. - 5.;
-    let rect = |x, y| FRect::new(x, y, size - 1., size - 1.);
-    [
-        rect(5. + size, y),
-        rect(5. + size, y + size * 2.),
-        rect(5., y + size),
-        rect(5. + size * 2., y + size),
-        rect(right, y + size * 1.4),
-        rect(right + size, y + size * 1.7),
-        rect(right + size * 2., y + size * 2.),
-        FRect::new(w / 2. - 23., h - size - 4., 46., size - 1.),
-        rect(w - size - 4., 4.),
-        rect(4., 4.),
-        rect(6. + size, 4.),
-        rect(w - size * 2. - 6., 4.),
-    ]
+struct PlayerLayout {
+    extent: [u32; 2],
+    game_x: f32,
+    buttons: [FRect; 10],
+    toolbar: [FRect; 4],
+    debug_y: f32,
 }
 
-fn touch_button(
-    canvas: &Canvas<Window>,
-    [width, height]: [u32; 2],
-    x: f32,
-    y: f32,
-) -> Option<usize> {
-    let (w, h) = canvas.output_size().ok()?;
-    let scale = presentation_scale([width, height], [w, h]);
+const DEBUG_PANEL_HEIGHT: u32 = 64;
+
+impl PlayerLayout {
+    fn new([width, height]: [u32; 2], touch: bool, debug_outside: bool) -> Self {
+        let control_width = if touch { width.max(240) } else { width };
+        let size = ((height as f32 * 0.17).min(control_width as f32 * 0.125))
+            .clamp(16., 54.).round() as u32;
+        let size_f = size as f32;
+        let toolbar_y = height as f32 + 2.;
+        let y = toolbar_y + size_f + 4.;
+        let right = control_width as f32 - size_f * 3. - 5.;
+        let rect = |x, y| FRect::new(x, y, size_f - 1., size_f - 1.);
+        let toolbar = |index: u32| {
+            let left = index * control_width / 5;
+            let right = (index + 1) * control_width / 5;
+            FRect::new((left + 2) as f32, toolbar_y, (right - left - 4) as f32, size_f - 1.)
+        };
+        let base_height = height + if touch { size * 4 + 10 } else { 0 };
+        let debug_y = if debug_outside { base_height } else { height.saturating_sub(DEBUG_PANEL_HEIGHT) } as f32;
+        let button_width = (control_width / 4).min(56);
+        Self {
+            extent: [control_width, base_height + if debug_outside { DEBUG_PANEL_HEIGHT } else { 0 }],
+            debug_y,
+            game_x: (control_width - width) as f32 / 2.,
+            buttons: [
+                rect(5. + size_f, y),
+                rect(5. + size_f, y + size_f * 2.),
+                rect(5., y + size_f),
+                rect(5. + size_f * 2., y + size_f),
+                rect(right, y + size_f * 1.4),
+                rect(right + size_f, y + size_f * 1.7),
+                rect(right + size_f * 2., y + size_f * 2.),
+                toolbar(2), toolbar(1), toolbar(0),
+            ],
+            toolbar: std::array::from_fn(|index| {
+                let left = index as u32 * button_width;
+                FRect::new((left + 2) as f32, debug_y + 3., button_width.saturating_sub(4) as f32, 14.)
+            }),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PlayerDebug {
+    previous: Option<Instant>,
+    elapsed: Duration,
+    frames: u32,
+    peak: Duration,
+    timing: String,
+    errors: VecDeque<String>,
+}
+
+impl PlayerDebug {
+    fn frame(&mut self, presented: Instant) {
+        if let Some(previous) = self.previous.replace(presented) {
+            let interval = presented.duration_since(previous);
+            self.elapsed += interval;
+            self.frames += 1;
+            self.peak = self.peak.max(interval);
+            if self.elapsed >= Duration::from_millis(500) {
+                self.timing = format!("FPS {:.1}   Peak {:.1} ms",
+                    f64::from(self.frames) / self.elapsed.as_secs_f64(),
+                    self.peak.as_secs_f64() * 1000.);
+                self.elapsed = Duration::ZERO;
+                self.frames = 0;
+                self.peak = Duration::ZERO;
+            }
+        }
+    }
+
+    fn collect_errors(&mut self, events: &[gamewaffle_runtime::RuntimeEvent]) {
+        for event in events {
+            if let gamewaffle_runtime::RuntimeEvent::ScriptError { actor, event, message } = event {
+                let text = format!("Script {actor}/{event}: {message}");
+                if self.errors.back() != Some(&text) {
+                    self.errors.push_back(text);
+                    if self.errors.len() > 3 {
+                        self.errors.pop_front();
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw(&self, canvas: &mut Canvas<Window>, top: f32, width: u32, connected: u8, status: &str) -> Result<(), Error> {
+        let columns = (width.saturating_sub(16) as usize / 8).max(1);
+        let mut messages = Vec::new();
+        let limit = 2;
+        for text in std::iter::once(status).chain(self.errors.iter().rev().map(String::as_str)) {
+            let mut remaining = text.chars().filter(|c| !c.is_control()).peekable();
+            while messages.len() < limit && remaining.peek().is_some() {
+                messages.push(remaining.by_ref().take(columns).collect::<String>());
+            }
+            if messages.len() == limit { break; }
+        }
+        let top = top + 16.;
+        canvas.set_draw_color(Color::RGB(183, 211, 248));
+        canvas.draw_debug_text(if self.timing.is_empty() { "FPS ..." } else { &self.timing }, (8., top + 4.))?;
+        let mut players = String::from("Players:");
+        for slot in 0..4 {
+            if connected & (1 << slot) != 0 {
+                players.push_str(&format!(" P{}", slot + 1));
+            }
+        }
+        if connected == 0 {
+            players.push_str(" None");
+        }
+        canvas.draw_debug_text(&players, (8., top + 14.))?;
+        canvas.set_draw_color(Color::RGB(255, 163, 153));
+        for (row, line) in messages.iter().enumerate() {
+            canvas.draw_debug_text(line, (8., top + 24. + row as f32 * 10.))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn touch_controls_fit_below_the_game() {
+    for display in [[128, 128], [320, 240], [512, 288]] {
+        assert_eq!(PlayerLayout::new(display, false, false).extent, display);
+        let layout = PlayerLayout::new(display, true, false);
+        let [width, height] = layout.extent;
+        assert!(layout.game_x >= 0. && layout.game_x + display[0] as f32 <= width as f32);
+        for (index, rect) in layout.buttons.iter().enumerate() {
+            assert!(rect.y >= display[1] as f32 && rect.y + rect.h <= height as f32);
+            assert!(rect.x >= 0. && rect.x + rect.w <= width as f32);
+            for other in &layout.buttons[..index] {
+                assert!(rect.x + rect.w <= other.x || other.x + other.w <= rect.x
+                    || rect.y + rect.h <= other.y || other.y + other.h <= rect.y);
+            }
+        }
+        assert!(layout.toolbar.iter().all(|rect| rect.y >= 0. && rect.y + rect.h <= display[1] as f32));
+    }
+}
+
+fn touch_button(canvas: &Canvas<Window>, display: [u32; 2], outside: bool, x: f32, y: f32) -> Option<usize> {
+    control_at(canvas, display, true, outside, x, y, false)
+}
+
+fn window_output_size(canvas: &Canvas<Window>) -> Result<(u32, u32), Error> {
+    let (mut width, mut height) = (0, 0);
+    if !unsafe { sdl3::sys::render::SDL_GetRenderOutputSize(canvas.raw(), &mut width, &mut height) } {
+        return Err(sdl3::get_error().into());
+    }
+    Ok((width as u32, height as u32))
+}
+
+fn control_at(canvas: &Canvas<Window>, display: [u32; 2], touch: bool, outside: bool, x: f32, y: f32, toolbar: bool) -> Option<usize> {
+    let layout = PlayerLayout::new(display, touch, outside);
+    let (w, h) = window_output_size(canvas).ok()?;
+    let [width, height] = layout.extent;
+    let scale = presentation_scale(layout.extent, [w, h]);
+    let scale = if scale >= 1. { scale.floor() } else { scale };
     if scale <= 0. { return None; }
     let lx = (x * w as f32 - (w as f32 - width as f32 * scale) / 2.) / scale;
     let ly = (y * h as f32 - (h as f32 - height as f32 * scale) / 2.) / scale;
-    overlay(width, height)
-        .iter()
-        .position(|r| lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h)
+    let controls: &[FRect] = if toolbar { &layout.toolbar } else { &layout.buttons };
+    controls.iter().position(|r| lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h)
+}
+
+fn show_touch_controls(available: bool, override_visibility: Option<bool>, controllers: &[Gamepad]) -> bool {
+    !cfg!(target_os = "android") && override_visibility.unwrap_or_else(|| {
+        // SDL tracks hot-plugged keyboards on the event thread.
+        available && !unsafe { sdl3::sys::keyboard::SDL_HasKeyboard() }
+            && !controllers.iter().any(Gamepad::connected)
+    })
 }
 
 fn presentation_scale([width, height]: [u32; 2], [available_w, available_h]: [u32; 2]) -> f32 {
     (available_w as f32 / width as f32).min(available_h as f32 / height as f32)
+}
+
+fn fit_debug_panel(
+    canvas: &mut Canvas<Window>, display: [u32; 2], touch: bool,
+) -> (bool, Option<(u32, u32)>) {
+    let Ok((width, height)) = window_output_size(canvas) else { return (false, None) };
+    let base = PlayerLayout::new(display, touch, false).extent;
+    let panel = PlayerLayout::new(display, touch, true).extent;
+    let scale = presentation_scale(base, [width, height]);
+    let scale = if scale >= 1. { scale.floor() } else { scale };
+    let needed = (panel[1] as f32 * scale).ceil() as u32;
+    if needed <= height {
+        return (true, None);
+    }
+    let window = canvas.window_mut();
+    if height == 0 || window.is_maximized() || window.fullscreen_state() != sdl3::video::FullscreenType::Off {
+        return (false, None);
+    }
+    let (w, h) = window.size();
+    let expanded = (f64::from(needed) * f64::from(h) / f64::from(height)).ceil() as u32;
+    if window.get_display().and_then(|display| display.get_usable_bounds())
+        .is_ok_and(|bounds| expanded > bounds.height())
+    {
+        return (false, None);
+    }
+    if window.set_size(w, expanded).is_ok() {
+        (true, Some((h, expanded)))
+    } else {
+        (false, None)
+    }
+}
+
+/// Pixel display gaps depend only on the output geometry, so the scene can stay on the GPU.
+fn draw_pixel_gaps<T: sdl3::render::RenderTarget>(
+    canvas: &mut Canvas<T>, area: FRect, [columns, rows]: [u32; 2],
+    pitch: u32, background: [u8; 3], rects: &mut Vec<FRect>,
+) -> Result<(), Error> {
+    if pitch < 3 {
+        return Ok(());
+    }
+    let cell_w = area.w / columns as f32;
+    let cell_h = area.h / rows as f32;
+    let gap_w = cell_w / pitch as f32;
+    let gap_h = cell_h / pitch as f32;
+    rects.clear();
+    rects.extend((1..=columns).map(|column| FRect::new(
+        area.x + cell_w * column as f32 - gap_w, area.y, gap_w, area.h,
+    )));
+    rects.extend((1..=rows).map(|row| FRect::new(
+        area.x, area.y + cell_h * row as f32 - gap_h, area.w, gap_h,
+    )));
+    canvas.set_draw_color(Color::RGB(background[0], background[1], background[2]));
+    canvas.fill_rects(rects)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn pixel_grid_matches_composited_cells() {
+    let source = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    let background = [24, 15, 9];
+    for pitch in [2, 3, 5] {
+        let edge = 2 * pitch;
+        let mut canvas = sdl3::surface::Surface::new(edge, edge, PixelFormat::RGBA32).unwrap()
+            .into_canvas().unwrap();
+        let creator = canvas.texture_creator();
+        let mut scene = creator.create_texture_streaming(PixelFormat::RGBA32, 2, 2).unwrap();
+        scene.update(None, &source, 8).unwrap();
+        scene.set_scale_mode(sdl3::render::ScaleMode::Nearest);
+        let area = FRect::new(0., 0., edge as f32, edge as f32);
+        canvas.copy(&scene, None, area).unwrap();
+        draw_pixel_gaps(&mut canvas, area, [2, 2], pitch, background, &mut Vec::new()).unwrap();
+        canvas.present();
+        let mut expected = vec![0; edge as usize * edge as usize * 4];
+        gamewaffle_runtime::display_cells::DisplayCells::Pixel.draw(
+            ColorProfile::Original, background, pitch as usize, &source, [2, 2], 8, &mut expected, edge as usize * 4,
+        );
+        canvas.surface().with_lock(|pixels| assert_eq!(pixels, expected));
+    }
 }
 
 fn direct_touch(id: sdl3::sys::touch::SDL_TouchID) -> bool {
@@ -1321,6 +1548,10 @@ fn run_player(
     let mut raw = Vec::new();
     let mut setup: Option<mapping::Setup> = None;
     let mut slot = 1;
+    let mut recording: Option<recording::Recording> = None;
+    let mut debug: Option<PlayerDebug> = None;
+    let mut debug_outside = false;
+    let mut debug_resize = None;
     let mut mouse = [false; 2];
     let mut controllers: Vec<Gamepad> = pads
         .gamepads()?
@@ -1353,9 +1584,14 @@ fn run_player(
     let _checkpoints = AndroidCheckpoints::enable(resume);
     let mut controller_slots = [None; 4];
     let mut first_controller_slot = None;
-    let mut texture = None;
+    let mut atlases = VecDeque::<RoomTexture<'_>>::new();
     let mut frame_texture = None;
     let mut cell_texture = None;
+    let mut ascii_texture = None;
+    let mut ascii_pass = gamewaffle_runtime::ShaderPass {
+        shader: "@display/ascii".into(),
+        uniforms: vec![0; 12],
+    };
     let mut ripple_texture = None;
     let mut split_targets = Default::default();
     let mut shader_pipeline = shaders::Pipeline::new(&canvas);
@@ -1366,9 +1602,8 @@ fn run_player(
     let mut shader_game=None;
     let mut hd_texture = None;
     let mut frame_dimensions = [0, 0];
-    let mut atlas_id = String::new();
-    let mut touch = !cfg!(target_os = "android")
-        && (touch_requested || sdl3::touch::num_touch_devices().into_iter().any(|id| direct_touch(id.into())));
+    let mut touch_available = !cfg!(target_os = "android")
+        && sdl3::touch::num_touch_devices().into_iter().any(|id| direct_touch(id.into()));
     let mut touch_override = touch_requested.then_some(true);
     let mut fingers = BTreeMap::new();
     let mut taps = [false; 8];
@@ -1381,6 +1616,7 @@ fn run_player(
 
     let mut frames = 0;
     let mut particle_rects = Vec::new();
+    let mut pixel_gaps = Vec::new();
     let mut lobby_requested = online_at_start;
     let mut relay_session: Option<relay::Session> = None;
     let mut lobby_notice = String::new();
@@ -1393,6 +1629,7 @@ fn run_player(
             if let Some(session) = relay_session.take() {
                 session.close();
                 game = None;
+                atlases.clear();
                 mixer.reset();
             }
             set_online_playing(false);
@@ -1414,8 +1651,8 @@ fn run_player(
                             canvas.window_mut().set_title(&title)?;
                             game = Some(new);
                             relay_session = Some(active.session);
-                            texture = None;
-                            atlas_id.clear();
+                            atlases.clear();
+                            if let Some(debug) = &mut debug { *debug = PlayerDebug::default(); }
                             status.clear();
                             mixer.reset();
                             set_online_playing(true);
@@ -1439,33 +1676,91 @@ fn run_player(
         let networked = network.is_some() || relay_session.is_some();
         let frame_started = Instant::now();
         for event in pump.poll_iter() {
+            let touch = show_touch_controls(touch_available, touch_override, &controllers);
+            if !cfg!(target_os = "android") && setup.is_none()
+                && matches!(event, Event::KeyDown { scancode: Some(Key::F3), repeat: false, .. })
+            {
+                if debug.take().is_none() {
+                    let mut panel = PlayerDebug::default();
+                    if let Some(game) = &game {
+                        panel.collect_errors(game.runtime.events());
+                    }
+                    debug = Some(panel);
+                    (debug_outside, debug_resize) = fit_debug_panel(&mut canvas, display, touch);
+                } else {
+                    debug_outside = false;
+                    if let Some((original, expanded)) = debug_resize.take() {
+                        let window = canvas.window_mut();
+                        let (width, height) = window.size();
+                        if height == expanded && !window.is_maximized()
+                            && window.fullscreen_state() == sdl3::video::FullscreenType::Off
+                        {
+                            let _ = window.set_size(width, original);
+                        }
+                    }
+                }
+                continue;
+            }
+            let toolbar = if !cfg!(target_os = "android") && setup.is_none() {
+                match event {
+                    Event::MouseButtonDown { which, mouse_btn: sdl3::mouse::MouseButton::Left, x, y, .. }
+                        if debug.is_some() && which != u32::MAX => {
+                        let (width, height) = canvas.window().size();
+                        control_at(&canvas, display, touch, debug_outside, x / width as f32, y / height as f32, true)
+                    }
+                    Event::FingerDown { x, y, .. } if debug.is_some() => {
+                        control_at(&canvas, display, touch, debug_outside, x, y, true)
+                    }
+                    Event::KeyDown { scancode: Some(Key::F8), repeat: false, .. } => Some(0),
+                    _ => None,
+                }
+            } else { None };
+            if toolbar == Some(0) {
+                if let Some(active) = recording.take() {
+                    status = match active.finish() {
+                        Ok(path) => {
+                            eprintln!("Recording saved to {}", path.display());
+                            "Recording saved".to_owned()
+                        }
+                        Err(error) => error.to_string(),
+                    };
+                } else if game.is_some() {
+                    let start = window_output_size(&canvas).and_then(|(width, height)| {
+                        let extent = PlayerLayout::new(display, touch, debug_outside).extent;
+                        let scale = presentation_scale(extent, [width, height]);
+                        let scale = if scale >= 1. { scale.floor() } else { scale };
+                        let pixels = display.map(|axis| (axis as f32 * scale).round().max(1.) as u32);
+                        recording::Recording::start(pixels)
+                    });
+                    match start {
+                        Ok(active) => { recording = Some(active); status.clear(); }
+                        Err(error) => status = error.to_string(),
+                    }
+                }
+                continue;
+            }
             if setup.is_none() && !networked {
-                let command = match event {
-                    Event::KeyDown {
+                let command = match (toolbar, &event) {
+                    (Some(2), _) => Some(true),
+                    (Some(3), _) => Some(false),
+                    (_, Event::KeyDown {
                         scancode: Some(Key::F5),
                         repeat: false,
                         ..
-                    } => Some(true),
-                    Event::KeyDown {
+                    }) => Some(true),
+                    (_, Event::KeyDown {
                         scancode: Some(Key::F9),
                         repeat: false,
                         ..
-                    } => Some(false),
-                    Event::KeyDown {
+                    }) => Some(false),
+                    (_, Event::KeyDown {
                         scancode: Some(Key::F6),
                         repeat: false,
                         ..
-                    } => {
+                    }) | (Some(1), _) => {
                         slot = slot % 3 + 1;
                         status = format!("Save slot {slot}");
                         continue;
-                    }
-                    Event::FingerDown { x, y, .. } if touch && !cfg!(target_os = "android") => {
-                        match touch_button(&canvas, display, x, y) {
-                            Some(10) => Some(true),
-                            Some(11) => Some(false),
-                            _ => None,
-                        }
                     }
                     _ => None,
                 };
@@ -1485,6 +1780,7 @@ fn run_player(
                     continue;
                 }
             }
+            if toolbar.is_some() { continue; }
             let toggle_setup = matches!(
                 event,
                 Event::KeyDown {
@@ -1493,7 +1789,7 @@ fn run_player(
                     ..
                 }
             ) || (touch && !cfg!(target_os = "android")
-                && matches!(event,Event::FingerDown {x,y,..} if touch_button(&canvas,display,x,y)==Some(9)));
+                && matches!(event,Event::FingerDown {x,y,..} if touch_button(&canvas,display,debug_outside,x,y)==Some(9)));
             if toggle_setup {
                 if setup.take().is_none() {
                     setup = Some(mapping::Setup::default());
@@ -1560,7 +1856,7 @@ fn run_player(
                     lag = Duration::ZERO;
                 }
                 Event::RenderDeviceReset { .. } | Event::RenderTargetsReset { .. } => {
-                    atlas_id.clear();
+                    atlases.clear();
                     frame_dimensions = [0, 0];
                     split_targets = Default::default();
                     gradient_layer = gradient::Layer::default();
@@ -1611,8 +1907,7 @@ fn run_player(
                     repeat: false,
                     ..
                 } if !cfg!(target_os = "android") => {
-                    touch = !touch;
-                    touch_override = Some(touch);
+                    touch_override = Some(!touch);
                     fingers.clear();
                 }
                 Event::KeyDown {
@@ -1669,11 +1964,11 @@ fn run_player(
                 Event::FingerDown {
                     touch_id, finger_id, x, y, ..
                 } if !cfg!(target_os = "android") => {
-                    touch = touch_override.unwrap_or_else(|| touch || direct_touch(sdl3::sys::touch::SDL_TouchID(touch_id)));
-                    if !touch {
+                    touch_available |= direct_touch(sdl3::sys::touch::SDL_TouchID(touch_id));
+                    if !show_touch_controls(touch_available, touch_override, &controllers) {
                         continue;
                     }
-                    if let Some(index) = touch_button(&canvas, display, x, y) {
+                    if let Some(index) = touch_button(&canvas, display, debug_outside, x, y) {
                         if index < 8 {
                             fingers.insert(finger_id, index);
                             taps[index] = true;
@@ -1685,7 +1980,7 @@ fn run_player(
                 Event::FingerMotion {
                     finger_id, x, y, ..
                 } if touch && !cfg!(target_os = "android") => {
-                    if let Some(index) = touch_button(&canvas, display, x, y).filter(|n| *n < 8) {
+                    if let Some(index) = touch_button(&canvas, display, debug_outside, x, y).filter(|n| *n < 8) {
                         if fingers.get(&finger_id) != Some(&index) {
                             taps[index] = true;
                         }
@@ -1699,6 +1994,10 @@ fn run_player(
                 }
                 _ => {}
             }
+        }
+        let touch = show_touch_controls(touch_available, touch_override, &controllers);
+        if !touch {
+            fingers.clear();
         }
         if backgrounded {
             std::thread::sleep(TICK);
@@ -1720,8 +2019,8 @@ fn run_player(
                     canvas.window_mut().set_title(&title)?;
                     game = Some(new);
                     path = Some(selected);
-                    texture = None;
-                    atlas_id.clear();
+                    atlases.clear();
+                    if let Some(debug) = &mut debug { *debug = PlayerDebug::default(); }
                     status.clear();
                     mixer.reset();
                 }
@@ -1731,12 +2030,16 @@ fn run_player(
                 }
             }
         }
-        let output = canvas.output_size()?;
+        let output = window_output_size(&canvas)?;
         let now = Instant::now();
         lag = (lag + now.duration_since(previous)).min(TICK * MAX_CATCH_UP);
         previous = now;
         if let Some(game) = &mut game {
-            let [width, height] = if networked { [640, 480] } else { [output.0, output.1] };
+            let camera_height = debug_resize.filter(|&(_, expanded)| canvas.window().size().1 == expanded)
+                .map_or(output.1, |(original, expanded)| {
+                    (u64::from(output.1) * u64::from(original) / u64::from(expanded)) as u32
+                });
+            let [width, height] = if networked { [640, 480] } else { [output.0, camera_height] };
             game.runtime.set_camera_window(width, height, false);
             if setup.is_some() {
                 lag = Duration::ZERO;
@@ -1833,6 +2136,14 @@ fn run_player(
                 if relay_session.is_none() {
                     game.runtime.step_inputs(states.map(buttons))?;
                 }
+                if game.runtime.take_save_request() && !networked
+                    && let Err(error) = save_slot(&mut game.runtime, slot, true)
+                {
+                    status = error.to_string();
+                }
+                if let Some(debug) = &mut debug {
+                    debug.collect_errors(game.runtime.events());
+                }
                 if replay { continue; }
                 let room_id = game.runtime.room();
                 let room = game
@@ -1847,16 +2158,6 @@ fn run_player(
                 for sound in game.runtime.sounds() {
                     if let Err(error) = mixer.apply(sound, &game.media.audio) {
                         eprintln!("{error}");
-                    }
-                }
-                for event in game.runtime.events() {
-                    if let gamewaffle_runtime::RuntimeEvent::ScriptError {
-                        actor,
-                        event,
-                        message,
-                    } = event
-                    {
-                        status = format!("Script {actor}/{event}: {message}");
                     }
                 }
             }
@@ -1879,15 +2180,25 @@ fn run_player(
                 .rooms
                 .get(snapshot.room)
                 .ok_or("Room graphics are missing")?;
-            if atlas_id != snapshot.room {
-                texture = Some(
-                    game.media
-                        .atlases
-                        .get(snapshot.room)
-                        .ok_or("Room atlas is missing")?
-                        .texture(&creator)?,
-                );
-                atlas_id = snapshot.room.to_owned();
+            if atlases.front().is_none_or(|atlas| atlas.room != snapshot.room) {
+                let atlas = if let Some(index) = atlases.iter().position(|atlas| atlas.room == snapshot.room) {
+                    atlases.remove(index).unwrap()
+                } else {
+                    let texture = game.media.atlases.get(snapshot.room)
+                        .ok_or("Room atlas is missing")?.texture(&creator)?;
+                    let size = texture.query();
+                    RoomTexture {
+                        room: snapshot.room.to_owned(),
+                        texture,
+                        bytes: size.width as usize * size.height as usize * 4,
+                    }
+                };
+                atlases.push_front(atlas);
+                while atlases.len() > 1 && (atlases.len() > MAX_CACHED_ATLASES
+                    || atlases.iter().map(|atlas| atlas.bytes).sum::<usize>() > ATLAS_CACHE_BYTES)
+                {
+                    atlases.pop_back();
+                }
             }
             let focus = snapshot
                 .actors
@@ -1988,9 +2299,10 @@ fn run_player(
         canvas.with_texture_canvas(frame, |canvas| {
             rendered = (|| -> Result<(), Error> {
                 if let (Some(game), Some(snapshot)) = (&game, &snapshot) {
+                    let atlas = &mut atlases.front_mut().unwrap().texture;
                     if split {
                         return split::draw(
-                            canvas, &creator, game, snapshot, texture.as_mut().unwrap(), &layout,
+                            canvas, &creator, game, snapshot, atlas, &layout,
                             &mut split_targets, &mut particle_rects, enabled_room.then_some(&shader_pipeline),
                             enabled_background.then_some(&shader_pipeline),
                             1,
@@ -2012,7 +2324,7 @@ fn run_player(
                         canvas,
                         game,
                         snapshot,
-                        texture.as_mut().unwrap(),
+                        atlas,
                         room_size,
                         origin,
                         &mut particle_rects,
@@ -2048,7 +2360,11 @@ fn run_player(
             })();
         })?;
         rendered?;
-        let scale = presentation_scale(display, [output.0, output.1]);
+        let layout = (!cfg!(target_os = "android") && (touch || debug.is_some()))
+            .then(|| PlayerLayout::new(display, touch, debug_outside));
+        let extent = layout.as_ref().map_or(display, |layout| layout.extent);
+        let game_x = layout.as_ref().map_or(0., |layout| layout.game_x);
+        let scale = presentation_scale(extent, [output.0, output.1]);
         let pixel_grid = cells.is_some_and(|(mode, _)| matches!(mode, gamewaffle_runtime::display_cells::DisplayCells::Pixel));
         let physical_scale = if scale >= 1. { scale.floor() } else { scale };
         let physical_display = display.map(|axis| ((axis as f32 * physical_scale).round() as u32).clamp(1, 4096));
@@ -2058,11 +2374,50 @@ fn run_player(
             if pitch == 0 { return fit_frame(frame_size, extent); }
             [(extent[0] - w * pitch) / 2, (extent[1] - h * pitch) / 2, w * pitch, h * pitch]
         };
-        let frame = if let Some((mode, profile)) = cells {
+        let pixel_pitch = (physical_display[0] / frame_size[0]).min(physical_display[1] / frame_size[1]);
+        let background = snapshot.as_ref().and_then(|s| s.room_settings.background.as_deref()
+            .or_else(|| game.as_ref().map(|g| g.media.rooms[s.room].background.as_str())))
+            .and_then(gamewaffle_runtime::gradient::rgb).unwrap_or([23, 24, 41]);
+        let grid_color = cells.map_or(background, |(_, profile)| profile.background(background));
+        let ascii_shader = if cells.is_some() && !pixel_grid {
+            game.as_ref().filter(|game| game.media.shaders.contains_key(&ascii_pass.shader))
+                .filter(|game| {
+                    let previous_error = shader_pipeline.error.take();
+                    let ready = shader_pipeline.prepare(&canvas, &game.media.shaders, std::slice::from_ref(&ascii_pass));
+                    shader_pipeline.error = previous_error;
+                    ready
+                }).and_then(|game| game.media.shaders.get(&ascii_pass.shader))
+        } else {
+            None
+        };
+        let frame = if let (Some(shader), Some((_, profile))) = (ascii_shader, cells) {
             let [w, h] = frame_size;
-            let size = if pixel_grid {
-                (physical_display[0] / w).min(physical_display[1] / h).max(1)
-            } else { gamewaffle_runtime::display_cells::CELL_SIZE as u32 };
+            let [_, _, tw, th] = fit_frame(frame_size, physical_display);
+            if ascii_texture.as_ref().is_none_or(|texture: &Texture<'_>| {
+                let query = texture.query();
+                query.width != tw || query.height != th
+            }) {
+                let mut texture = creator.create_texture_target(PixelFormat::RGBA32, tw, th)?;
+                texture.set_scale_mode(sdl3::render::ScaleMode::Nearest);
+                ascii_texture = Some(texture);
+            }
+            ascii_pass.uniforms[..2].copy_from_slice(&[w as f32, h as f32].map(f32::to_bits));
+            for (offset, rgb) in [(4, [255; 3]), (8, [0; 3])] {
+                ascii_pass.uniforms[offset..offset + 3].copy_from_slice(
+                    &profile.background(rgb).map(|channel| (f32::from(channel) / 255.).to_bits()),
+                );
+            }
+            let texture = ascii_texture.as_mut().unwrap();
+            let area = FRect::new(0., 0., tw as f32, th as f32);
+            let mut result = Ok(());
+            canvas.with_texture_canvas(texture, |target| {
+                result = shader_pipeline.draw_texture(target, frame, area, shader, &ascii_pass, [w, h]);
+            })?;
+            result?;
+            &*texture
+        } else if let Some((mode, profile)) = cells.filter(|_| !pixel_grid) {
+            let [w, h] = frame_size;
+            let size = gamewaffle_runtime::display_cells::CELL_SIZE as u32;
             let [tw, th] = [w * size, h * size];
             if cell_texture.as_ref().is_none_or(|texture: &Texture<'_>| {
                 let query = texture.query();
@@ -2081,19 +2436,17 @@ fn run_player(
                 else { raw.convert_format(PixelFormat::RGBA32)? };
             let target = cell_texture.as_mut().unwrap();
             rgba.with_lock(|source| target.with_lock(None, |output, pitch| {
-                let background = snapshot.as_ref().and_then(|s| s.room_settings.background.as_deref()
-                    .or_else(|| game.as_ref().map(|g| g.media.rooms[s.room].background.as_str())))
-                    .and_then(gamewaffle_runtime::gradient::rgb).unwrap_or([23, 24, 41]);
                 mode.draw(profile, background, size as usize, source, [w as usize, h as usize], rgba.pitch() as usize, output, pitch);
             }))?;
             &*target
         } else {
             cell_texture = None;
+            ascii_texture = None;
             &*frame
         };
         canvas.set_logical_size(
-            display[0],
-            display[1],
+            extent[0],
+            extent[1],
             if scale >= 1. {
                 sdl3::sys::render::SDL_LOGICAL_PRESENTATION_INTEGER_SCALE
             } else {
@@ -2121,26 +2474,65 @@ fn run_player(
             }
             shader_pipeline.draw(
                 &mut canvas, display_shader_targets.as_mut().unwrap(), &game.media.shaders, passes,
-                snapshot.tick, FRect::new(0., 0., display[0] as f32, display[1] as f32), None,
+                snapshot.tick, FRect::new(game_x, 0., display[0] as f32, display[1] as f32), None,
                 |target| {
                     target.set_draw_color(Color::RGB(14, 14, 22));
                     target.clear();
                     let [x, y, w, h] = (if pixel_grid { pixel_fit(dimensions) } else { fit_frame(frame_size, dimensions) }).map(|v| v as f32);
-                    target.copy(frame, None, FRect::new(x, y, w, h))?;
+                    let area = FRect::new(x, y, w, h);
+                    target.copy(frame, None, area)?;
+                    if pixel_grid {
+                        draw_pixel_gaps(target, area, frame_size, pixel_pitch, grid_color, &mut pixel_gaps)?;
+                    }
                     Ok(())
                 },
             )?;
         } else {
-            canvas.copy(frame, None, FRect::new(x, y, w, h))?;
+            let area = FRect::new(x + game_x, y, w, h);
+            canvas.copy(frame, None, area)?;
+            if pixel_grid {
+                draw_pixel_gaps(&mut canvas, area, frame_size, pixel_pitch, grid_color, &mut pixel_gaps)?;
+            }
         }
-        if touch {
+        // Capture the game viewport before painting any player UI, including overlay fallback.
+        if let Some(active) = &mut recording
+            && let Err(error) = active.capture(&canvas, extent, game_x, display)
+        {
+            status = error.to_string();
+            recording = None;
+        }
+        if debug.is_some() && let Some(layout) = &layout {
+            let compact = extent[0] < 208;
+            let slot_label = if compact { format!("S{slot}") } else { format!("Slot {slot}") };
+            let record_label = if recording.is_some() { "Stop" } else if compact { "Rec" } else { "Record" };
+            let blend = canvas.blend_mode();
             canvas.set_blend_mode(BlendMode::Blend);
-            for (index, rect) in overlay(display[0], display[1]).into_iter().enumerate() {
+            canvas.set_draw_color(Color::RGBA(14, 14, 22, 225));
+            canvas.fill_rect(FRect::new(0., layout.debug_y, extent[0] as f32, DEBUG_PANEL_HEIGHT as f32))?;
+            canvas.set_blend_mode(blend);
+            for (index, (rect, label)) in layout.toolbar.iter().zip([record_label, &slot_label, "Save", "Load"]).enumerate() {
+                let enabled = setup.is_none() && if index == 0 {
+                    game.is_some() || recording.is_some()
+                } else {
+                    game.is_some() && !networked
+                };
+                let color = if index == 0 && recording.is_some() {
+                    Color::RGB(109, 51, 61)
+                } else if enabled { Color::RGB(38, 40, 53) } else { Color::RGB(34, 31, 45) };
+                canvas.set_draw_color(color);
+                canvas.fill_rect(*rect)?;
+                canvas.set_draw_color(if enabled { Color::RGB(255, 226, 177) } else { Color::RGB(146, 138, 154) });
+                canvas.draw_debug_text(label, (rect.x + (rect.w - label.len() as f32 * 8.) / 2., rect.y + 3.))?;
+            }
+        }
+        if touch && let Some(layout) = &layout {
+            canvas.set_blend_mode(BlendMode::Blend);
+            for (index, rect) in layout.buttons.into_iter().enumerate() {
                 canvas.set_draw_color(Color::RGBA(61, 51, 79, 215));
                 canvas.fill_rect(rect)?;
                 canvas.set_draw_color(Color::RGB(255, 226, 177));
                 let name = [
-                    "^", "v", "<", ">", "A", "B", "X", "START", "Open", "Pad", "Save", "Load",
+                    "^", "v", "<", ">", "A", "B", "X", "START", "Open", "Pad",
                 ][index];
                 canvas.draw_debug_text(
                     name,
@@ -2153,9 +2545,14 @@ fn run_player(
             canvas.set_blend_mode(BlendMode::None);
         }
         let catching_up = relay_session.as_ref().is_some_and(|session| session.backlog() > 8);
-        let visible_status = if catching_up { "Catching up with the host..." }
-            else { shader_pipeline.error.as_deref().unwrap_or(&status) };
-        if !visible_status.is_empty() {
+        let visible_status = if catching_up { "Catching up with the host..." } else { &status };
+        if let Some(debug) = &debug {
+            let connected = game.as_ref().map_or(0, |game| game.runtime.connected_player_mask());
+            let diagnostic = if visible_status.is_empty() {
+                shader_pipeline.error.as_deref().unwrap_or("")
+            } else { visible_status };
+            debug.draw(&mut canvas, layout.as_ref().unwrap().debug_y, extent[0], connected, diagnostic)?;
+        } else if !visible_status.is_empty() {
             canvas.set_draw_color(Color::RGB(255, 163, 153));
             let text: String = visible_status
                 .chars()
@@ -2181,12 +2578,21 @@ fn run_player(
         #[cfg(target_os = "android")]
         AndroidCheckpoints::service(game.as_mut());
         canvas.present();
+        if let Some(debug) = &mut debug {
+            debug.frame(Instant::now());
+        }
         mixer.update();
         frames += 1;
         if verify && frames >= 5 {
             break;
         }
         std::thread::sleep(TICK.saturating_sub(frame_started.elapsed()));
+    }
+    if let Some(active) = recording {
+        match active.finish() {
+            Ok(path) => eprintln!("Recording saved to {}", path.display()),
+            Err(error) => eprintln!("{error}"),
+        }
     }
     if let Some(session) = relay_session {
         session.close();

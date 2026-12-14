@@ -168,7 +168,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
   let scriptBorder=false,requiresAbi13=false,requiresAbi14=false,requiresAbi15=false,requiresAbi16=false,requiresAbi17=false,requiresAbi18=false,requiresAbi19=false,requiresAbi20=false,requiresAbi21=false,requiresAbi24=false,requiresAbi25=false,requiresAbi26=false,requiresAbi27=false,requiresAbi28=false,tileSensing=false,assignsPlayer=false;
   let requiresAbi30=false,requiresAbi31=false,requiresAbi32=false,requiresAbi33=false;
   let requiresAbi34=false,requiresAbi35=false,requiresAbi36=false,requiresAbi37=false;
-  let usesTextColor=false, requiresAbi41=false, requiresAbi42=false, requiresAbi43=false, requiresAbi44=false;
+  let usesTextColor=false, requiresAbi41=false, requiresAbi42=false, requiresAbi43=false, requiresAbi44=false, requiresAbi45=false;
   const dependencies = new Set(), shaderUses=new Set(), backgroundUses = new Set(), shaderPresets = new Set(), fontUses = new Set(), hudSprites = new Set(), backgroundSprites = new Set();
   let scriptGravity=false,scriptJump=false,requiresAbi10=false,requiresAbi12=false;
   const events = {};
@@ -899,6 +899,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           }
           const exitMode=block.op==='set_room_exit'&&(block.seamless??true)!==true;
           if(exitMode)requiresAbi44=true;
+          if(block.op==='save_game')requiresAbi45=true;
           const fields=block.op==='set_room_exit'&&!exitMode?Blocks[block.op][1].slice(0,2):Blocks[block.op][1];
           const operands = fields.map(([key,type,fallback,optional],index)=>{
             if(block[key]===null && !optional)throw Error('None requires an optional input: '+key);
@@ -940,6 +941,6 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
     if (bytes.length >= 65535) throw Error('Script bytecode exceeds 64 KiB');
     if (bytes.length) events[event] = { b:typeof Buffer === "undefined" ? Uint8Array.from(bytes) : Buffer.from(bytes), n:names.values, k:constants.values, ...(reals.values.length ? {f:reals.values} : {}) };
   }
-  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, usesTextColor, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, requiresAbi34, requiresAbi35, requiresAbi36, requiresAbi37, requiresAbi41, requiresAbi42, requiresAbi43, requiresAbi44, tileSensing, assignsPlayer };
+  return { events, dependencies, backgroundUses, scriptBorder, shaderUses, shaderPresets, fontUses, usesTextColor, hudSprites, backgroundSprites, scriptGravity, scriptJump, requiresAbi10, requiresAbi12, requiresAbi13, requiresAbi14, requiresAbi15, requiresAbi16, requiresAbi17, requiresAbi18, requiresAbi19, requiresAbi20, requiresAbi21, requiresAbi24, requiresAbi25, requiresAbi26, requiresAbi27, requiresAbi28, requiresAbi30, requiresAbi31, requiresAbi32, requiresAbi33, requiresAbi34, requiresAbi35, requiresAbi36, requiresAbi37, requiresAbi41, requiresAbi42, requiresAbi43, requiresAbi44, requiresAbi45, tileSensing, assignsPlayer };
   } catch(error){error.node=current;throw error;}
 }

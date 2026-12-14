@@ -158,6 +158,8 @@ pub struct Editor {
     build: Build,
     #[cfg(not(target_arch = "wasm32"))]
     initial_build: Option<std::sync::mpsc::Receiver<InitialBuild>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    initial_build_pending: bool,
     revision: u64,
     source_error: String,
     #[cfg(not(target_arch = "wasm32"))]
@@ -229,8 +231,17 @@ impl Editor {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_background(project: &Path, home: &Path) -> Result<Self> {
         let mut editor = Self::open_manifest(project, home)?;
-        let project = editor.store.root().to_owned();
-        let key = editor.key.clone();
+        editor.initial_build_pending = true;
+        Ok(editor)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_initial_build(&mut self) -> Result<()> {
+        if !std::mem::take(&mut self.initial_build_pending) {
+            return Ok(());
+        }
+        let project = self.store.root().to_owned();
+        let key = self.key.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new().name("studio-initial-build".into()).spawn(move || {
             let result = ProjectStore::open(&project).and_then(|store| {
@@ -243,8 +254,8 @@ impl Editor {
             });
             let _ = sender.send(InitialBuild::Complete(result));
         })?;
-        editor.initial_build = Some(receiver);
-        Ok(editor)
+        self.initial_build = Some(receiver);
+        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -267,6 +278,7 @@ impl Editor {
             key,
             build: Build::default(),
             initial_build: None,
+            initial_build_pending: false,
             revision: 0,
             source_error: String::new(),
             recovery: home.join(".gamewaffle/recovery").join(id),
@@ -314,7 +326,15 @@ impl Editor {
         data: &[u8],
     ) -> Reply {
         #[cfg(not(target_arch = "wasm32"))]
-        self.finish_initial_build();
+        {
+            let needs_build = matches!(path, "/api/thumbnails" | "/api/preview" | "/game.waffle" | "/demo.waffle" | "/lan.waffle")
+                || (path == "/api/project" && !parameters.contains_key("manifest"));
+            if needs_build && method == Method::GET && let Err(error) = self.start_initial_build() {
+                self.source_error = error.to_string();
+                self.revision += 1;
+            }
+            self.finish_initial_build();
+        }
         if self.is_building() && method != Method::GET && !path.starts_with("/api/recovery/")
             && !matches!(path, "/api/modules" | "/api/tile-previews" | "/api/bitfont")
         {
@@ -338,7 +358,7 @@ impl Editor {
 
     fn is_building(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        { self.initial_build.is_some() }
+        { self.initial_build_pending || self.initial_build.is_some() }
         #[cfg(target_arch = "wasm32")]
         { false }
     }
@@ -351,7 +371,6 @@ impl Editor {
                 Ok(InitialBuild::Previews(bytes, key)) => {
                     self.build.thumbnails = bytes;
                     self.build.preview_key = key;
-                    self.revision += 1;
                 }
                 Ok(InitialBuild::Complete(result)) => break result,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
@@ -377,7 +396,7 @@ impl Editor {
     ) -> Result<Reply> {
         match (method, path) {
             (&Method::GET, "/api/status") => {
-                Reply::json(&json!({"revision":self.revision,"sourceError":self.source_error,"assetWarnings":self.build.warnings,"building":self.is_building()}))
+                Reply::json(&json!({"revision":self.revision,"previewKey":self.build.preview_key,"sourceError":self.source_error,"assetWarnings":self.build.warnings,"building":self.is_building()}))
             }
             (&Method::GET, "/api/project") if parameters.contains_key("manifest") => Reply::json(&json!({
                 "path":self.display_path,"project":self.describe_behavior(self.project()?),"building":self.is_building(),
@@ -1658,6 +1677,21 @@ mod tests {
         assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 503);
         worker.send(InitialBuild::Complete(Ok(build))).ok().unwrap();
         assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 200);
+    }
+
+    #[test]
+    fn fetching_the_manifest_leaves_the_initial_build_deferred() {
+        let (folder, project) = fixture();
+        let mut editor = Editor::open_background(&project, folder.path()).unwrap();
+        let manifest = json_reply(editor.request(
+            &Method::GET, "/api/project", &HashMap::from([("manifest".into(), "1".into())]), &[],
+        ));
+        assert_eq!(manifest["building"], true);
+        editor.poll_external_changes();
+        assert!(editor.initial_build_pending);
+        assert!(editor.initial_build.is_none());
+        assert_eq!(send(&mut editor, Method::GET, "/api/project", Value::Null).status, 200);
+        assert!(!editor.initial_build_pending);
     }
 
     #[test]

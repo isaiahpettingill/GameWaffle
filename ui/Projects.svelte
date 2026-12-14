@@ -44,8 +44,10 @@
     if(busy)return;
     busy=true;error='';pickerError='';createError='';
     try{
-      if(browserStudio&&action==='open'){
-        window.location.assign(new URL('./p/'+values.path+'/',document.baseURI));
+      if(action==='open'){
+        const url=browserStudio?new URL('./p/'+values.path+'/',document.baseURI):new URL('./index.html',document.baseURI);
+        if(!browserStudio)url.searchParams.set('open',values.path);
+        window.location.assign(url);
         return;
       }
       const result=await (browserStudio?browserProjectApi:api)(action,values);

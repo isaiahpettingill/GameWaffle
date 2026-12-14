@@ -93,7 +93,7 @@ pub struct World {
     pub shader_assets: BTreeSet<String>,
     pub types_text: bool,
     pub math_sign: bool,
-    pub dynamic_exits: u32,
+    pub command_abi: u32,
 }
 
 #[derive(Clone)]
@@ -136,7 +136,7 @@ impl World {
         let mut uses_text_color = false;
         let mut types_text = false;
         let mut math_sign = false;
-        let mut dynamic_exits = 0u32;
+        let mut command_abi = 0u32;
         let mut tile_sensing = false;
         let mut assigns_player = false;
         let mut script_border = false;
@@ -147,7 +147,7 @@ impl World {
             uses_text_color |= startup.usage.text_color;
             types_text |= startup.usage.type_text;
             math_sign |= startup.usage.math_sign;
-            dynamic_exits = dynamic_exits.max(startup.usage.dynamic_exits);
+            command_abi = command_abi.max(startup.usage.command_abi);
             tile_sensing |= startup.usage.tile_sensing;
             assigns_player |= startup.usage.assigns_player;
             script_border |= startup.usage.script_border;
@@ -159,7 +159,7 @@ impl World {
             uses_text_color |= sprite.usage.text_color;
             types_text |= sprite.usage.type_text;
             math_sign |= sprite.usage.math_sign;
-            dynamic_exits = dynamic_exits.max(sprite.usage.dynamic_exits);
+            command_abi = command_abi.max(sprite.usage.command_abi);
             tile_sensing |= sprite.usage.tile_sensing;
             assigns_player |= sprite.usage.assigns_player;
         }
@@ -173,7 +173,7 @@ impl World {
                 uses_text_color |= script.usage.text_color;
                 types_text |= script.usage.type_text;
                 math_sign |= script.usage.math_sign;
-                dynamic_exits = dynamic_exits.max(script.usage.dynamic_exits);
+                command_abi = command_abi.max(script.usage.command_abi);
                 tile_sensing |= script.usage.tile_sensing;
                 assigns_player |= script.usage.assigns_player;
             }
@@ -301,7 +301,7 @@ impl World {
             shader_assets,
             types_text,
             math_sign,
-            dynamic_exits,
+            command_abi,
         };
         let mut compiled = BTreeMap::new();
         for (id, original) in rooms {

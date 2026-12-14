@@ -23,6 +23,16 @@ pub struct Shader {
     spirv: Arc<Vec<u8>>,
 }
 
+pub(crate) fn ascii_display() -> Result<&'static Shader> {
+    static SHADER: std::sync::OnceLock<std::result::Result<Shader, String>> = std::sync::OnceLock::new();
+    SHADER.get_or_init(|| {
+        let bytes = include_bytes!("../../src/shaders/ascii.spv");
+        let mut descriptor = inspect(bytes).map_err(|error| error.to_string())?;
+        descriptor.insert("title".into(), "ASCII display".into());
+        Ok(Shader { descriptor, spirv: Arc::new(bytes.to_vec()) })
+    }).as_ref().map_err(|error| error.clone().into())
+}
+
 fn binary<S: serde::Serializer>(
     bytes: &Arc<Vec<u8>>,
     serializer: S,

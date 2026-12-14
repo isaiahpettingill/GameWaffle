@@ -85,6 +85,7 @@
     "use_player_item": {"opcode":38,"fields":[{"name":"item","kind":"text","fallback":"key","optional":false},{"name":"player","kind":"number","fallback":1,"optional":false}]},
     "item_icon": {"opcode":39,"fields":[{"name":"item","kind":"text","fallback":"key","optional":false},{"name":"x","kind":"number","fallback":2,"optional":false},{"name":"y","kind":"number","fallback":2,"optional":false}]},
     "bar": {"opcode":37,"fields":[{"name":"label","kind":"text","fallback":"Health","optional":false},{"name":"value","kind":"number","fallback":1,"optional":false},{"name":"maximum","kind":"number","fallback":10,"optional":false}]},
+    "save_game": {"opcode":170,"fields":[]},
     "checkpoint": {"opcode":31,"fields":[]},
     "retry_checkpoint": {"opcode":32,"fields":[]},
     "go_to_last_checkpoint": {"opcode":32,"fields":[]},

@@ -257,6 +257,21 @@ impl Pipeline {
         }
         Ok(())
     }
+
+    pub(crate) fn draw_texture<T: RenderTarget>(
+        &self,
+        canvas: &mut Canvas<T>,
+        source: &Texture<'_>,
+        destination: FRect,
+        asset: &Shader,
+        pass: &ShaderPass,
+        size: [u32; 2],
+    ) -> Result<(), Error> {
+        let Some(Ok(program)) = self.programs.get(&asset.fingerprint) else {
+            return Err("Shader was not prepared".into());
+        };
+        draw_pass(canvas, source, destination, program, asset, pass, size, 0, None)
+    }
 }
 
 fn draw_pass<T: RenderTarget>(
@@ -438,6 +453,49 @@ mod tests {
         let lit = sample(0, 32)?;
         assert!(lit[0] > 128);
         assert_eq!(lit, sample(16, 16)?);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan display or offscreen driver"]
+    fn compiled_ascii_matches_software_glyphs() -> Result<(), Error> {
+        let sdl = sdl3::init()?;
+        let video = sdl.video()?;
+        let window = video.window("ASCII test", 16, 16).hidden().build()?;
+        let mut canvas = super::canvas(window);
+        let creator = canvas.texture_creator();
+        let mut scene = creator.create_texture_streaming(PixelFormat::RGBA32, 2, 2)?;
+        let rgba = [0, 0, 0, 255, 150, 72, 12, 255, 20, 220, 70, 255, 255, 255, 255, 255];
+        scene.update(None, &rgba, 8)?;
+        scene.set_scale_mode(ScaleMode::Nearest);
+        let asset = Shader {
+            title: "ASCII display".into(), fingerprint: "ascii".into(), entry: "main".into(),
+            msl: String::new(), msl_entry: String::new(),
+            spirv: include_bytes!("../../src/shaders/ascii.spv").to_vec(),
+            uniform_size: 48, parameters: Vec::new(),
+        };
+        let shaders = BTreeMap::from([("ascii".into(), asset)]);
+        let profile = gamewaffle_runtime::color_profile::ColorProfile::parse("pocket")?;
+        let mut pass = ShaderPass { shader: "ascii".into(), uniforms: vec![0; 12] };
+        pass.uniforms[..2].fill(2.0_f32.to_bits());
+        for (offset, rgb) in [(4, [255; 3]), (8, [0; 3])] {
+            pass.uniforms[offset..offset + 3].copy_from_slice(
+                &profile.background(rgb).map(|channel| (f32::from(channel) / 255.).to_bits()),
+            );
+        }
+        let mut pipeline = Pipeline::new(&canvas);
+        assert!(pipeline.prepare(&canvas, &shaders, std::slice::from_ref(&pass)), "{:?}", pipeline.error);
+        pipeline.draw_texture(&mut canvas, &scene, FRect::new(0., 0., 16., 16.), &shaders["ascii"], &pass, [2, 2])?;
+        let surface = canvas.read_pixels(None)?.convert_format(PixelFormat::RGBA32)?;
+        let mut expected = vec![0; 16 * 16 * 4];
+        gamewaffle_runtime::display_cells::DisplayCells::Ascii.draw(profile, [0; 3], 8, &rgba, [2, 2], 8, &mut expected, 64);
+        surface.with_lock(|pixels| {
+            for (actual, expected) in pixels.chunks_exact(surface.pitch() as usize)
+                .zip(expected.chunks_exact(64))
+            {
+                assert_eq!(&actual[..64], expected);
+            }
+        });
         Ok(())
     }
 }

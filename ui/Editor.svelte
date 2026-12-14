@@ -12,15 +12,12 @@
   import AssetLibrary from './AssetLibrary.svelte';
   import SidebarFolderTree from './SidebarFolderTree.svelte';
   import NewFolderDialog from './NewFolderDialog.svelte';
-  import ShaderWorkspace from './ShaderWorkspace.svelte';
   import {editableArtFile,setMidiSoundFont,tileAssetTitle} from '../src/asset-types.mjs';
   import {resolveTileTag,tileTagName} from '../src/tile-tag.mjs';
   let projectPath=$state(''),filter=$state(''),instanceFilter=$state('');
   import Sections from './Sections.svelte';
-  import World from './World.svelte';
   import {draftFile} from './recovery.js';
   import { onMount, tick } from 'svelte';
-  import Debugger from './Debugger.svelte';
   let debugging=$state(false);
   async function debugRoom(){
     if(!await finishScript())return;
@@ -36,7 +33,6 @@
   import CoverCrop from './CoverCrop.svelte';
   import {normalizeCoverCrop} from '../src/cover.mjs';
   import SearchSelect from './SearchSelect.svelte';
-  import ColliderEditor from './ColliderEditor.svelte';
   import {resourceName} from '../src/resource-name.mjs';
   import {formatScript, locations, parseScript} from '../src/wafflescript.mjs';
   import ExportDialog from './ExportDialog.svelte';
@@ -358,9 +354,11 @@
     await tick();
     for(const url of retired)URL.revokeObjectURL(url);
   }
+  function afterPaint(){
+    return new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+  }
   async function load() {
     try{
-      const recovered=draft.read().catch(err=>{error='Recovery: '+err.message;return null;});
       const value=await request('./api/project?manifest=1');
       for (const map of Object.values(value.project.rooms)) {
         map.entities??=[];
@@ -377,8 +375,11 @@
       tileId=Object.keys(project.tiles ?? {})[0] ?? '';
       layerIndex=chooseInitialLayer(project.rooms[roomId]);
       status=building?'Building playtest…':'Loading assets…';
+      await afterPaint();
+      const detailsRequest=request('./api/project');
+      const recovered=draft.read().catch(err=>{error='Recovery: '+err.message;return null;});
       const previews=value.previewKey?fetch('./api/thumbnails',{cache:'no-store'}).catch(()=>null):null;
-      const [details,draftValue]=await Promise.all([request('./api/project'),recovered]);
+      const [details,draftValue]=await Promise.all([detailsRequest,recovered]);
       recovery=draftValue;
       if(recovery===savedProject){recovery=null;await draft.write(null);}
       gameScript=details.gameScript;shaderDefinitions=details.shaderDefinitions??{};roomBackgrounds=details.roomBackgrounds??{};
@@ -391,23 +392,29 @@
       if(!recovery)importNewTags();
       if(details.previewKey)await updatePreviews(details.previewKey,details.previewKey===value.previewKey?await previews:null);
       status=building?'Building playtest…':dirty?'Unsaved project':'Ready';
+      refreshModules().catch(err=>{error='Modules: '+err.message;});
     }catch(err){
       error=err.message;
       status=project?'Could not load project details':'Project unavailable';
-      if(project){detailsLoaded=true;revision=-1;}
+      detailsLoaded=true;
+      if(project)revision=-1;
     }
   }
   onMount(()=>{
     load();
-    refreshModules().catch(err=>{error='Modules: '+err.message;});
-    const monitor=setInterval(checkAssets,1600);
+    let stopped=false,monitor;
+    async function monitorAssets(){
+      await checkAssets();
+      if(!stopped)monitor=setTimeout(monitorAssets,(building||!detailsLoaded)?80:1600);
+    }
+    monitor=setTimeout(monitorAssets,80);
     return ()=>{
-      clearTimeout(projectTimer);clearInterval(monitor);previewVersion++;
+      stopped=true;clearTimeout(projectTimer);clearTimeout(monitor);previewVersion++;
       for(const {url} of previewEntries.values())URL.revokeObjectURL(url);
     };
   });
   async function checkAssets(){
-    if(!detailsLoaded||busy||checking)return;
+    if(!project||!detailsLoaded||busy||checking)return;
     checking=true;
     try{
       const state=await request('./api/status');
@@ -419,6 +426,7 @@
         status=sourceError?'Playtest build failed':dirty?'Unsaved project':'Ready';
         if(dirty)projectTimer=setTimeout(saveProject,800);
       }
+      if(state.previewKey&&state.previewKey!==previewKey)await updatePreviews(state.previewKey);
       if(state.revision!==revision){
         const current=await request('./api/project');
         if(busy)return;
@@ -1385,7 +1393,10 @@
     <ul>{#each assetWarnings as warning}<li>{warning}</li>{/each}</ul>
   </details>
 {/if}
-{#if debugging}<Debugger room={roomId} onClose={()=>debugging=false}/>
+{#if debugging}
+  {#await import('./Debugger.svelte') then {default: Debugger}}
+    <Debugger room={roomId} onClose={()=>debugging=false}/>
+  {/await}
 {:else if recovery}
   <section class="row card" role="alert"><strong>Unsaved project edits</strong>
     <button onclick={()=>{applyProject(recovery,true);recovery=null;if(importNewTags())updatePreviews().catch(err=>error=err.message);}}>Recover edits</button>
@@ -1510,9 +1521,11 @@
       </div>
       {#if !authoringView}<section class="aux-pane" aria-label="Project tools">
       {#if tab==='world' && room}
-        <World rooms={project.rooms} authoring={roomAuthoring} start={project.start} {roomId}
-          {tileArt} {authoredVariants} {previewImage} flags={Object.keys(gameFlags)}
-          onSelect={id=>selectRoom(id,'world')} onScript={openRoomScript} onMove={moveWorldRoom} onExit={writeWorldExit}/>
+        {#await import('./World.svelte') then {default: World}}
+          <World rooms={project.rooms} authoring={roomAuthoring} start={project.start} {roomId}
+            {tileArt} {authoredVariants} {previewImage} flags={Object.keys(gameFlags)}
+            onSelect={id=>selectRoom(id,'world')} onScript={openRoomScript} onMove={moveWorldRoom} onExit={writeWorldExit}/>
+        {/await}
       {:else if tab==='game'}
         <section class="card asseteditor" aria-label="Game settings">
           <div class="row heading"><h2>Game</h2><button type="button" onclick={openGameScript}><Blocks size={15}/>Open game script</button></div>
@@ -1574,9 +1587,11 @@
         <Localization value={project.localization} resources={gameScript?.declarations?.resources}
           onChange={value=>set(project,'localization',value)} onAdd={select=>openResourceDialog('',select)} onGameScript={openGameScript}/>
       {:else if tab==='shaders'}
-        <ShaderWorkspace {project} files={assets} {shaderDefinitions} room={roomId} target={shaderTarget} drafts={shaderDrafts}
-          onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onShader={openShaderWorkspace}
-          onTemplate={useShaderTemplate} onSaveShader={saveLibraryShader} onClose={()=>shaderTarget=null}/>
+        {#await import('./ShaderWorkspace.svelte') then {default: ShaderWorkspace}}
+          <ShaderWorkspace {project} files={assets} {shaderDefinitions} room={roomId} target={shaderTarget} drafts={shaderDrafts}
+            onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onShader={openShaderWorkspace}
+            onTemplate={useShaderTemplate} onSaveShader={saveLibraryShader} onClose={()=>shaderTarget=null}/>
+        {/await}
       {:else if tab==='assets'}
         <AssetLibrary bind:this={assetLibrary} {project} files={assets} {shaderDefinitions} initialKind={assetKind==='tile'?'tile':''}
           previewFor={libraryPreview} onUpload={uploadLibraryAsset} onEdit={editLibraryAsset} onOpen={openLibraryAsset} onEditSource={browserStudio?undefined:editSourceFile} onShader={openShaderWorkspace} onCreateFolder={createAssetFolder}>
@@ -1743,8 +1758,10 @@
   </main>
   {#if editingColliders && project.sprites[editingColliders]}
     {@const entity=project.sprites[editingColliders]}
-    <ColliderEditor {entity} art={art[entity.source]} onClose={()=>editingColliders=''}
-      onApply={value=>{set(entity,'frameColliders',value);editingColliders='';}}/>
+    {#await import('./ColliderEditor.svelte') then {default: ColliderEditor}}
+      <ColliderEditor {entity} art={art[entity.source]} onClose={()=>editingColliders=''}
+        onApply={value=>{set(entity,'frameColliders',value);editingColliders='';}}/>
+    {/await}
   {/if}
   {#if addForm}
     <Modal title="New entity" {busy} onClose={()=>addForm=false}>

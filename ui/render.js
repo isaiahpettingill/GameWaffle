@@ -72,13 +72,19 @@ function bufferFor(cache,canvas,width,height){
 }
 export function loadAtlas(atlas) {
   if (!images.has(atlas)) {
-    images.set(atlas, new Promise((resolve, reject) => {
+    images.set(atlas, (async () => {
       const image = new Image();
       const url = URL.createObjectURL(new Blob([atlas.png], { type:'image/png' }));
-      image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-      image.onerror = () => { URL.revokeObjectURL(url); reject(Error('Cannot read the room atlas')); };
-      image.src = url;
-    }));
+      try {
+        image.src = url;
+        await image.decode();
+        return image;
+      } catch {
+        throw Error('Cannot read the room atlas');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    })());
   }
   return images.get(atlas);
 }
@@ -182,8 +188,10 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
   const areaWidth=Math.round(box.right*dpr)-x0, areaHeight=Math.round(box.bottom*dpr)-y0;
   const outputSize=presentation?gamePixelSize(baseWidth,baseHeight,Math.min(4096,areaWidth),Math.min(4096,areaHeight)):undefined;
   const physicalGrid=pixelGrid&&outputSize&&outputSize[0]>=width&&outputSize[1]>=height;
-  const outputWidth=physicalGrid?outputSize[0]:displayWidth*(cellDisplay&&(!pixelGrid||!outputSize)?cellSize:1);
-  const outputHeight=physicalGrid?outputSize[1]:displayHeight*(cellDisplay&&(!pixelGrid||!outputSize)?cellSize:1);
+  const asciiShader='@display/ascii';
+  const physicalAscii=cellDisplay&&!pixelGrid&&cart.shaders?.[asciiShader]&&outputSize;
+  const outputWidth=physicalGrid||physicalAscii?outputSize[0]:displayWidth*(cellDisplay&&(!pixelGrid||!outputSize)?cellSize:1);
+  const outputHeight=physicalGrid||physicalAscii?outputSize[1]:displayHeight*(cellDisplay&&(!pixelGrid||!outputSize)?cellSize:1);
   if(canvas.width!==outputWidth)canvas.width=outputWidth;
   if(canvas.height!==outputHeight)canvas.height=outputHeight;
   const logical=cellDisplay?bufferFor(logicalDisplays,canvas,width,height):canvas;
@@ -511,31 +519,52 @@ export function drawRoom(canvas, cart, snapshot, atlasImages, showGrid=false, pr
     display.fillRect(0,0,displayWidth,displayHeight);
     display.drawImage(frame,...fitFrame(width,height,displayWidth,displayHeight));
   }
-  if(cellDisplay){
-    const pixels=logical.getContext('2d',{willReadFrequently:true}).getImageData(0,0,width,height).data;
-    const pitch=pixelGrid?outputSize&&!physicalGrid?1:Math.max(1,Math.floor(Math.min(outputWidth/width,outputHeight/height))):cellSize;
-    const rgba=display_cells_frame(pixels,width,height,!pixelGrid,profile??'original',settings.background??room.background??'#171829',pitch);
-    const cw=width*pitch,ch=height*pitch,display=canvas.getContext('2d');
-    const data=new ImageData(new Uint8ClampedArray(rgba.buffer,rgba.byteOffset,rgba.byteLength),cw,ch);
-    if(pixelGrid){
+  if(pixelGrid){
+    const pitch=outputSize&&!physicalGrid?1:Math.max(1,Math.floor(Math.min(outputWidth/width,outputHeight/height)));
+    const cw=width*pitch,ch=height*pitch;
+    const display=canvas.getContext('2d');
+    display.imageSmoothingEnabled=false;
+    display.fillStyle='#0e0e16';
+    display.fillRect(0,0,outputWidth,outputHeight);
+    if(cw<=outputWidth&&ch<=outputHeight){
+      const left=Math.floor((outputWidth-cw)/2),top=Math.floor((outputHeight-ch)/2);
+      display.drawImage(logical,left,top,cw,ch);
+      if(pitch>=3){
+        display.fillStyle=paint(settings.background??room.background??'#171829',true);
+        for(let column=pitch-1;column<cw;column+=pitch)display.fillRect(left+column,top,1,ch);
+        for(let row=pitch-1;row<ch;row+=pitch)display.fillRect(left,top+row,cw,1);
+      }
+    }else display.drawImage(logical,...fitFrame(cw,ch,outputWidth,outputHeight));
+  }else if(cellDisplay){
+    const cw=width*cellSize,ch=height*cellSize;
+    const destination=fitFrame(cw,ch,outputWidth,outputHeight);
+    let glyphs;
+    if(cart.shaders?.[asciiShader]){
+      const rgba=(color)=>Number.parseInt(paint(color,true).slice(1,7),16);
+      const rgb=(color)=>[color>>>16,(color>>>8)&255,color&255].map(channel=>channel/255);
+      const uniforms=new Float32Array(12);
+      uniforms.set([width,height]);
+      uniforms.set(rgb(rgba('#ffffff')),4);
+      uniforms.set(rgb(rgba('#000000')),8);
+      glyphs=runPasses(canvas,'ascii',logical,cart.shaders,
+        [{shader:asciiShader,uniforms:new Uint32Array(uniforms.buffer)}],snapshot.tick,destination.slice(2)).image;
+    }
+    const display=canvas.getContext('2d');
+    display.imageSmoothingEnabled=false;
+    if(glyphs){
       display.fillStyle='#0e0e16';
       display.fillRect(0,0,outputWidth,outputHeight);
-      if(cw<=outputWidth&&ch<=outputHeight){
-        display.putImageData(data,Math.floor((outputWidth-cw)/2),Math.floor((outputHeight-ch)/2));
-      }else{
-        const cells=bufferFor(cellBuffers,canvas,cw,ch);
-        cells.getContext('2d').putImageData(data,0,0);
-        display.imageSmoothingEnabled=false;
-        display.drawImage(cells,...fitFrame(cw,ch,outputWidth,outputHeight));
-      }
+      display.drawImage(glyphs,...destination);
+      glyphs.close?.();
     }else{
       const cells=cw===outputWidth&&ch===outputHeight?canvas:bufferFor(cellBuffers,canvas,cw,ch);
-      cells.getContext('2d').putImageData(data,0,0);
+      const pixels=logical.getContext('2d',{willReadFrequently:true}).getImageData(0,0,width,height).data;
+      const rgba=display_cells_frame(pixels,width,height,true,profile??'original',settings.background??room.background??'#171829',cellSize);
+      cells.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer,rgba.byteOffset,rgba.byteLength),cw,ch),0,0);
       if(cells!==canvas){
-        display.imageSmoothingEnabled=false;
         display.fillStyle='#0e0e16';
         display.fillRect(0,0,outputWidth,outputHeight);
-        display.drawImage(cells,...fitFrame(cw,ch,outputWidth,outputHeight));
+        display.drawImage(cells,...destination);
       }
     }
   }

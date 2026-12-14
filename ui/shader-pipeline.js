@@ -200,7 +200,7 @@ export function runShaderPipeline(owner, kind, source, shaders, passes, tick, si
   }
   const [width,height] = size??[source.width,source.height];
   const scaling=width!==source.width||height!==source.height;
-  if(scaling){
+  if(scaling&&kind!=='ascii'){
     const program=programFor(gpu,upscale);
     if(!program.pipeline)return fallback(program.status);
     pipeline.unshift({definition:upscale,program});

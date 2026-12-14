@@ -47,21 +47,26 @@ const port = Number(option('--port','4871'));
 const store = cartFile ? null : await projectStore(root);
 const recover=recoveryStore(root),history=fileHistory(store);
 const site = resolve('web-built/site');
-const wasm = await readFile('web-built/runtime/runtime_bg.wasm');
-initSync({ module: wasm });
+let runtimeModule;
+function loadRuntime() {
+  return runtimeModule ??= readFile('web-built/runtime/runtime_bg.wasm')
+    .then(wasm => initSync({ module: wasm }));
+}
 
-let cartridge = cartFile ? null : await compileProject(root,{store});
+let cartridge = !cartFile && lan ? await compileProject(root,{store}) : null;
 let packProject = cartridge ? preparePack(cartridge) : null;
-let bytes = cartFile ? await readFile(resolve(cartFile)) : packProject(false);
+let bytes = cartFile ? await readFile(resolve(cartFile)) : packProject?.(false);
 let editorBytes;
 let thumbnails = cartridge ? thumbnailData(cartridge) : null;
 let previewKey = thumbnails ? thumbnailKey(thumbnails) : '';
 let runtime;
-try{runtime=createRuntime(bytes,lan?0:1);}
+try{if(bytes){await loadRuntime();runtime=createRuntime(bytes,lan?0:1);}}
 catch(error){console.error('Could not load the cartridge: '+String(error?.message??error));process.exit(1);}
 let clientsCart = bytes;
 let mutation = Promise.resolve();
 let revision = 0, sourceError = '';
+let building = !cartFile && !cartridge;
+let initialBuild;
 const slots = Array(4).fill(null);
 const connections = new Set();
 
@@ -93,6 +98,13 @@ function change(fn) {
   const result = mutation.then(fn);
   mutation = result.catch(() => {});
   return result;
+}
+function startInitialBuild() {
+  if (!building) return;
+  initialBuild ??= change(() => recompile(undefined, undefined, () => {}))
+    .catch(error => { sourceError = error.message; revision++; })
+    .finally(() => { building = false; });
+  return initialBuild;
 }
 function explicitBehavior(project) {
   const legacyPlayerTypes=new Set(Object.values(project.rooms??{}).flatMap(room=>
@@ -127,6 +139,7 @@ async function recompile(project, scripts, save, sourceStore=store, changedModul
   const updated = packNext(false);
   const preview = thumbnailData(next);
   const key = thumbnailKey(preview);
+  await loadRuntime();
   const simulation = createRuntime(updated);
   try {
     await save();
@@ -182,7 +195,9 @@ async function editableAsset(path) {
 }
 
 async function exportBytes(url) {
+  await startInitialBuild();
   await mutation;
+  if (!bytes) throw Error(sourceError || 'Project build unavailable');
   const locale = url.searchParams.get('locale');
   if (!locale || locale===cartridge?.localization.locale) return bytes;
   if (!cartridge) throw Error('Choose the export language from the source project');
@@ -208,7 +223,10 @@ const server = createServer(async (req, res) => {
       res.setHeader('Cache-Control','no-store');
       return send(res,200,await exportBytes(url),'application/octet-stream');
     }
-    if (url.pathname === '/lan.waffle') return send(res, 200, connections.size ? clientsCart : bytes, 'application/octet-stream');
+    if (url.pathname === '/lan.waffle') {
+      const data = connections.size ? clientsCart : await exportBytes(url);
+      return send(res, 200, data, 'application/octet-stream');
+    }
     if (url.pathname.startsWith('/api/')) {
       if (cartFile || !local(req) || !sameSite(req)) return send(res, 403, {error:'The editor is available on the host computer'});
       if(url.pathname==='/api/open-asset'&&req.method==='POST'){
@@ -359,21 +377,32 @@ const server = createServer(async (req, res) => {
         const project=frame===null?null:JSON.parse(await store.read('project.json','utf8'));
         return send(res,200,await previewRoomArt(path,store.read,Number(frame??0),project?.assetInfo?.[path]?.sheet),'image/png');
       }
-      if (url.pathname === '/api/thumbnails' && req.method === 'GET') return send(res,200,thumbnails,'application/octet-stream');
-      if (url.pathname === '/api/preview' && req.method === 'GET') return send(res,200,editorBytes??=packProject(true),'application/octet-stream');
-      if (url.pathname === '/api/status' && req.method === 'GET') return send(res, 200, {revision, sourceError});
+      if (url.pathname === '/api/thumbnails' && req.method === 'GET') {
+        await startInitialBuild();
+        if (!thumbnails) throw Error(sourceError || 'Project previews unavailable');
+        return send(res,200,thumbnails,'application/octet-stream');
+      }
+      if (url.pathname === '/api/preview' && req.method === 'GET') {
+        await startInitialBuild();
+        if (!packProject) throw Error(sourceError || 'Project preview unavailable');
+        return send(res,200,editorBytes??=packProject(true),'application/octet-stream');
+      }
+      if (url.pathname === '/api/status' && req.method === 'GET') return send(res, 200, {revision, previewKey, sourceError, building});
       if (url.pathname === '/api/rebuild' && req.method === 'POST') {
         await change(() => recompile(undefined, undefined, () => {}));
         return send(res, 200, {ok:true});
       }
       if (url.pathname === '/api/project' && req.method === 'GET') {
-        await mutation;
+        if(!building)await mutation;
         const project=JSON.parse(await store.read('project.json','utf8'));
         explicitBehavior(project);
-        if(url.searchParams.has('manifest'))return send(res,200,{path:root,project,building:false,previewKey});
-        const gameScript=await readGameScript(project,store.read);
+        if(url.searchParams.has('manifest'))return send(res,200,{path:root,project,building,previewKey});
+        startInitialBuild();
+        const [gameScript,assets,art]=await Promise.all([
+          readGameScript(project,store.read),discoverAssets(root,store),describeArt(root,store,project.assetInfo)
+        ]);
         return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
-          shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets:await discoverAssets(root,store), art:await describeArt(root,store,project.assetInfo), revision, previewKey});
+          shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets, art, revision, previewKey, building});
       }
       const roomCopy=url.pathname.match(/^\/api\/room-copy\/([a-zA-Z0-9_-]+)$/);
       if(roomCopy&&req.method==='POST'){
@@ -502,6 +531,7 @@ const server = createServer(async (req, res) => {
           isRoom?readRoomScriptFile(id,project.rooms[id],store.read):
           readScriptFile(store.read,project.sprites[id].script??entityScriptPath(id));
         if (req.method === 'GET') {
+          if (isTile) await startInitialBuild();
           await mutation;
           const project = JSON.parse(await store.read('project.json','utf8'));
           if (!isGame&&!Object.hasOwn(project[collection]??{},id)) return send(res, 404, {error:isRoom?'Unknown room':isTile?'Unknown tile tag':'Unknown entity type'});

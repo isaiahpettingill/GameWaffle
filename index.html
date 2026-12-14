@@ -7,5 +7,13 @@
   <link rel="icon" type="image/svg+xml" href="./packaging/gamewaffle.svg?inline">
   <title>GameWaffle Studio</title>
 </head>
-<body><div id="app"></div><script type="module" src="/ui/editor.js"></script></body>
+<body class="studio">
+  <div id="app">
+    <header class="appbar">
+      <div class="brand"><h1>GameWaffle Studio</h1></div>
+      <div class="row actions"><span class="status" role="status">Opening project…</span></div>
+    </header>
+  </div>
+  <script type="module" src="/ui/editor.js"></script>
+</body>
 </html>

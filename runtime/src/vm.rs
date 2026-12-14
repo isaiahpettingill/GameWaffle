@@ -190,6 +190,7 @@ fn instruction_layout(opcode: u8) -> Result<&'static str, String> {
         167 => "NWNNWWWW",
         168 => "NN",
         169 => "NNW",
+        170 => "",
         2 => "WWW",
         3 | 9 => "NWW",
         5 | 7 | 8 => "N",
@@ -826,7 +827,7 @@ impl Machine {
 
 // The loader resolves each opcode once. Each handler reads the next handler
 // address directly from the decoded instruction stream.
-const HANDLERS: [Handler; 170] = [
+const HANDLERS: [Handler; 171] = [
     execute::<0>,
     execute::<1>,
     execute::<2>,
@@ -997,6 +998,7 @@ const HANDLERS: [Handler; 170] = [
     execute::<167>,
     execute::<168>,
     execute::<169>,
+    execute::<170>,
 ];
 fn generation_command(op: u8, i: &Instruction, m: &Machine, cx: &mut Context<'_>) -> Result<(), &'static str> {
     use crate::room_style::{RunTransition, side_index};
@@ -1187,6 +1189,10 @@ fn execute<const OP: u8>(
             Ok(())
         }
         51..=54 | 58..=63 | 65 | 66 | 89..=91 | 130..=133 | 139 | 140 | 156 => entity_command::<OP>(i, m, cx),
+        170 => {
+            cx.runtime.save_requested = true;
+            Ok(())
+        }
         _ => engine::<OP>(i, m, cx),
     }?;
     if count > 1 && m.wake <= cx.runtime.tick {
