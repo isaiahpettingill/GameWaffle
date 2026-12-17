@@ -1,7 +1,7 @@
 <script>
   import PagedList from './PagedList.svelte';
   let spriteFilter=$state('');
-  import {Layers3,SquareUserRound,Brush,Eraser,Square,Pipette,CopyPlus,MousePointer2,Hand,Play,ZoomIn,ZoomOut,Grid3x3,ScanLine,Magnet} from '@lucide/svelte';
+  import {Layers3,SquareUserRound,Brush,Eraser,Square,Pipette,CopyPlus,MousePointer2,Hand,Play,ZoomIn,ZoomOut,Grid3x3,ScanLine,Magnet,MapPin,MapPinOff} from '@lucide/svelte';
   const icons={paint:Brush,erase:Eraser,rect:Square,pick:Pipette,spawn:CopyPlus,select:MousePointer2,hand:Hand};
   import { platformGravity, roomBorder } from '../src/schema.mjs';
   import { onDestroy, tick, untrack } from 'svelte';
@@ -13,8 +13,16 @@
   let {
     room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, previewModes, authoredVariants, previewImage: image, backgroundColor, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
-    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onPlay, busy, previewOnly=false, active=true,
+    hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onColliders, onPlay, busy, previewOnly=false, active=true,
   } = $props();
+
+  let placingPlaytestSpawn=$state(false);
+  function setPlaytestSpawn(cell){
+    const next={...room};
+    if(cell)next.playtestSpawn=cell;else delete next.playtestSpawn;
+    placingPlaytestSpawn=false;
+    onEdit(next,'playtest spawn in '+(room.title??roomId));
+  }
 
   const tools = [
     ['paint', 'B', 'Brush'], ['erase', 'E', 'Eraser'], ['rect', 'R', 'Rectangle'],
@@ -593,13 +601,16 @@
     const erase = event.button === 2 && paintContext;
     canvas.focus({preventScroll:true});
     if (busy || gesture || (event.button !== 0 && event.button !== 1 && !erase)) return;
-    const pan=tool==='hand'||space||event.button===1;
-    const grow=event.button===0&&!pan&&tilePainter;
+    const pan=(!placingPlaytestSpawn&&tool==='hand')||space||event.button===1;
+    const grow=event.button===0&&!pan&&!placingPlaytestSpawn&&tilePainter;
     if(!pan&&event.target!==canvas&&!(grow&&event.target.closest?.('.canvas-space')))return;
     let p=point(event);
     hover = pan?null:p;
     if (pan) {
       gesture = {kind:'hand',id:event.pointerId,x:event.clientX,y:event.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
+    } else if (placingPlaytestSpawn) {
+      if(event.button!==0)return;
+      gesture={kind:'playtest-spawn',id:event.pointerId,start:p};
     } else if (tool === 'pick') {
       const layers = orderedLayers(room).reverse();
       const match = layers.filter(({index})=>!hiddenLayers.has(index)).map(entry=>({
@@ -725,7 +736,7 @@
     const p=point(event);
     hover=p;
     if(!active)return;
-    if (gesture.kind === 'place') {
+    if (gesture.kind === 'place' || gesture.kind === 'playtest-spawn') {
       gesture.dragged ||= Math.hypot(p.px-gesture.start.px,p.py-gesture.start.py)*scale>=3;
     } else if (gesture.kind === 'select') {
       if (!gesture.dragged && Math.hypot(p.px-gesture.start.px,p.py-gesture.start.py)*scale<3) return;
@@ -746,6 +757,7 @@
 
   function finish(event, commit) {
     if (!gesture || gesture.id !== event.pointerId) return;
+    if (commit && !gesture.dragged && gesture.kind === 'playtest-spawn')setPlaytestSpawn([gesture.start.x,gesture.start.y]);
     if (commit && gesture.kind === 'place' && !gesture.dragged)placeInstance(spriteId,gesture.start);
     if (commit && gesture.kind === 'rect') {
       const area = rectangle(gesture.start,gesture.growth?growTo(paintingPoint(event)):point(event));
@@ -813,8 +825,10 @@
   });
 
   function cancelPlacement(event) {
-    if(event.defaultPrevented||event.key!=='Escape'||!active||busy||previewOnly||tool!=='spawn'
+    if(event.defaultPrevented||event.key!=='Escape'||!active||busy||previewOnly
       ||document.querySelector('dialog[open]'))return;
+    if(placingPlaytestSpawn){placingPlaytestSpawn=false;clearDraft(false);event.preventDefault();return;}
+    if(tool!=='spawn')return;
     const pointer=gesture?.id;
     clearDraft(false);
     if(pointer!=null&&viewport?.hasPointerCapture(pointer))viewport.releasePointerCapture(pointer);
@@ -869,8 +883,14 @@
       <small title="Room size in tiles">{room.cols+(resizePreview?.edge.axis===0?resizePreview.amount:0)} × {room.rows+(resizePreview?.edge.axis===1?resizePreview.amount:0)}</small>
     </div>
     <div class="row">
-      {#if onPlay}<a class="button room-play" aria-label="Play room" title="Play the saved room" aria-disabled={busy}
-        href={busy?undefined:`./player.html?playtest=1&room=${encodeURIComponent(roomId)}`} onclick={onPlay}><Play size={14}/><span>Play room</span></a>{/if}
+      {#if onPlay}
+        <button class="icon-button" aria-label="Set playtest spawn" title="Set playtest spawn" aria-pressed={placingPlaytestSpawn}
+          disabled={busy} onclick={()=>{placingPlaytestSpawn=!placingPlaytestSpawn;if(placingPlaytestSpawn)canvas?.focus({preventScroll:true});}}><MapPin size={15}/></button>
+        {#if room.playtestSpawn}<button class="icon-button" aria-label="Remove playtest spawn" title="Remove playtest spawn"
+          disabled={busy} onclick={()=>setPlaytestSpawn(null)}><MapPinOff size={15}/></button>{/if}
+        <a class="button room-play" aria-label="Play room" title="Play the saved room" aria-disabled={busy}
+          href={busy?undefined:`./player.html?playtest=1&room=${encodeURIComponent(roomId)}`} onclick={onPlay}><Play size={14}/><span>Play room</span></a>
+      {/if}
     </div>
   </header>
   <div class="map-toolbar">
@@ -913,12 +933,16 @@
       style:--cell={size*scale+'px'} style:--pan-x={panX+'px'} style:--pan-y={panY+'px'}
       style:padding-inline={panX+'px'} style:padding-block={panY+'px'}>
       <div class="canvas-layer">
-      <canvas tabindex={previewOnly?undefined:0} inert={previewOnly} aria-label="Room map" class="room-source" class:hand={tool==='hand' || space} class:select={tool==='pick' || tool==='select'}
+      <canvas tabindex={previewOnly?undefined:0} inert={previewOnly} aria-label="Room map" class="room-source" class:hand={(!placingPlaytestSpawn&&tool==='hand') || space} class:select={!placingPlaytestSpawn&&(tool==='pick' || tool==='select')} class:spawn-point-mode={placingPlaytestSpawn}
         bind:this={canvas} {width} {height} data-left={shift.left} data-top={shift.top} style:width={`${width*scale}px`} style:height={`${height*scale}px`}
         ondragover={dragOver} ondrop={drop}></canvas>
       {#if !previewOnly}
         {#if grid && size*scale>=5}<div class="tile-grid" aria-hidden="true"></div>{/if}
         <canvas aria-hidden="true" class="overlay" bind:this={overlay} {width} {height}></canvas>
+        {#if (draft??room).playtestSpawn}
+          {@const [x,y]=(draft??room).playtestSpawn}
+          <span class="playtest-spawn-marker" role="img" aria-label="Playtest spawn" style:left={(x+.5)*size*scale+'px'} style:top={(y+.5)*size*scale+'px'}><MapPin size={17}/></span>
+        {/if}
         {#if resizePreview}
           {@const {edge,amount}=resizePreview}
           <div class="resize-band" class:trim={amount<0} data-edge={edge.name} aria-hidden="true"
@@ -969,6 +993,7 @@
         <strong>Tiles</strong>
         {#if tileIds.length}<input type="search" aria-label="Find a tile" placeholder="Find a tile" bind:value={query}>{/if}
         <button onclick={onAssets}>Manage tiles</button>
+        {#if onColliders}<button disabled={busy} onclick={onColliders}>Edit tile colliders…</button>{/if}
       </div>
       {#if tileArt[tileId]?.length > 1}
         {#key tileId}
@@ -1043,6 +1068,9 @@
   .resize-band[data-edge="left"]{left:var(--edge-start);}
   .resize-band[data-edge="right"]{left:calc(100% + var(--edge-start));}
   .room-source{opacity:0}
+  .room-source.spawn-point-mode{cursor:crosshair}
+  .playtest-spawn-marker{position:absolute;transform:translate(-50%,-90%);display:grid;place-items:center;
+    color:#ffc875;filter:drop-shadow(0 1px 2px #000);pointer-events:none}
   .pixel-art{position:absolute;pointer-events:none;box-shadow:none}
   .pixel-art[hidden]{display:none}
   .tile-grid{position:absolute;inset:0;pointer-events:none;--origin-x:0px;--origin-y:0px;

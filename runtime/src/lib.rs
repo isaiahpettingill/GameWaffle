@@ -92,6 +92,7 @@ fn decode_programs(game: &mut Game) -> Result<(SpritePrograms, vm::Layouts), Str
     let programs = game.sprites.iter_mut().map(|(id, sprite)| {
         if !physics::valid_colliders(&sprite.collider)
             || sprite.frame_colliders.values().any(|shapes| !physics::valid_colliders(shapes))
+            || sprite.clips.values().flat_map(|clip| &clip.frames).any(|frame| !physics::valid_colliders(&frame.collider))
         {
             return Err(format!("Invalid sprite collider: {id}"));
         }
@@ -359,6 +360,7 @@ pub struct Runtime {
     memory: progress::WorldMemory,
     removed: BTreeMap<String, std::collections::BTreeSet<String>>,
     camera_point: Option<[f32; 2]>,
+    camera_follow_y: Option<(u32, f32)>,
     room_settings: RoomSettings,
     game_settings: GameSettings,
     connected_players: u8,
@@ -639,18 +641,34 @@ impl Runtime {
             }
         }
         self.camera_point.or_else(|| {
-            self.camera_actor
-                .and_then(|id| self.actors.get(&id))
-                .or_else(|| {
-                    self.scene_actors()
-                        .find(|a| !a.hidden && a.player == Some(self.camera_slot)
-                            && (self.camera_slot != 0 || self.connected_players & 1 != 0))
-                        .or_else(|| self.scene_actors().find(|a| !a.hidden
-                            && a.player.is_some_and(|slot| self.connected_players & (1 << slot) != 0)))
-                        .or_else(|| self.scene_actors().find(|a| !a.hidden && a.player == Some(self.camera_slot)))
-                })
-                .map(|a| [a.p.x, a.p.y])
+            if let Some(actor) = self.camera_actor.and_then(|id| self.actors.get(&id)) {
+                return Some([actor.p.x, actor.p.y]);
+            }
+            self.camera_player().map(|actor| [actor.p.x, self.follow_y(actor)])
         })
+    }
+
+    fn camera_player(&self) -> Option<&Actor> {
+        self.scene_actors().find(|a| !a.hidden && a.player == Some(self.camera_slot)
+            && (self.camera_slot != 0 || self.connected_players & 1 != 0))
+            .or_else(|| self.scene_actors().find(|a| !a.hidden
+                && a.player.is_some_and(|slot| self.connected_players & (1 << slot) != 0)))
+            .or_else(|| self.scene_actors().find(|a| !a.hidden && a.player == Some(self.camera_slot)))
+    }
+
+    fn follow_y(&self, actor: &Actor) -> f32 {
+        let radius = f32::from(self.game.camera_dead_zone_y);
+        let y = actor.p.y;
+        self.camera_follow_y.filter(|(id, _)| *id == actor.id)
+            .map_or(y, |(_, anchor)| anchor.max(y - radius).min(y + radius))
+    }
+
+    fn update_camera_follow(&mut self) {
+        self.camera_follow_y = if self.game.camera_dead_zone_y != 0 && self.camera_point.is_none()
+            && self.camera_actor.is_none() && !self.group_camera && self.scroll_geometry().is_none()
+        {
+            self.camera_player().map(|actor| (actor.id, self.follow_y(actor)))
+        } else { None };
     }
 
     fn scene_actors(&self) -> impl Iterator<Item = &Actor> {
@@ -965,6 +983,11 @@ impl Runtime {
             {
                 return Err("Invalid room dimensions or terrain count".into());
             }
+            if room.solids.iter().any(|solid| !physics::valid_colliders(&solid.collider)) || room.entities.iter()
+                .filter_map(|spawn| spawn.clip.as_ref()).flatten().any(|frame| !physics::valid_colliders(&frame.collider))
+            {
+                return Err("Invalid terrain collider".into());
+            }
         }
         room_style::validate(&game)?;
         let (programs, layouts) = decode_programs(&mut game)?;
@@ -1051,6 +1074,7 @@ impl Runtime {
             memory: Default::default(),
             removed: Default::default(),
             camera_point: None,
+            camera_follow_y: None,
             room_settings: RoomSettings::default(),
             room_script_id: None,
             game_settings: GameSettings::default(),
@@ -1208,6 +1232,7 @@ impl Runtime {
         self.group_camera = room.group_camera_override.or(self.game_settings.group_camera).unwrap_or(room.group_camera);
         self.camera_slot = 0;
         self.camera_point = None;
+        self.camera_follow_y = None;
         self.room_settings = RoomSettings {
             zoom: room.camera_zoom,
             audio_restarts: self.room_settings.audio_restarts,
@@ -1248,15 +1273,20 @@ impl Runtime {
         solids.extend(room.solids);
         model::join_floor_colliders(&mut solids);
         for solid in solids {
-            let id = self.add(
+            let id = self.add_with_colliders(
                 None,
                 None,
                 solid.physics,
                 Vec2::new(solid.x, solid.y),
                 (solid.width, solid.height),
                 (0, None),
+                &solid.collider,
             );
             self.static_ids.insert(id);
+            if let Some(mark) = solid.tile_mark {
+                self.actors.get_mut(&id).unwrap().tile_mark = Some(mark);
+                self.tile_entities.insert(id);
+            }
             // Baked border walls and seam gates are centered outside the room.
             let side = if solid.x < 0. { 0 } else if solid.x >= room.size * room.cols as f32 { 1 }
                 else if solid.y < 0. { 2 } else { 3 };
@@ -1516,18 +1546,34 @@ impl Runtime {
         tile: Option<Clip>,
         physics: Physics,
         p: Vec2,
-        (width, height): (f32, f32),
-        (layer, player): (i32, Option<usize>),
+        size: (f32, f32),
+        layer_player: (i32, Option<usize>),
+    ) -> u32 {
+        self.add_with_colliders(sprite, tile, physics, p, size, layer_player, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_with_colliders(
+        &mut self, sprite: Option<String>, tile: Option<Clip>, physics: Physics, p: Vec2,
+        (width, height): (f32, f32), (layer, player): (i32, Option<usize>),
+        terrain: &[model::Collider],
     ) -> u32 {
         let id = self.next;
         self.next += 1;
         let definition = sprite.as_ref().and_then(|key| self.game.sprites.get(key));
         let team = definition.map_or(0, |s| s.team);
         let animation = definition.map_or_else(|| "default".into(), |s| s.animation.clone());
-        let colliders = definition.map_or(&[][..], |sprite| sprite.collider.as_slice());
+        let first_frame = tile.as_ref().or_else(|| definition.and_then(|sprite| {
+            sprite.clips.get(&animation).or_else(|| sprite.clips.get("default"))
+        })).and_then(|clip| clip.frames.first()).filter(|frame| !frame.collider.is_empty());
+        let colliders = first_frame.map_or_else(|| definition.map_or(terrain, |sprite| sprite.collider.as_slice()),
+            |frame| frame.collider.as_slice());
+        let collider_frame = first_frame.map(|frame| frame.image.clone());
         let collider_bounds = physics::bounds(colliders, width, height);
         let body = self.world.create(id, p, width, height, &physics, colliders);
-        if body.is_some() && definition.is_some_and(|sprite| !sprite.frame_colliders.is_empty()) {
+        let has_shapes = |clip: &Clip| clip.frames.iter().any(|frame| !frame.collider.is_empty());
+        if body.is_some() && (tile.as_ref().is_some_and(has_shapes) || definition.is_some_and(|sprite|
+            !sprite.frame_colliders.is_empty() || sprite.clips.values().any(has_shapes))) {
             self.animated_colliders.insert(id);
         }
         let health = physics.health;
@@ -1574,7 +1620,7 @@ impl Runtime {
                 tile,
                 physics,
                 body,
-                collider_frame: None,
+                collider_frame,
                 collider_bounds,
                 spawn: p,
                 p,
@@ -1712,6 +1758,7 @@ impl Runtime {
         buffers.scripted.clear();
         self.tick_buffers = buffers;
         result?;
+        self.update_camera_follow();
         if let Some(entry) = self.room_settings.loop_camera_entry {
             let [x, y, w, h] = self.camera_viewport();
             let room = &self.game.rooms[&self.room];
@@ -2924,35 +2971,25 @@ impl Runtime {
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
-            let Some(sprite) = actor
-                .sprite
-                .as_ref()
-                .and_then(|name| self.game.sprites.get(name))
-            else {
-                continue;
-            };
-            let Some(body) = actor.body else {
-                continue;
-            };
-            let frame = sprite
-                .clips
-                .get(&actor.animation)
-                .or_else(|| sprite.clips.get("default"))
-                .map(|clip| {
-                    let elapsed = self.tick.saturating_sub(actor.animation_start) * 1000 / 60;
-                    clip.image_with_repeat(
-                        elapsed,
-                        if actor.animation_once { 1 } else { clip.repeat },
-                    )
-                });
-            let override_shape =
-                frame.and_then(|image| sprite.frame_colliders.get_key_value(image));
+            let sprite = actor.sprite.as_ref().and_then(|name| self.game.sprites.get(name));
+            let Some(body) = actor.body else { continue; };
+            let frame = actor.tile.as_ref().or_else(|| sprite.and_then(|sprite| {
+                sprite.clips.get(&actor.animation).or_else(|| sprite.clips.get("default"))
+            })).and_then(|clip| {
+                let elapsed = self.tick.saturating_sub(actor.animation_start) * 1000 / 60;
+                clip.frame_with_repeat(elapsed, if actor.animation_once { 1 } else { clip.repeat })
+            });
+            let override_shape = frame.and_then(|frame| {
+                if !frame.collider.is_empty() { Some((&frame.image, &frame.collider)) }
+                else { sprite.and_then(|sprite| sprite.frame_colliders.get_key_value(&frame.image)) }
+            });
             let frame_id = override_shape.map(|(image, _)| image.as_str());
             if frame_id == actor.collider_frame.as_deref() {
                 continue;
             }
             let shapes =
-                override_shape.map_or(sprite.collider.as_slice(), |(_, shapes)| shapes.as_slice());
+                override_shape.map_or_else(|| sprite.map_or(&[][..], |sprite| sprite.collider.as_slice()),
+                    |(_, shapes)| shapes.as_slice());
             self.world
                 .set_shape(body, actor.width, actor.height, shapes);
             actor.collider_bounds = physics::bounds(shapes, actor.width, actor.height);
@@ -2965,9 +3002,17 @@ impl Runtime {
         if actor.v.y < -0.1 {
             return false;
         }
+        if let Some(body) = actor.body
+            && self.world.supported_by_contact(body, |other| self.actors.get(&other).is_some_and(|other| {
+                other.id != id && other.active() && other.active_solid()
+                    && physics::allows(&actor.physics, &other.physics)
+            }))
+        {
+            return true;
+        }
         let [left, _, right, foot] = actor.collider_bounds;
         let bottom = actor.p.y + foot;
-        self.world.any_in_aabb(
+        self.world.any_non_voxel_in_aabb(
             Vec2::new((actor.p.x + left) / PPM, (bottom - 3.0) / PPM),
             Vec2::new((actor.p.x + right) / PPM, (bottom + 3.0) / PPM),
             |other_id| {

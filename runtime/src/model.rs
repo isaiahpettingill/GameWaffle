@@ -95,6 +95,8 @@ impl Default for Physics {
 pub struct Frame {
     pub image: String,
     pub ms: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collider: Vec<Collider>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -117,34 +119,40 @@ impl Clip {
     }
 
     pub fn image_with_repeat(&self, elapsed: u64, repeat: u32) -> &str {
+        self.frame_with_repeat(elapsed, repeat).map_or("", |frame| frame.image.as_str())
+    }
+
+    pub fn frame_with_repeat(&self, elapsed: u64, repeat: u32) -> Option<&Frame> {
         if let [frame] = self.frames.as_slice()
             && self.duration_ms <= u64::from(frame.ms.max(1))
         {
-            return &frame.image;
+            return Some(frame);
         }
         let duration = self.duration();
         if duration == 0 {
-            return "";
+            return None;
         }
         if repeat > 0 && elapsed / duration >= u64::from(repeat) {
-            return self.frames.last().map_or("", |frame| &frame.image);
+            return self.frames.last();
         }
         let mut cursor = elapsed % duration;
         for frame in &self.frames {
             if cursor < u64::from(frame.ms.max(1)) {
-                return &frame.image;
+                return Some(frame);
             }
             cursor -= u64::from(frame.ms.max(1));
         }
-        ""
+        None
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Collider {
     Polygon { points: Vec<[f32; 2]> },
     Circle { center: [f32; 2], radius: f32 },
+    PixelMask { rows: Vec<u32> },
+    Empty,
 }
 
 #[derive(Deserialize)]
@@ -261,6 +269,10 @@ pub struct TileMark {
 #[derive(Clone, Deserialize)]
 pub struct Solid {
     #[serde(default)]
+    pub collider: Vec<Collider>,
+    #[serde(default, rename = "tileMark")]
+    pub tile_mark: Option<TileMark>,
+    #[serde(default)]
     pub border: u8,
     #[serde(default)]
     pub disabled: bool,
@@ -282,7 +294,7 @@ pub struct Solid {
 pub(crate) fn join_floor_colliders(solids: &mut [Solid]) {
     let mut eligible = solids.iter().enumerate().filter_map(|(i, solid)| {
         (solid.physics.mode == Mode::Static && solid.border == 0 && !solid.disabled
-            && solid.seam_gate.is_none()).then_some(i)
+            && solid.seam_gate.is_none() && solid.collider.is_empty()).then_some(i)
     }).collect::<Vec<_>>();
     eligible.sort_unstable_by(|&a, &b| {
         let a = &solids[a];
@@ -317,6 +329,7 @@ pub(crate) fn join_floor_colliders(solids: &mut [Solid]) {
 fn joined_floors_remove_inner_faces_but_keep_actor_slots() {
     let solid = |x, y| Solid {
         x, y, width: 16., height: 16., border: 0, disabled: false, seam_gate: None,
+        collider: Vec::new(), tile_mark: None,
         physics: Physics { mode: Mode::Static, ..Physics::default() },
     };
     let mut solids = [solid(8., 24.), solid(-8., 24.), solid(24., 24.), solid(40., 24.),
@@ -472,6 +485,8 @@ pub struct Game {
     pub carry_players: bool,
     #[serde(default)]
     pub camera: crate::Camera,
+    #[serde(default, rename = "cameraDeadZoneY")]
+    pub camera_dead_zone_y: u8,
     #[serde(default)]
     pub collections: crate::collections::Schema,
     #[serde(default)]

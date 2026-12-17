@@ -4,8 +4,10 @@ use crate::{names, uploads};
 use ed25519_dalek::SigningKey;
 #[cfg(not(target_arch = "wasm32"))]
 use ed25519_dalek::pkcs8::DecodePrivateKey;
+#[cfg(not(target_arch = "wasm32"))]
+use gamewaffle_compiler::build::compile_editor_with_previews;
 use gamewaffle_compiler::{
-    build::{EditorBuild, Thumbnails, compile_cartridge, compile_editor, compile_editor_with_previews},
+    build::{EditorBuild, PlaytestPlayer, Thumbnails, compile_cartridge, compile_editor, playtest_cartridge},
     font,
     format::format_script,
     game::GameDeclarations,
@@ -21,7 +23,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -327,7 +329,7 @@ impl Editor {
     ) -> Reply {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let needs_build = matches!(path, "/api/thumbnails" | "/api/preview" | "/game.waffle" | "/demo.waffle" | "/lan.waffle")
+            let needs_build = matches!(path, "/api/thumbnails" | "/api/preview" | "/api/playtest-cartridge" | "/game.waffle" | "/demo.waffle" | "/lan.waffle")
                 || (path == "/api/project" && !parameters.contains_key("manifest"));
             if needs_build && method == Method::GET && let Err(error) = self.start_initial_build() {
                 self.source_error = error.to_string();
@@ -342,7 +344,7 @@ impl Editor {
         }
         if (path == "/api/thumbnails" && self.build.thumbnails.is_empty())
             || (self.build.game.is_empty()
-                && matches!(path, "/api/preview" | "/game.waffle" | "/demo.waffle" | "/lan.waffle"))
+                && matches!(path, "/api/preview" | "/api/playtest-cartridge" | "/game.waffle" | "/demo.waffle" | "/lan.waffle"))
         {
             return if self.is_building() {
                 Reply::error(503, "Studio is preparing the project's first build")
@@ -496,6 +498,16 @@ impl Editor {
                 "application/octet-stream",
                 Arc::clone(&self.build.preview),
             )),
+            (&Method::GET, "/api/playtest-cartridge") => {
+                let field = |name| parameters.get(name).map(String::as_str).filter(|value| !value.is_empty())
+                    .ok_or("Choose a player from another room");
+                let room = field("room")?;
+                let spawn_cell = self.build.room_authoring.get(room).and_then(|room| room["playtestSpawn"].as_array())
+                    .and_then(|point| Some([u32::try_from(point.first()?.as_u64()?).ok()?, u32::try_from(point.get(1)?.as_u64()?).ok()?]));
+                let player = PlaytestPlayer { room, source_room: field("playerRoom")?, entity: field("playerEntity")?, spawn_cell };
+                let bytes = playtest_cartridge(&self.build.game, &self.key, player)?;
+                Ok(Reply::new(200, "application/octet-stream", bytes))
+            }
             (&Method::GET, "/game.waffle" | "/demo.waffle" | "/lan.waffle") => {
                 let bytes = if let Some(locale) = parameters.get("locale") {
                     Arc::<[u8]>::from(compile_cartridge(&self.store, Some(locale), &self.key)?)
@@ -653,7 +665,8 @@ impl Editor {
                 let sheet = project["assetInfo"][file].get("sheet").cloned().map(serde_json::from_value).transpose()?;
                 let image = gamewaffle_compiler::art::read_art(&extension,&bytes,sheet.as_ref())?;
                 let revision = format!("{:x}",Sha256::digest(&bytes));
-                Ok(json!({"tags":image.tags.iter().map(|tag|&tag.name).collect::<Vec<_>>(),
+                let tag_frames: BTreeMap<_, _> = image.tags.iter().map(|tag| (&tag.name, tag.indices())).collect();
+                Ok(json!({"tags":image.tags.iter().map(|tag|&tag.name).collect::<Vec<_>>(),"tagFrames":tag_frames,
                     "width":image.width,"height":image.height,"frames":image.frames.len(),"revision":revision}))
             }).unwrap_or_else(|error|json!({"error":error.to_string(),"tags":[]}));
             Some((file.clone(),description))
@@ -1677,6 +1690,56 @@ mod tests {
         assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 503);
         worker.send(InitialBuild::Complete(Ok(build))).ok().unwrap();
         assert_eq!(send(&mut editor, Method::GET, "/game.waffle", Value::Null).status, 200);
+    }
+
+    #[test]
+    fn playtest_imports_the_chosen_player_without_editing_the_project() {
+        let (folder, project) = fixture();
+        fs::write(project.join("actor.png"), include_bytes!("../../../compiler/data/builtin-font.png")).unwrap();
+        let manifest = json!({
+            "name":"Room playtest", "start":"first", "tileSize":16,
+            "sprites":{"actor":{"source":"actor.png"}},
+            "rooms":{
+                "first":{"cols":24,"rows":16,"entities":[
+                    {"sprite":"actor","name":"Other","x":32,"y":32,"player":0},
+                    {"sprite":"actor","name":"Chosen","x":32,"y":32,"player":2,"spawnWhenConnected":true}
+                ]},
+                "empty":{"cols":24,"rows":16,"playtestSpawn":[2,4]},
+                "unmarked":{"cols":24,"rows":16}
+            }
+        });
+        let original = serde_json::to_vec(&manifest).unwrap();
+        fs::write(project.join(MANIFEST), &original).unwrap();
+        let mut editor = Editor::open(&project, folder.path()).unwrap();
+        // The playtest should use the finished build, not re-read or recompile its assets.
+        fs::remove_file(project.join("actor.png")).unwrap();
+        let mut parameters = HashMap::from([
+            ("room".into(), "empty".into()),
+            ("playerRoom".into(), "first".into()),
+            ("playerEntity".into(), "Chosen".into()),
+        ]);
+        let playtest = editor.request(&Method::GET, "/api/playtest-cartridge", &parameters, &[]);
+        assert_eq!(playtest.status, 200, "{}", String::from_utf8_lossy(&playtest.bytes));
+        let launch = |reply: &Reply| gamewaffle_runtime::Runtime::from_cartridge(&reply.bytes, Some("empty".into())).unwrap();
+        let test = launch(&playtest);
+        assert_eq!(test.room(), "empty");
+        let view = test.view();
+        let actors: Vec<_> = view.actors.iter().filter(|actor| actor.player.is_some()).collect();
+        assert_eq!(actors.len(), 1);
+        assert_eq!((actors[0].name, actors[0].player), (Some("Chosen"), Some(0)));
+        assert_eq!((actors[0].x, actors[0].y), (40., 72.));
+        assert!(!actors[0].image.is_empty());
+        parameters.insert("room".into(), "unmarked".into());
+        let unmarked = editor.request(&Method::GET, "/api/playtest-cartridge", &parameters, &[]);
+        let test = gamewaffle_runtime::Runtime::from_cartridge(&unmarked.bytes, Some("unmarked".into())).unwrap();
+        let view = test.view();
+        let actor = view.actors.iter().find(|actor| actor.player == Some(0)).unwrap();
+        assert_eq!((actor.x, actor.y), (192., 128.));
+        let regular = send(&mut editor, Method::GET, "/game.waffle", Value::Null);
+        assert!(launch(&regular).view().actors.iter().all(|actor| actor.player.is_none()));
+        assert_eq!(fs::read(project.join(MANIFEST)).unwrap(), original);
+        parameters.insert("playerEntity".into(), "Not a player".into());
+        assert_eq!(editor.request(&Method::GET, "/api/playtest-cartridge", &parameters, &[]).status, 400);
     }
 
     #[test]

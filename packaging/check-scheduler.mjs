@@ -26,7 +26,11 @@ clock.reset();
 assert.equal(clock.run(5000,()=>{}),0,'Focus changes discard accumulated wall time');
 
 initSync({module:await readFile('web-built/runtime/runtime_bg.wasm')});
-const blank=()=>JSON.parse(demoSource);
+const blank=()=>{
+  const project=JSON.parse(demoSource);
+  for(const tile of Object.values(project.tiles))tile.collider='box';
+  return project;
+};
 const demoSource=await readFile('demo/project.json','utf8');
 function scenario(count){
   const project=blank();

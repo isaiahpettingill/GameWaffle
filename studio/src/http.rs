@@ -57,6 +57,13 @@ impl Drop for Playtest {
 #[derive(Deserialize)]
 struct PlaytestRequest {
     room: Option<String>,
+    player: Option<PlaytestPlayerRequest>,
+}
+
+#[derive(Deserialize)]
+struct PlaytestPlayerRequest {
+    room: String,
+    entity: String,
 }
 
 enum Session {
@@ -364,19 +371,25 @@ fn dispatch(
         let mut restart = false;
         let reply = match (method, path.as_str()) {
             (Method::Post, "/api/playtest") => {
-                let cart = session.request(&Method::Get, "/game.waffle", &HashMap::new(), &[]);
-                if cart.status != 200 {
-                    cart
-                } else {
-                    let result = (|| -> Result<Reply> {
-                        let request: PlaytestRequest = serde_json::from_slice(&body)?;
-                        let player = releases.playtest_player()?;
-                        let child = Playtest::start(&player, &cart.bytes, request.room.as_deref())?;
-                        *playtest = Some(child);
-                        Reply::json(&serde_json::json!({"started": true}))
-                    })();
-                    result.unwrap_or_else(|error| Reply::error(400, error))
-                }
+                let result = (|| -> Result<Reply> {
+                    let request: PlaytestRequest = serde_json::from_slice(&body)?;
+                    let mut cart = session.request(&Method::Get, "/game.waffle", &HashMap::new(), &[]);
+                    if cart.status != 200 { return Ok(cart); }
+                    let native = releases.playtest_player(&cart.bytes)?;
+                    if let Some(player) = request.player {
+                        let parameters = HashMap::from([
+                            ("room".into(), request.room.clone().ok_or("Choose a room for playtest")?),
+                            ("playerRoom".into(), player.room),
+                            ("playerEntity".into(), player.entity),
+                        ]);
+                        cart = session.request(&Method::Get, "/api/playtest-cartridge", &parameters, &[]);
+                        if cart.status != 200 { return Ok(cart); }
+                    }
+                    let child = Playtest::start(&native, &cart.bytes, request.room.as_deref())?;
+                    *playtest = Some(child);
+                    Reply::json(&serde_json::json!({"started": true}))
+                })();
+                result.unwrap_or_else(|error| Reply::error(400, error))
             }
             (Method::Get | Method::Head, "/api/desktop") => {
                 let cart = session.request(&Method::Get, "/game.waffle", &parameters, &[]);
@@ -633,23 +646,20 @@ mod tests {
         fs::create_dir(&project).unwrap();
         fs::write(project.join("project.json"),
             r#"{"name":"Native playtest","start":"first","rooms":{"first":{"cols":24,"rows":16},"next":{"cols":24,"rows":16}}}"#).unwrap();
-        let bin = dir.path().join("player/target/release");
-        fs::create_dir_all(&bin).unwrap();
-        let player = bin.join("gamewaffle-player");
-        let record = bin.join("args");
+        let player = dir.path().join("gamewaffle-player");
+        let record = dir.path().join("args");
         fs::write(&player, format!(
-            "#!/bin/sh\n[ -s \"$4\" ] || exit 1\nprintf '%s\\n' \"$1\" \"$2\" \"$3\" > '{}'\n# GAMEWAFFLE_RUNTIME_ABI_{}\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
+            "#!/bin/sh\n[ -s \"$4\" ] || exit 1\nprintf '%s\\n' \"$1\" \"$2\" \"$3\" > '{}'\n# GAMEWAFFLE_RUNTIME_ABI_37\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
             record.display(),
-            gamewaffle_compiler::build::RUNTIME_ABI,
         )).unwrap();
         fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).unwrap();
-        let debug_player = dir.path().join("player/target/debug/gamewaffle-player");
-        fs::create_dir_all(debug_player.parent().unwrap()).unwrap();
-        fs::write(&debug_player, format!(
+        let checkout_player = dir.path().join("player/target/release/gamewaffle-player");
+        fs::create_dir_all(checkout_player.parent().unwrap()).unwrap();
+        fs::write(&checkout_player, format!(
             "#!/bin/sh\nexit 1\n# GAMEWAFFLE_RUNTIME_ABI_{}\0GAMEWAFFLE_NATIVE_PLAYTEST_1\0",
             gamewaffle_compiler::build::RUNTIME_ABI,
         )).unwrap();
-        fs::set_permissions(&debug_player, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&checkout_player, fs::Permissions::from_mode(0o755)).unwrap();
         let server = EditorServer::start(dir.path(), &project, dir.path(), "http://127.0.0.1:9999/").unwrap();
         let host = server.url.trim_start_matches("http://");
         let denied = exchange(host, "/api/playtest", "POST", Some("https://example.invalid"), r#"{"room":"next"}"#);

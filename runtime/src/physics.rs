@@ -1,6 +1,7 @@
 use crate::model::{Collider, Mode, Physics};
 pub use rapier2d::math::Vector as Vec2;
 use rapier2d::parry::bounding_volume::{Aabb, BoundingVolume};
+use rapier2d::parry::math::IVector;
 use rapier2d::parry::query::Ray;
 use rapier2d::prelude::{
     ActiveHooks, CoefficientCombineRule, ColliderBuilder, Group, InteractionGroups,
@@ -146,6 +147,8 @@ pub struct World {
     forced: Vec<Body>,
     #[cfg_attr(feature = "rollback", serde(default))]
     pixel_masses: bool,
+    #[cfg_attr(feature = "rollback", serde(skip))]
+    mask_shapes: HashMap<Vec<u32>, SharedShape>,
 }
 
 impl World {
@@ -161,6 +164,7 @@ impl World {
             pending: Vec::new(),
             forced: Vec::new(),
             pixel_masses,
+            mask_shapes: HashMap::new(),
         }
     }
 
@@ -238,7 +242,8 @@ impl World {
         if one_way {
             hooks |= ActiveHooks::FILTER_CONTACT_PAIRS;
         }
-        let mut collider = ColliderBuilder::new(shape(colliders, w, h))
+        let mut collider = ColliderBuilder::new(self.collider_shape(colliders, w, h))
+            .enabled(!matches!(colliders, [Collider::Empty]))
             .user_data(
                 ColliderInfo {
                     id,
@@ -282,13 +287,28 @@ impl World {
         self.physics.colliders[self.body(body).colliders()[0]].density()
     }
 
+    fn collider_shape(&mut self, shapes: &[Collider], width: f32, height: f32) -> SharedShape {
+        let [Collider::PixelMask { rows }] = shapes else { return shape(shapes, width, height); };
+        if let Some(cached) = self.mask_shapes.get(rows) { return cached.clone(); }
+        let half = rows.len() as i32 / 2;
+        let cells: Vec<_> = rows.iter().enumerate().flat_map(|(y, &row)| {
+            (0..rows.len()).filter(move |&x| row & (1 << x) != 0)
+                .map(move |x| IVector::new(x as i32 - half, y as i32 - half))
+        }).collect();
+        let result = SharedShape::voxels(Vec2::splat(1.0 / PPM), &cells);
+        self.mask_shapes.insert(rows.clone(), result.clone());
+        result
+    }
+
     pub fn set_shape(&mut self, body: Body, w: f32, h: f32, shapes: &[Collider]) {
+        let shape = self.collider_shape(shapes, w, h);
         let handle = self.body(body).colliders()[0];
         let collider = &mut self.physics.colliders[handle];
         let mut info = ColliderInfo::unpack(collider.user_data);
         info.top = bounds(shapes, w, h)[1] / PPM;
         collider.user_data = info.pack();
-        collider.set_shape(shape(shapes, w, h));
+        collider.set_shape(shape);
+        collider.set_enabled(!matches!(shapes, [Collider::Empty]));
         self.body_mut(body).wake_up(true);
         self.pending.push(body);
     }
@@ -361,11 +381,31 @@ impl World {
         std::mem::swap(&mut contacts.pairs, &mut contacts.next);
     }
 
-    pub fn any_in_aabb(&self, min: Vec2, max: Vec2, mut matches: impl FnMut(u32) -> bool) -> bool {
+    pub fn supported_by_contact(&self, body: Body, mut matches: impl FnMut(u32) -> bool) -> bool {
+        self.body(body).colliders().iter().any(|&collider| {
+            self.physics.contact_pairs_with(collider).any(|pair| {
+                let (other, sign) = if pair.collider1 == collider {
+                    (pair.collider2, 1.0)
+                } else { (pair.collider1, -1.0) };
+                self.physics.colliders.get(other).is_some_and(|other| {
+                    other.is_enabled() && matches(other.user_data as u32)
+                        && pair.manifolds().iter().any(|manifold| {
+                            // The normal points from collider 1 toward collider 2.
+                            // A tread can support the actor well below the tile's overall top.
+                            manifold.data.normal.y * sign > 0.5
+                                && manifold.data.solver_contacts.iter().any(|contact| contact.dist < 3.0 / PPM)
+                        })
+                })
+            })
+        })
+    }
+
+    pub fn any_non_voxel_in_aabb(&self, min: Vec2, max: Vec2, mut matches: impl FnMut(u32) -> bool) -> bool {
         let aabb = Aabb::new(min, max);
         self.physics
             .intersect_aabb_conservative(aabb, QueryFilter::default())
-            .any(|(_, collider)| collider.is_enabled() && matches(collider.user_data as u32))
+            .any(|(_, collider)| collider.is_enabled() && collider.shape().as_voxels().is_none()
+                && matches(collider.user_data as u32))
             || self.pending.iter().any(|&body| {
                 let Some(body) = self
                     .physics
@@ -377,7 +417,7 @@ impl World {
                 };
                 body.colliders().iter().any(|&handle| {
                     let collider = &self.physics.colliders[handle];
-                    collider
+                    collider.is_enabled() && collider.shape().as_voxels().is_none() && collider
                         .shape()
                         .compute_aabb(body.position())
                         .intersects(&aabb)
@@ -447,6 +487,7 @@ fn shape(colliders: &[Collider], width: f32, height: f32) -> SharedShape {
                 Pose::from_translation(Vec2::from_array(*center) / PPM),
                 SharedShape::ball(radius / PPM),
             )),
+            Collider::PixelMask { .. } | Collider::Empty => None,
         })
         .collect::<Vec<_>>();
     match parts.as_slice() {
@@ -457,6 +498,7 @@ fn shape(colliders: &[Collider], width: f32, height: f32) -> SharedShape {
 }
 
 pub fn bounds(colliders: &[Collider], w: f32, h: f32) -> [f32; 4] {
+    if matches!(colliders, [Collider::Empty]) { return [0.; 4]; }
     if colliders.is_empty() {
         return [-w / 2.0, -h / 2.0, w / 2.0, h / 2.0];
     }
@@ -483,6 +525,14 @@ pub fn bounds(colliders: &[Collider], w: f32, h: f32) -> [f32; 4] {
                 center: [x, y],
                 radius,
             } => include(x - radius, y - radius, x + radius, y + radius),
+            Collider::PixelMask { rows } => {
+                let half = rows.len() as f32 / 2.0;
+                for (y, &row) in rows.iter().enumerate().filter(|(_, row)| **row != 0) {
+                    include(row.trailing_zeros() as f32 - half, y as f32 - half,
+                        (u32::BITS - row.leading_zeros()) as f32 - half, y as f32 + 1.0 - half);
+                }
+            }
+            Collider::Empty => (),
         }
     }
     result
@@ -492,7 +542,7 @@ pub fn valid_colliders(colliders: &[Collider]) -> bool {
     colliders.len() <= 8
         && colliders.iter().all(|shape| match shape {
             Collider::Polygon { points } => {
-                (3..=8).contains(&points.len())
+                (3..=128).contains(&points.len())
                     && points
                         .iter()
                         .flatten()
@@ -516,6 +566,11 @@ pub fn valid_colliders(colliders: &[Collider]) -> bool {
                 center.iter().all(|&n| n.is_finite() && n.abs() <= 8192.0)
                     && (0.06..=8192.0).contains(radius)
             }
+            Collider::PixelMask { rows } => colliders.len() == 1
+                && matches!(rows.len(), 8 | 16 | 24 | 32)
+                && rows.iter().any(|&row| row != 0)
+                && rows.iter().all(|&row| row.leading_zeros() as usize >= 32 - rows.len()),
+            Collider::Empty => colliders.len() == 1,
         })
 }
 
@@ -540,6 +595,22 @@ mod tests {
         let mut encoded = Vec::new();
         ciborium::into_writer(&previous, &mut encoded).unwrap();
         assert_eq!(encoded, bytes);
+    }
+
+    #[test]
+    fn lower_stair_tread_provides_ground_contact_below_the_tiles_top() {
+        let mut world = World::new(16., false);
+        let mut rows = vec![0xff00; 8];
+        rows.extend([0xffff; 8]);
+        let tile = Collider::PixelMask { rows };
+        world.create(1, Vec2::ZERO, 16., 16., &Physics { mode: Mode::Static, ..Physics::default() }, &[tile]);
+        let player = world.create(2, Vec2::new(-4., -12.), 2., 2., &Physics {
+            mode: Mode::Dynamic, ..Physics::default()
+        }, &[]).unwrap();
+        let mut contacts = Contacts::default();
+        for _ in 0..45 { world.step(&mut contacts); }
+        assert!((world.body(player).translation().y * PPM + 1.).abs() < 0.2);
+        assert!(world.supported_by_contact(player, |id| id == 1));
     }
 
     #[test]

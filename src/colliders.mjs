@@ -13,14 +13,14 @@ function limitPolygon(points) {
   return points;
 }
 
-function alphaHull(frame,width,height) {
+function alphaHull(rgba,width,height,minAlpha) {
   const points=[];
   for(let y=0;y<height;y++){
     const start=y*width*4+3;
     let left=0,right=width-1;
-    while(left<width&&frame.rgba[start+left*4]<128)left++;
+    while(left<width&&rgba[start+left*4]<minAlpha)left++;
     if(left===width)continue;
-    while(right>left&&frame.rgba[start+right*4]<128)right--;
+    while(right>left&&rgba[start+right*4]<minAlpha)right--;
     points.push([left,y],[left,y+1],[right+1,y],[right+1,y+1]);
   }
   points.sort(([a,b],[c,d])=>a-c||b-d);
@@ -36,7 +36,7 @@ function alphaHull(frame,width,height) {
     }
     return result.slice(0,-1);
   }
-  return limitPolygon([...chain(points),...chain(points.reverse())]);
+  return [...chain(points),...chain(points.reverse())];
 }
 
 const hulls=new WeakMap();
@@ -76,7 +76,7 @@ export function compileColliders(sprite,art,definition,id) {
   }
   let collider;
   if(sprite.collider!=='box'){
-    if(!hulls.has(art))hulls.set(art,art.frames.map(frame=>alphaHull(frame,art.width,art.height)));
+    if(!hulls.has(art))hulls.set(art,art.frames.map(frame=>limitPolygon(alphaHull(frame.rgba,art.width,art.height,128))));
     const valid=hulls.get(art).map(points=>{
       if(points.length<3)return;
       const shape=polygon(points);
@@ -92,7 +92,7 @@ export function compileColliders(sprite,art,definition,id) {
     if(initial){
       const box=[[0,0],[art.width,0],[art.width,art.height],[0,art.height]].map(local);
       if(!samePolygon(initial,box))collider=[{kind:'polygon',points:initial}];
-      for(const [frame,points] of valid.entries()){
+      if(sprite.collider!=='fixed_silhouette')for(const [frame,points] of valid.entries()){
         const image='sprite/'+id+'/'+frame;
         if(points&&!samePolygon(points,initial)&&!Object.hasOwn(frameColliders,image))
           frameColliders[image]=[{kind:'polygon',points}];
@@ -100,4 +100,64 @@ export function compileColliders(sprite,art,definition,id) {
     }
   }
   return {collider,frameColliders:Object.keys(frameColliders).length?frameColliders:undefined};
+}
+
+export function tileColliders(tile,art) {
+  const {width,height}=art;
+  const {frameColliders}=compileColliders({...tile,collider:'box'},art,{width,height},'tile');
+  const full=0xffffffff >>> (32-width);
+  return art.frames.map(({rgba},index)=>{
+    const manual=frameColliders?.[`sprite/tile/${index}`];
+    if(manual)return manual;
+    if(tile.collider==='box')return [];
+    const rows=alphaMask(rgba,width,height);
+    if(rows.every(row=>row===0))return [{kind:'empty'}];
+    if(rows.every(row=>row===full))return [];
+    return [{kind:'pixel_mask',rows}];
+  });
+}
+
+export function transformColliders(shapes,flags) {
+  if(!shapes?.length)return undefined;
+  const point=([x,y])=>{
+    if(flags.includes('mirror-x'))x=-x;
+    if(flags.includes('mirror-y'))y=-y;
+    return flags.includes('rot-90')?[-y,x]:[x,y];
+  };
+  if(!flags.length)return shapes;
+  return shapes.map(shape=>{
+    if(shape.kind==='polygon')return {kind:'polygon',points:shape.points.map(point)};
+    if(shape.kind==='circle')return {...shape,center:point(shape.center)};
+    if(shape.kind!=='pixel_mask')return shape;
+    const size=shape.rows.length, rows=Array(size).fill(0);
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+      if(!(shape.rows[y] & (1<<x)))continue;
+      const a=flags.includes('mirror-x')?size-x-1:x,b=flags.includes('mirror-y')?size-y-1:y;
+      const [col,row]=flags.includes('rot-90')?[size-b-1,a]:[a,b];
+      rows[row]=(rows[row] | (1<<col)) >>> 0;
+    }
+    return {kind:'pixel_mask',rows};
+  });
+}
+
+function alphaMask(rgba,width,height){
+  return Array.from({length:height},(_,y)=>{
+    let row=0;
+    for(let x=0;x<width;x++)if(rgba[(y*width+x)*4+3])row|=1<<x;
+    return row>>>0;
+  });
+}
+
+// Only exposed edges, so notches, holes, and separate pieces stay visible.
+export function tileOutline(rgba,width,height){
+  const filled=(x,y)=>x>=0&&x<width&&y>=0&&y<height&&rgba[(y*width+x)*4+3]!==0;
+  const edges=[];
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    if(!filled(x,y))continue;
+    if(!filled(x,y-1))edges.push(`M${x} ${y}h1`);
+    if(!filled(x,y+1))edges.push(`M${x} ${y+1}h1`);
+    if(!filled(x-1,y))edges.push(`M${x} ${y}v1`);
+    if(!filled(x+1,y))edges.push(`M${x+1} ${y}v1`);
+  }
+  return edges.join('');
 }

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { build } from 'vite';
 import { roomStyles } from './room-styles.mjs';
 import { starterProject } from './starter-project.mjs';
@@ -7,11 +8,12 @@ import { aotMarker, cartridgeMarker, playerTemplate } from './web-export.mjs';
 
 const options = { stdio: 'inherit' };
 if (process.argv.includes('--native')) {
-  execFileSync('cargo',['build','--locked','--release','--features','bundled','--manifest-path','player/Cargo.toml'],options);
+  const target=resolve(process.env.CARGO_TARGET_DIR||'player/target');
+  execFileSync('cargo',['build','--locked','--release','--features','bundled','--manifest-path','player/Cargo.toml','--target-dir',target],options);
   const suffix = process.platform === 'win32' ? '.exe' : '';
   const name = 'gamewaffle-player' + suffix;
   await mkdir('web-built/native',{recursive:true});
-  await cp('player/target/release/' + name,'web-built/native/' + name);
+  await cp(join(target,'release',name),'web-built/native/' + name);
   process.exit(0);
 }
 if (!process.argv.includes('--player-only')) {

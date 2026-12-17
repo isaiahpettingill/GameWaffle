@@ -133,7 +133,9 @@ export function stitchScroll(room,previous,next,images,previousImages,nextImages
       const image=`scroll/${side}/tile/${spawn.clip[0].image}`;
       images.set(image,frames.get(spawn.clip[0].image));
       room.baked.push({image,layer:spawn.layer,x:spawn.x+x-source.size/2,y:spawn.y+y-source.size/2});
-      if(spawn.physics?.mode==='one_way')solids.push({x:spawn.x+x,y:spawn.y+y,width:source.size,height:source.size,physics:spawn.physics});
+      const collider=spawn.clip[0].collider;
+      if(['static','one_way'].includes(spawn.physics?.mode)&&collider?.[0]?.kind!=='empty')
+        solids.push({x:spawn.x+x,y:spawn.y+y,width:source.size,height:source.size,physics:spawn.physics,...(collider?{collider}:{})});
     }
     for(const solid of withoutRunWalls(source,horizontal)){
       if(solid.physics.mode==='static'&&!solid.seamGate)solids.push({...solid,x:solid.x+x,y:solid.y+y});

@@ -257,24 +257,30 @@ impl Releases {
         Ok(info)
     }
 
-    pub fn playtest_player(&self) -> Result<PathBuf> {
-        let target = Target::parse(None)?;
-        let mut candidates = vec![self.root.join("player/target/release").join(target.binary())];
-        if let Some((_, player)) = self.installed(target)? {
-            candidates.push(player);
+    pub fn playtest_player(&self, cartridge: &[u8]) -> Result<PathBuf> {
+        use gamewaffle_runtime::cartridge::{RUNTIME_ABI, SIGNATURE_SIZE, Sections};
+        let binary = if cfg!(windows) { "gamewaffle-player.exe" } else { "gamewaffle-player" };
+        let end = cartridge.len().checked_sub(SIGNATURE_SIZE).ok_or("Invalid cartridge")?;
+        let payload = &cartridge[..end];
+        let needed = Sections::read(payload)?.runtime_abi()?.unwrap_or(RUNTIME_ABI);
+        let abi = format!("GAMEWAFFLE_RUNTIME_ABI_{needed}\0");
+        let markers = [abi.as_bytes(), b"GAMEWAFFLE_NATIVE_PLAYTEST_1\0".as_slice()];
+        for path in [
+            self.root.join(binary),
+            self.root.join("web-built/native").join(binary),
+            self.root.join("player/target/release").join(binary),
+        ] {
+            if has_markers(&path, markers)? { return Ok(path); }
         }
-        candidates.extend([
-            self.root.join("web-built/native").join(target.binary()),
-            self.root.join(target.binary()),
-            self.root.join("player/target/debug").join(target.binary()),
-        ]);
-        let abi = format!("GAMEWAFFLE_RUNTIME_ABI_{}\0", gamewaffle_compiler::build::RUNTIME_ABI);
-        for path in candidates {
-            if has_markers(&path, [abi.as_bytes(), b"GAMEWAFFLE_NATIVE_PLAYTEST_1\0"])? {
-                return Ok(path);
-            }
+        if let Some(target) = native_target()
+            && let Some((_, path)) = self.installed(Target::parse(Some(target))?)?
+            && has_markers(&path, markers)?
+        {
+            return Ok(path);
         }
-        Err("A compatible native GameWaffle player was not found".into())
+        let debug = self.root.join("player/target/debug").join(binary);
+        if has_markers(&debug, markers)? { return Ok(debug); }
+        Err(format!("The native GameWaffle player for runtime ABI {needed} is missing. Reinstall Studio or rebuild its bundled player.").into())
     }
 
     pub fn desktop(&self, bytes: &[u8], target: Target) -> Result<Vec<u8>> {
@@ -340,6 +346,7 @@ fn has_markers(path: &Path, markers: [&[u8]; 2]) -> io::Result<bool> {
     };
     let mut buffer = vec![0; 64 * 1024];
     let keep = markers.iter().map(|marker| marker.len()).max().unwrap() - 1;
+    let finders = markers.map(memchr::memmem::Finder::new);
     let mut tail = 0;
     let mut found = [false; 2];
     loop {
@@ -348,8 +355,8 @@ fn has_markers(path: &Path, markers: [&[u8]; 2]) -> io::Result<bool> {
             return Ok(false);
         }
         let end = tail + read;
-        for (marker, found) in markers.iter().zip(&mut found) {
-            *found |= buffer[..end].windows(marker.len()).any(|part| part == *marker);
+        for (finder, found) in finders.iter().zip(&mut found) {
+            if !*found { *found = finder.find(&buffer[..end]).is_some(); }
         }
         if found == [true; 2] {
             return Ok(true);

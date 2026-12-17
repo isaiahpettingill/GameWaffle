@@ -136,6 +136,7 @@ impl Runtime {
             let [x, y] = [actor.p.x, actor.p.y];
             let [l, t, r, b] = actor.collider_bounds;
             actor.active()
+                && (l < r || t < b)
                 && actor.tile_mark.as_ref().is_some_and(matches)
                 && touches(bounds, [x + l, y + t, x + r, y + b], side)
         })

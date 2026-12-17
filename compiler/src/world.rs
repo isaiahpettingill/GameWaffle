@@ -160,6 +160,9 @@ impl World {
             types_text |= sprite.usage.type_text;
             math_sign |= sprite.usage.math_sign;
             command_abi = command_abi.max(sprite.usage.command_abi);
+            for shape in sprite.clips.values().flat_map(|clip| &clip.frames).flat_map(|frame| &frame.collider) {
+                command_abi = command_abi.max(shape.tile_abi());
+            }
             tile_sensing |= sprite.usage.tile_sensing;
             assigns_player |= sprite.usage.assigns_player;
         }
@@ -403,6 +406,7 @@ impl World {
             }
         }
         for (id, mut room) in compiled {
+            world.command_abi = world.command_abi.max(room.tile_collider_abi);
             world.atlases.insert(id.clone(), room_atlas(&room.images, profile, display_mode == "ascii")?);
             if profile != ColorProfile::Original {
                 if let Some(rgb) = room.view["background"].as_str().and_then(|color| {
@@ -486,6 +490,7 @@ fn read_room(
 
 struct RoomBuilder {
     images: Images,
+    tile_collider_abi: u32,
     tile_cells: BTreeMap<u32, Vec<Value>>,
     room: Value,
     view: Value,
@@ -494,6 +499,7 @@ struct RoomBuilder {
 
 #[derive(Default)]
 struct Geometry {
+    tile_collider_abi: u32,
     entities: Vec<Value>,
     baked: Vec<Value>,
     solids: Vec<Value>,
@@ -790,11 +796,19 @@ impl RoomBuilder {
         layout_key(&mut simulation)?;
         let mut authoring = json!({"view":kind,"exits":exits,"collision":geometry.collision,"players":geometry.players,
             "background":authored.background,"backgroundImage":authored.background_image});
+        if !id.starts_with('@') && !room["playtestSpawn"].is_null() {
+            let point = room["playtestSpawn"].as_array().filter(|point| point.len() == 2)
+                .ok_or("Choose a room tile for the playtest spawn")?;
+            let x = assets::whole(&point[0], 0, i64::from(cols - 1), "playtest spawn column")?;
+            let y = assets::whole(&point[1], 0, i64::from(rows - 1), "playtest spawn row")?;
+            authoring["playtestSpawn"] = json!([x, y]);
+        }
         if let Some(generation) = generation {
             authoring["generation"] = generation;
         }
         Ok(Self {
             images,
+            tile_collider_abi: geometry.tile_collider_abi,
             tile_cells: geometry.tile_cells,
             room: simulation,
             view,
@@ -956,6 +970,10 @@ impl Geometry {
                 .iter()
                 .map(|frame| styles::rotated_frame(&mut assets.frames, frame, turns))
                 .collect::<Result<Vec<_>>>()?;
+            let shaped = clip.iter().any(|frame| !frame.collider.is_empty());
+            if host.is_none() && clip.iter().all(|frame| matches!(frame.collider.as_slice(), [crate::collider::Collider::Empty])) {
+                physics.mode = Mode::None;
+            }
             let baked = host.is_none()
                 && !gated
                 && matches!(physics.mode, Mode::None | Mode::Static)
@@ -965,7 +983,13 @@ impl Geometry {
             } else {
                 Value::Null
             };
-            if sense && baked {
+            let shaped_solid = baked && physics.mode == Mode::Static && shaped;
+            if host.is_none() && (!baked || shaped_solid) {
+                for shape in clip.iter().flat_map(|frame| &frame.collider) {
+                    self.tile_collider_abi = self.tile_collider_abi.max(shape.tile_abi());
+                }
+            }
+            if sense && baked && !shaped_solid {
                 self.tile_cells
                     .entry(position)
                     .or_default()
@@ -1019,7 +1043,7 @@ impl Geometry {
                     include_frame(assets, images, frame)?;
                 }
                 let mut placed = physics.clone();
-                if !gated && placed.mode == Mode::Static {
+                if !gated && placed.mode == Mode::Static && !shaped {
                     placed.mode = Mode::None;
                 }
                 let blocker = (gated && physics.mode == Mode::Static).then_some(position);
@@ -1027,8 +1051,13 @@ impl Geometry {
                     "persistence":persistence,"conditions":gates,"blocker":blocker,"physics":placed,"layer":order}));
             }
             if !gated && physics.mode == Mode::Static && host.is_none() {
-                zone.insert(position, (id, physics));
                 self.blockers.insert(position);
+                if !shaped {
+                    zone.insert(position, (id, physics));
+                } else if baked {
+                    self.solids.push(json!({"x":center_x,"y":center_y,"width":size,"height":size,
+                        "physics":physics,"collider":clip[0].collider,"tileMark":mark}));
+                }
             }
         }
         for ((col, row), chunk) in chunks {

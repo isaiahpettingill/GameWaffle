@@ -52,38 +52,59 @@ impl Prepared {
         } else {
             (media, 0)
         };
-        let total = HEADER_SIZE
-            + self.card.len()
-            + self.simulation_packed.len()
-            + media.len()
-            + SIGNATURE_SIZE;
-        if total > MAX_CARTRIDGE {
-            return Err("Cartridge exceeds 256 MiB");
-        }
-
-        let mut bytes = Vec::with_capacity(total);
-        bytes.extend(MAGIC_AND_VERSION);
-        for size in [
-            self.simulation_packed.len(),
-            self.simulation_size,
-            self.card.len(),
-            expanded_media_size,
-        ] {
-            bytes.extend((size as u32).to_le_bytes());
-        }
-        bytes.extend(&self.card);
-        bytes.extend(&self.simulation_packed);
-        bytes.extend(media);
-        let signature = key.sign(&bytes);
-        bytes.extend(key.verifying_key().to_bytes());
-        bytes.extend(signature.to_bytes());
-        Ok(bytes)
+        bundle(&self.card, &self.simulation_packed, self.simulation_size, media, expanded_media_size, key)
     }
 
     pub fn pack(&self, media: &impl serde::Serialize, key: &SigningKey) -> Result<Vec<u8>, String> {
-        self.pack_bytes(&section(media)?, key)
-            .map_err(str::to_owned)
+        self.pack_bytes(&section(media)?, key).map_err(str::to_owned)
     }
+}
+
+fn bundle(
+    card: &[u8], simulation: &[u8], simulation_size: usize,
+    media: &[u8], expanded_media_size: usize, key: &SigningKey,
+) -> Result<Vec<u8>, &'static str> {
+    let total = HEADER_SIZE + card.len() + simulation.len() + media.len() + SIGNATURE_SIZE;
+    if total > MAX_CARTRIDGE {
+        return Err("Cartridge exceeds 256 MiB");
+    }
+
+    let mut bytes = Vec::with_capacity(total);
+    bytes.extend(MAGIC_AND_VERSION);
+    for size in [simulation.len(), simulation_size, card.len(), expanded_media_size] {
+        bytes.extend((size as u32).to_le_bytes());
+    }
+    bytes.extend(card);
+    bytes.extend(simulation);
+    bytes.extend(media);
+    let signature = key.sign(&bytes);
+    bytes.extend(key.verifying_key().to_bytes());
+    bytes.extend(signature.to_bytes());
+    Ok(bytes)
+}
+
+/// Rewrite a cartridge just built by Studio, leaving its packed media untouched.
+pub(crate) fn rewrite_simulation<T: serde::de::DeserializeOwned + serde::Serialize>(
+    bytes: &[u8], key: &SigningKey, edit: impl FnOnce(&mut T) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    if bytes.len() < HEADER_SIZE + SIGNATURE_SIZE || !bytes.starts_with(MAGIC_AND_VERSION) {
+        return Err("Invalid Studio cartridge".into());
+    }
+    let size = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let end = bytes.len() - SIGNATURE_SIZE;
+    let simulation_start = HEADER_SIZE.checked_add(size(14)).ok_or("Invalid cartridge card size")?;
+    let media_start = simulation_start.checked_add(size(6)).filter(|&start| start < end).ok_or("Invalid cartridge sections")?;
+    let expanded = size(10);
+    if expanded > MAX_SIMULATION { return Err("Invalid cartridge simulation size".into()); }
+    let plain = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes[simulation_start..media_start], expanded)
+        .map_err(|_| "Cannot read the Studio simulation")?;
+    if plain.len() != expanded { return Err("Invalid cartridge simulation size".into()); }
+    let mut simulation: T = ciborium::from_reader(plain.as_slice()).map_err(|error| error.to_string())?;
+    edit(&mut simulation)?;
+    let updated = section(&simulation)?;
+    if updated.len() > MAX_SIMULATION { return Err("Cartridge simulation exceeds 32 MiB".into()); }
+    bundle(&bytes[HEADER_SIZE..simulation_start], &compress_to_vec(&updated, 3), updated.len(),
+        &bytes[media_start..end], size(18), key).map_err(str::to_owned)
 }
 
 fn section(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {

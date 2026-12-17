@@ -30,6 +30,7 @@
   let bitfontsPanel=$state();
   import Bitfonts from './Bitfonts.svelte';
   import Modal from './Modal.svelte';
+  import ColliderEditor from './ColliderEditor.svelte';
   import CoverCrop from './CoverCrop.svelte';
   import {normalizeCoverCrop} from '../src/cover.mjs';
   import SearchSelect from './SearchSelect.svelte';
@@ -52,7 +53,8 @@
     newSource=$state('');
   let importFile=$state.raw(null), filePicker=$state(), assetError=$state('');
   let roomOperation=$state(''), newRoomName=$state(''), newRoomView=$state('platformer');
-  let pendingTileSize=$state(null), editingColliders=$state('');
+  let pendingTileSize=$state(null), editingColliders=$state.raw(null);
+  const colliderTarget=$derived(editingColliders && project?.[editingColliders.kind]?.[editingColliders.id]);
   const tileSets=$derived(groupTiles(project?.tiles??{}));
   let tileArt=$state.raw({}), spriteArt=$state.raw({}), previewModes=$state.raw({}), authoredVariants=$state.raw({});
   let spriteSizes=$state.raw({});
@@ -684,31 +686,83 @@
     editRoom(next=>{next.entities[selectedEntity][key]=value;});
   }
   let launchingPlaytest=$state(false);
-  async function playNative(room){
+  async function playNative(room,player){
     if(launchingPlaytest)return;
     launchingPlaytest=true;error='';
     try{
       if(!await finishScript() || dirty&&!await saveProject())return;
-      await request('./api/playtest','POST',room?{room}:{});
+      await request('./api/playtest','POST',room?{room,player}:{});
     }catch(err){error=err.message;}
     finally{launchingPlaytest=false;}
   }
-  let inlinePlaytest=$state(false), playtestFrame=$state(), playtestRoom=$state('');
+  let roomPlaytest=$state.raw(null), playtestFrame=$state(), playtestRoom=$state('');
+  let playtestReady=$state(false), playerChoice=$state(''), playtestUrl=$state('');
+  function playerInstances(id){
+    const authored=roomAuthoring[id];
+    if(authored)return Object.keys(authored.players??{});
+    const entities=project?.rooms[id]?.entities??[];
+    return instanceNames(entities).filter((_,index)=>entities[index].player!=null);
+  }
+  function playerOptions(id){
+    return playerInstances(id).length ? [] : roomScripts.flatMap(({id:source,title})=>source===id?[]:
+      playerInstances(source).map(entity=>({value:JSON.stringify([source,entity]),label:`${entity} — ${title}`,room:source,entity})));
+  }
+  const playtestPlayers=$derived(playerOptions(playtestRoom));
   function stopInlinePlaytest(){
-    inlinePlaytest=false;
+    roomPlaytest=null;
+    playtestUrl='';
   }
   function handlePlaytestMessage(event){
     if(event.origin===location.origin && event.source===playtestFrame?.contentWindow && event.data==='gamewaffle:stop-playtest')stopInlinePlaytest();
   }
-  async function startInlinePlaytest(){
-    if(building||tab!=='blocks')return;
-    if(window.__GAMEWAFFLE_STUDIO__)return playNative(activeRoomCode?codeRoomId:roomId);
-    if(!await finishScript() || (dirty && !await saveProject()) || tab!=='blocks')return;
-    playtestRoom=activeRoomCode?codeRoomId:roomId;
-    inlinePlaytest=true;
+  async function openRoomPlaytest(id,inline){
+    if(busy||building||launchingPlaytest||!project.rooms[id])return;
+    inline=inline&&!window.__GAMEWAFFLE_STUDIO__;
+    if(!inline&&!dirty&&!scriptDirty&&!playerOptions(id).length)return launchPlaytest(id);
+    playtestRoom=id;
+    playerChoice='';playtestUrl='';playtestReady=false;
+    const dialog={inline};
+    roomPlaytest=dialog;
+    // Render the dialog before flushing edits and resolving authored player assignments.
+    await tick();
+    const saved=await finishScript() && await saveProject();
+    if(roomPlaytest!==dialog)return;
+    if(!saved){stopInlinePlaytest();return;}
+    playtestReady=true;
+    if(inline&&!playtestPlayers.length)startRoomPreview();
+  }
+  function startInlinePlaytest(){
+    return openRoomPlaytest(activeRoomCode?codeRoomId:roomId,true);
+  }
+  function changePlaytestRoom(id){
+    playtestRoom=id;playerChoice='';playtestUrl='';
+    if(!playtestPlayers.length)startRoomPreview();
+  }
+  function playerUrl(room,player){
+    const url=new URL('./player.html',location.href);
+    url.searchParams.set('playtest','1');
+    if(room)url.searchParams.set('room',room);
+    if(player){
+      url.searchParams.set('playerRoom',player.room);
+      url.searchParams.set('playerEntity',player.entity);
+    }
+    return url;
+  }
+  function startRoomPreview(){
+    const player=playtestPlayers.find(option=>option.value===playerChoice);
+    if(playtestPlayers.length&&!player&&playerChoice!=='none')return;
+    if(roomPlaytest.inline){
+      const url=playerUrl(playtestRoom,player);
+      url.searchParams.set('inline','1');
+      playtestUrl=url.href;
+    }else{
+      const id=playtestRoom;
+      stopInlinePlaytest();
+      launchPlaytest(id,player);
+    }
   }
   function openTab(id){
-    if(id!=='blocks')inlinePlaytest=false;
+    if(id!=='blocks')stopInlinePlaytest();
     else scriptPanelModule??=import('./ScriptPanel.svelte');
     mobilePane='Editor';
 
@@ -739,7 +793,7 @@
     if(id!==roomId){
       roomPanel='layers';selectedEntity=-1;mapTool='select';hiddenLayers=new Set();
       roomId=id;layerIndex=chooseInitialLayer(project.rooms[id]);
-      inlinePlaytest=false;
+      stopInlinePlaytest();
     }
     codeModule='';gameCode=false;codeTile='';codeSpriteId='';error='';
     sidebarSelection={kind:'room',id};
@@ -963,12 +1017,18 @@
       if(!scriptDirty && !busy)restoreEdit(key==='z'&&!event.shiftKey);
     }
   }
-  async function playtest(event){
+  function playtest(event){
     event.preventDefault();
-    if(busy||building)return;
-    const url=new URL(event.currentTarget.href);
-    url.searchParams.set('playtest','1');
-    if(window.__GAMEWAFFLE_STUDIO__)return playNative(url.searchParams.get('room'));
+    return launchPlaytest();
+  }
+  function playMappedRoom(event){
+    event.preventDefault();
+    return openRoomPlaytest(roomId,false);
+  }
+  async function launchPlaytest(room,playerChoice){
+    if(busy||building||launchingPlaytest)return;
+    const url=playerUrl(room,playerChoice);
+    if(window.__GAMEWAFFLE_STUDIO__)return playNative(room,playerChoice && {room:playerChoice.room,entity:playerChoice.entity});
     const pending=new URL(url);
     if(dirty||scriptDirty)pending.searchParams.set('waiting','1');
     const player=window.open(pending,'GameWafflePlaytest','popup,width=960,height=640');
@@ -1335,15 +1395,35 @@
     </div></details>
 </nav>
 <ExportDialog bind:this={exportDialog} basename={exportName} {localization} onSave={prepareExport} onClose={()=>fileMenu.querySelector('summary').focus()}/>
-{#if inlinePlaytest && project.rooms[playtestRoom]}
-  <Modal title="Play room" wide onClose={stopInlinePlaytest}>
-    <div class="playtest-toolbar row">
-      <SearchSelect label="Playtest room" value={playtestRoom} options={roomScripts.map(({id,title})=>({value:id,label:title}))}
-        onChange={value=>playtestRoom=value}/>
-      <button type="button" onclick={stopInlinePlaytest}>Close</button>
-    </div>
-    <iframe bind:this={playtestFrame} class="inline-playtest" title="Game playtest" onload={()=>playtestFrame?.focus()}
-      src={'./player.html?playtest=1&inline=1&room='+encodeURIComponent(playtestRoom)}></iframe>
+{#if roomPlaytest && project.rooms[playtestRoom]}
+  <Modal title="Play room" wide={roomPlaytest.inline} onClose={stopInlinePlaytest}>
+    {#if roomPlaytest.inline}
+      <div class="playtest-toolbar row">
+        <SearchSelect label="Playtest room" value={playtestRoom} options={roomScripts.map(({id,title})=>({value:id,label:title}))}
+          onChange={changePlaytestRoom} disabled={!playtestReady}/>
+        <button type="button" onclick={stopInlinePlaytest}>Close</button>
+      </div>
+    {/if}
+    {#if playtestReady && !playtestUrl}
+      <form onsubmit={event=>{event.preventDefault();startRoomPreview();}}>
+        {#if playtestPlayers.length}
+          <label>Player entity
+            <select bind:value={playerChoice} required>
+              <option value="" disabled>Choose…</option>
+              <option value="none">No player</option>
+              {#each playtestPlayers as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        <div class="dialog-actions">
+          {#if !roomPlaytest.inline}<button type="button" onclick={stopInlinePlaytest}>Cancel</button>{/if}
+          <button type="submit" class="primary" disabled={playtestPlayers.length>0&&!playerChoice}><Play size={14}/>Play room</button>
+        </div>
+      </form>
+    {/if}
+    {#if playtestUrl}
+      <iframe bind:this={playtestFrame} class="inline-playtest" title="Game playtest" onload={()=>playtestFrame?.focus()} src={playtestUrl}></iframe>
+    {/if}
   </Modal>
 {/if}
 {#if coverEdit}
@@ -1487,7 +1567,8 @@
             {tileArt} {spriteArt} {spriteSizes} {previewModes} {authoredVariants} {previewImage} backgroundColor={roomAuthoring[roomId]?.background??room?.background??(project.displayMode==='pixel'&&(project.colorProfile??'black-white')==='black-white'?'#ffffff':'#101a23')} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
             active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
-            onPlay={playtest} />
+            onColliders={tile&&art[tile.source]?.width?()=>editingColliders={kind:'tiles',id:tileId}:undefined}
+            onPlay={playMappedRoom} />
         {/key}
         {/if}
         </section>
@@ -1624,7 +1705,7 @@
                 {@render editSource(sprite.source)}
               </div>
               <div class="row">
-                <button disabled={!art[sprite.source]?.width} onclick={()=>editingColliders=spriteId}>Edit frame colliders…</button>
+                <button disabled={!art[sprite.source]?.width} onclick={()=>editingColliders={kind:'sprites',id:spriteId}}>Edit frame colliders…</button>
               </div>
               {#key spriteId}
                 <EntityTags tags={entityTagLabels} selected={sprite.components??[]} resolveTag={resolveEntityTag} onChange={value=>set(sprite,'components',value)}/>
@@ -1744,24 +1825,29 @@
           {/if}
         {/if}
       {:else}
-        <div class="heading row"><h2>Tile script</h2></div>
+        <div class="heading row"><h2>Tile tag</h2></div>
         {#if tile}
           <div class="tile-script-actions">
             <SearchSelect label="Tile tag" value={tileId}
               options={tileSets[tile.source].map(id=>({value:id,label:tileLabel(id)}))}
               onChange={value=>tileId=value}/>
             <button class="primary" onclick={()=>openTileScript(tileId)}>Edit tile script</button>
+            <button class="tile-collider-action" disabled={busy||!art[tile.source]?.width} onclick={()=>editingColliders={kind:'tiles',id:tileId}}>Edit tile colliders…</button>
           </div>
         {/if}
       {/if}
     </aside>{/if}
   </main>
-  {#if editingColliders && project.sprites[editingColliders]}
-    {@const entity=project.sprites[editingColliders]}
-    {#await import('./ColliderEditor.svelte') then {default: ColliderEditor}}
-      <ColliderEditor {entity} art={art[entity.source]} onClose={()=>editingColliders=''}
-        onApply={value=>{set(entity,'frameColliders',value);editingColliders='';}}/>
-    {/await}
+  {#if colliderTarget && art[colliderTarget.source]?.width}
+    <ColliderEditor entity={colliderTarget} art={art[colliderTarget.source]} tile={editingColliders.kind==='tiles'}
+      onClose={()=>editingColliders=null}
+      onApply={(value,mode)=>{
+        if(editingColliders.kind==='sprites'){
+          if(mode)colliderTarget.collider=mode;else delete colliderTarget.collider;
+        }
+        set(colliderTarget,'frameColliders',value);
+        editingColliders=null;
+      }}/>
   {/if}
   {#if addForm}
     <Modal title="New entity" {busy} onClose={()=>addForm=false}>
@@ -1825,6 +1911,7 @@
 {/if}
 <style>
   .tile-script-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem;align-items:end;}
+  .tile-collider-action{grid-column:1/-1;justify-self:start;}
   .layer-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.25rem}
   .room-script-link{margin-bottom:.45rem}
   .update-panel{display:grid;gap:.45rem;padding:.55rem .75rem}.update-panel strong{min-width:8rem}

@@ -4,7 +4,7 @@ import {compileShader} from './shader-assets.mjs';
 import {compileShaderGraph} from './compile-shader-graph.mjs';
 import {createHash} from 'node:crypto';
 import {atmospherePresets,bakeRoomShader,bakeShaderPreset} from './room-shaders.mjs';
-import {compileColliders} from './colliders.mjs';
+import {compileColliders,tileColliders,transformColliders} from './colliders.mjs';
 import {roomMapPositions,seamlessNeighbor,sharedRoomEdge,validMapPosition} from './room-geometry.mjs';
 import {generateMinimap} from './minimap.mjs';
 import {byteCache} from './compile-cache.mjs';
@@ -117,8 +117,26 @@ function transformed(source, flags) {
   return { width, height, rgba };
 }
 
+const tileColliderAbi=frames=>frames.reduce((abi,frame)=>Math.max(abi,...(frame.collider??[]).map(shape=>shape.kind==='pixel_mask'?47:46)),0);
 const roomLayoutKey=({size,gravity,cols,rows,solids,entities,scriptHost})=>
   createHash('sha256').update(JSON.stringify({size,gravity,cols,rows,solids,entities,scriptHost})).digest('hex');
+export function importPlaytestPlayer(cart, room, sourceRoom, entity) {
+  if (room===sourceRoom || !Object.hasOwn(cart.roomAuthoring,room) || !Object.hasOwn(cart.roomAuthoring,sourceRoom))
+    throw Error('Choose a player from another room');
+  const source=cart.rooms[sourceRoom].entities.find(spawn=>spawn.name===entity && spawn.player!=null);
+  if (!source) throw Error('Choose a player from another room');
+  const target=cart.rooms[room];
+  if (target.entities.some(spawn=>spawn.player!=null)) throw Error('This room already has a player');
+  let name=source.name;
+  for (let index=1;target.entities.some(spawn=>spawn.name===name);index++) name='playtest_player_'+index;
+  const cell=cart.roomAuthoring[room].playtestSpawn;
+  const [x,y]=cell ? cell.map(value=>(value+.5)*target.size) : [target.width/2,target.height/2];
+  const spawn={...source,name,x,y,player:0,spawnWhenConnected:false,conditions:[],persistence:null};
+  const layout={...target,entities:[...target.entities,spawn]};
+  layout.layoutKey=roomLayoutKey(layout);
+  return {...cart,rooms:{...cart.rooms,[room]:layout}};
+}
+
 const atlasCache=byteCache(32*1024*1024);
 function atlas(images) {
   const list = [...images].sort((a,b) => b[1].height - a[1].height || b[1].width - a[1].width);
@@ -253,7 +271,8 @@ export async function describeArt(root,store,assetInfo) {
   const descriptions = await Promise.all(files.map(async file => {
     try {
       const ase = await readArt(file,store?.read ?? (name=>readFile(projectPath(root,name))),assetInfo?.[file]?.sheet);
-      return [file, { tags: ase.tags.map(tag => tag.name), width: ase.width, height: ase.height, frames:ase.frames.length, revision:ase.revision }];
+      return [file, { tags: ase.tags.map(tag => tag.name), tagFrames:Object.fromEntries(ase.tags.map(tag=>[tag.name,tagFrames(tag)])),
+        width: ase.width, height: ase.height, frames:ase.frames.length, revision:ase.revision }];
     } catch (error) {
       return [file, { error: error.message, tags: [] }];
     }
@@ -417,7 +436,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const scriptAbi=script=>script?.requiresAbi45?45:script?.requiresAbi44?44:script?.requiresAbi43?43:script?.requiresAbi42?42:script?.requiresAbi41?41:script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
-  let runtimeAbi=Math.max(defaultTextColor?40:displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
+  const cameraDeadZoneY=integer(project.cameraDeadZoneY??0,0,64,'vertical camera dead zone');
+  let runtimeAbi=Math.max(cameraDeadZoneY?47:0,defaultTextColor?40:displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
   let usesColliderMass=false;
   const explicitDensity=new WeakSet();
   function compilePhysics(source, defaultMode, label, inherited){
@@ -522,8 +542,12 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     key(id, 'tile');
     const ase = await source(tile.source,true);
     const {groups,clips,inert,mode}=tileClips(id,tile,ase,size);
-    const variantGroups=groups.map((flags,group)=>clips.map((indices,v)=>indices.map((i,f)=>
-      register(`tile/${id}/${group*clips.length+v}/${f}`,ase,i,flags))));
+    const shapes=tileColliders(tile,ase);
+    const variantGroups=groups.map((flags,group)=>clips.map((indices,v)=>indices.map((i,f)=>{
+      const frame=register(`tile/${id}/${group*clips.length+v}/${f}`,ase,i,flags);
+      const collider=transformColliders(shapes[i],flags);
+      return collider?{...frame,collider}:frame;
+    })));
     tiles[id] = {
       variants: variantGroups.flat(), authoredVariants:clips.length,
       physics: props(inert?undefined:tile.physics, mode,pixelUnits),inert,
@@ -544,7 +568,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     for(const font of script.fontUses)hudFonts.add(font);
     const hasEvents=Object.keys(script.events).length>0;
     if(hasEvents){
-      runtimeAbi=Math.max(runtimeAbi,scriptAbi(script),12);
+      runtimeAbi=Math.max(runtimeAbi,scriptAbi(script),12,tileColliderAbi(compiled.variants.flat()));
       tileSensing||=script.tileSensing;
     }
     const sequences=variantGroups.map(group=>group.flat());
@@ -711,7 +735,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         const image=`${frame.image}/rotate${turns}`;
         const flags=turns===1?['rot-90']:turns===2?['mirror-x','mirror-y']:['rot-90','mirror-x','mirror-y'];
         frames.set(image,transformed(frames.get(frame.image),flags));
-        rotatedFrames.set(frame.image,{...frame,image});
+        const collider=transformColliders(frame.collider,flags);
+        rotatedFrames.set(frame.image,{...frame,image,...(collider?{collider}:{})});
       }
       return rotatedFrames.get(frame.image);
     };
@@ -826,7 +851,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         if(!tile.variants[selected])throw Error(`Unknown variant for ${tileId}`);
         const clip=tile.variants[selected].map(rotateFrame);
         const definition=tile.variantPhysics[selected]??tile.physics;
-        const physics = layer.collidable ? definition : { ...definition, mode: 'none' };
+        const shaped=clip.some(frame=>frame.collider?.length);
+        const empty=clip.every(frame=>frame.collider?.[0]?.kind==='empty');
+        const physics = layer.collidable && (!empty || tile.hosts[selected]) ? definition : { ...definition, mode: 'none' };
         const settings=tile.settings[selected]??project.tiles[tileId];
         const gates=conditions(layer,settings);
         let host=tile.hosts[selected];
@@ -843,7 +870,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
         const dynamic = host || gates.length>0 || !['static','none'].includes(physics.mode);
         const bakedCell=!dynamic&&clip.length===1;
         const tileMark=roomTileSensing?{tile:tileId,mode:physics.mode}:null;
-        if(tileMark&&bakedCell){
+        const shapedSolid=bakedCell&&physics.mode==='static'&&shaped;
+        if(!host&&(!bakedCell||shapedSolid))runtimeAbi=Math.max(runtimeAbi,tileColliderAbi(clip));
+        if(tileMark&&bakedCell&&!shapedSolid){
           const cell=y*cols+x;
           if(!tileCells.has(cell))tileCells.set(cell,[]);
           tileCells.get(cell).push(tileMark);
@@ -866,11 +895,13 @@ export async function compileProject(root, { project: draft, scripts = new Map()
           for (const frame of clip) images.set(frame.image, frames.get(frame.image));
           entities.push({ x: (x+.5)*size, y:(y+.5)*size, tile: tileId, clip,...(tileMark?{tileMark}:{}),persistence:settings.persistRemoval?`tile/${index}/${x}/${y}`:null,
             conditions:gates, blocker:gates.length && physics.mode==='static'?y*cols+x:null,
-            physics: !gates.length && physics.mode === 'static' ? { ...physics, mode: 'none' } : physics, layer: order });
+            physics: !gates.length && physics.mode === 'static' && !shaped ? { ...physics, mode: 'none' } : physics, layer: order });
         }
         if (!gates.length && physics.mode === 'static' && !host) {
-          zone.set(y * cols + x, physics);
           blockers.add(y * cols + x);
+          if(!shaped)zone.set(y * cols + x, physics);
+          else if(bakedCell)solids.push({x:(x+.5)*size,y:(y+.5)*size,width:size,height:size,physics,
+            collider:clip[0].collider,...(tileMark?{tileMark}:{})});
         }
       }
       for (const [image,chunk] of chunks) {
@@ -933,7 +964,12 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(exit.flag && !Object.hasOwn(flags,exit.flag))throw Error('Unknown exit flag in '+id);
       exits[edge]={mode:exit.mode,targets:exit.targets,flag:exit.flag||null,when:exit.when??true,adjacent:exit.adjacent??false};
     }
-    roomAuthoring[id]={view,exits,collision,players:playerSlots,background:typeof previewBackground==='string'?previewBackground:undefined,backgroundImage:roomPreviewBackgrounds[id]??settings.backgroundImage,...(authored?.script.generation?{generation:authored.script.generation}:{})};
+    let playtestSpawn;
+    if(!id.startsWith('@')&&room.playtestSpawn!=null){
+      if(!Array.isArray(room.playtestSpawn)||room.playtestSpawn.length!==2)throw Error('Choose a room tile for the playtest spawn');
+      playtestSpawn=[integer(room.playtestSpawn[0],0,cols-1,'playtest spawn column'),integer(room.playtestSpawn[1],0,rows-1,'playtest spawn row')];
+    }
+    roomAuthoring[id]={view,exits,collision,players:playerSlots,playtestSpawn,background:typeof previewBackground==='string'?previewBackground:undefined,backgroundImage:roomPreviewBackgrounds[id]??settings.backgroundImage,...(authored?.script.generation?{generation:authored.script.generation}:{})};
     const runtimeExits={...exits};
     for(const [edge,exit] of Object.entries(runtimeExits)){
       if(!seamlessEdges.has(edge))runtimeExits[edge]={...exit,crossThrough:true};
@@ -998,7 +1034,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       title:'ASCII display',
     };
   }
-  return { runtimeAbi, colorProfile, displayMode, defaultTextColor, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
+  return { runtimeAbi, cameraDeadZoneY, colorProfile, displayMode, defaultTextColor, pixelUnits, colliderMass:usesColliderMass, carryPlayers, controls,items,menus,startupMenu,events:Object.keys(events),localization,minimap,saveId:project.saveId??project.name, name: project.name ?? 'GameWaffle game', shareable:project.shareable!==false, start, rooms, atlases, sprites, audio, globals, flags, camera,
     gameProgram:gameScript?.events,initialGlobals,collections,roomPreviewBackgrounds,roomAuthoring,
     shaders,
     shaderDefinitions:Object.fromEntries(Object.entries(allShaders).map(([id,{title,uniformSize,parameters}])=>[id,{title,uniformSize,parameters}])) ,

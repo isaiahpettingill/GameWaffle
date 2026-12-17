@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 pub const MAX_CARTRIDGE: usize = 256 * 1024 * 1024;
 pub const SIGNATURE_SIZE: usize = 96;
-pub const RUNTIME_ABI: u32 = 45;
+pub const RUNTIME_ABI: u32 = 47;
 const MAX_SIMULATION: usize = 32 * 1024 * 1024;
 const MAX_CARD: usize = 2 * 1024 * 1024 + 8192;
 
@@ -56,18 +56,21 @@ impl<'a> Sections<'a> {
         })
     }
 
-    /// Reject a newer cartridge before decoding an instruction an old player cannot run.
-    pub fn require_compatible_player(&self) -> Result<(), String> {
+    pub fn runtime_abi(&self) -> Result<Option<u32>, String> {
         #[derive(serde::Deserialize)]
         struct Card {
             #[serde(default, rename = "runtimeAbi")]
             abi: Option<u32>,
         }
-        if let Some(data) = self.card {
-            let card: Card = ciborium::from_reader(data).map_err(|error| error.to_string())?;
-            if let Some(needed) = card.abi.filter(|&abi| abi > RUNTIME_ABI) {
-                return Err(format!("Update GameWaffle Player: this cartridge requires runtime ABI {needed}, but this player supports {RUNTIME_ABI}."));
-            }
+        self.card.map(|data| {
+            ciborium::from_reader::<Card, _>(data).map(|card| card.abi).map_err(|error| error.to_string())
+        }).transpose().map(Option::flatten)
+    }
+
+    /// Reject a newer cartridge before decoding an instruction an old player cannot run.
+    pub fn require_compatible_player(&self) -> Result<(), String> {
+        if let Some(needed) = self.runtime_abi()?.filter(|&abi| abi > RUNTIME_ABI) {
+            return Err(format!("Update GameWaffle Player: this cartridge requires runtime ABI {needed}, but this player supports {RUNTIME_ABI}."));
         }
         Ok(())
     }

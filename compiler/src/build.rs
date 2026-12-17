@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 45;
+pub const RUNTIME_ABI: u32 = 47;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -120,6 +120,76 @@ pub fn compile_cartridge(
     key: &SigningKey,
 ) -> Result<Vec<u8>> {
     Ok(build(store, locale, key, None)?.cartridge)
+}
+
+pub struct PlaytestPlayer<'a> {
+    pub room: &'a str,
+    pub source_room: &'a str,
+    pub entity: &'a str,
+    pub spawn_cell: Option<[u32; 2]>,
+}
+
+pub fn playtest_cartridge(bytes: &[u8], key: &SigningKey, player: PlaytestPlayer<'_>) -> Result<Vec<u8>> {
+    use ciborium::Value as Cbor;
+    use serde::Deserialize;
+    use sha2::{Digest, Sha256};
+    type Fields = BTreeMap<String, Cbor>;
+
+    #[derive(Deserialize, Serialize)]
+    struct Scene {
+        entities: Vec<Fields>,
+        #[serde(flatten)]
+        fields: Fields,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    struct Simulation {
+        rooms: BTreeMap<String, Scene>,
+        #[serde(flatten)]
+        fields: Fields,
+    }
+
+    let PlaytestPlayer { room, source_room, entity, spawn_cell } = player;
+    let invalid = || "Choose a player from another room".to_owned();
+    if room == source_room || room.starts_with('@') || source_room.starts_with('@') {
+        return Err(invalid().into());
+    }
+    fn named(spawn: &Fields, name: &str) -> bool {
+        spawn.get("name").and_then(Cbor::as_text) == Some(name)
+    }
+    let is_player = |spawn: &Fields| spawn.get("player").is_some_and(|value| !value.is_null());
+    Ok(cartridge::rewrite_simulation(bytes, key, |simulation: &mut Simulation| {
+        let mut spawn = simulation.rooms.get(source_room).ok_or_else(invalid)?.entities.iter()
+            .find(|spawn| named(spawn, entity) && is_player(spawn)).cloned().ok_or_else(invalid)?;
+        let target = simulation.rooms.get_mut(room).ok_or_else(invalid)?;
+        if target.entities.iter().any(is_player) { return Err("This room already has a player".into()); }
+        if target.entities.iter().any(|spawn| named(spawn, entity)) {
+            let name = (1..).map(|index| format!("playtest_player_{index}"))
+                .find(|name| !target.entities.iter().any(|spawn| named(spawn, name.as_str()))).unwrap();
+            spawn.insert("name".into(), Cbor::Text(name));
+        }
+        let dimension = |field| target.fields.get(field).and_then(|value| value.as_float()
+            .or_else(|| value.as_integer().map(|n| i128::from(n) as f64))).ok_or("Invalid room dimensions");
+        let size = dimension("size")?;
+        let cols = dimension("cols")?;
+        let rows = dimension("rows")?;
+        let [x, y] = spawn_cell.filter(|&[x,y]| f64::from(x) < cols && f64::from(y) < rows)
+            .map_or([cols * size / 2.0, rows * size / 2.0], |[x,y]| [(f64::from(x) + 0.5) * size, (f64::from(y) + 0.5) * size]);
+        spawn.extend([
+            ("x".into(), Cbor::Float(x)),
+            ("y".into(), Cbor::Float(y)),
+            ("player".into(), Cbor::Integer(0.into())),
+            ("spawnWhenConnected".into(), Cbor::Bool(false)),
+            ("conditions".into(), Cbor::Array(Vec::new())),
+            ("persistence".into(), Cbor::Null),
+        ]);
+        let mut hash = Sha256::new();
+        if let Some(key) = target.fields.get("layoutKey").and_then(Cbor::as_text) { hash.update(key); }
+        ciborium::into_writer(&spawn, &mut hash).map_err(|error| error.to_string())?;
+        target.fields.insert("layoutKey".into(), Cbor::Text(format!("{:x}", hash.finalize())));
+        target.entities.push(spawn);
+        Ok(())
+    })?)
 }
 
 pub fn compile_editor(store: &ProjectStore, key: &SigningKey) -> Result<EditorBuild> {
@@ -252,7 +322,9 @@ fn assemble(
                 .filter_map(|room| room["entities"].as_array())
                 .flatten()
                 .any(|entity| entity["physics"]["mass"].is_number()));
-    let fields = json!({"start":world.start,"id":game.save_id,"camera":camera,
+    let dead_zone = if project["cameraDeadZoneY"].is_null() { 0 }
+        else { assets::whole(&project["cameraDeadZoneY"], 0, 64, "vertical camera dead zone")? };
+    let fields = json!({"start":world.start,"id":game.save_id,"camera":camera,"cameraDeadZoneY":dead_zone,
         "pixelUnits":game.pixel_units,"colliderMass":collider_mass,"carryPlayers":world.carry_players,
         "globals":game.legacy_globals,"initialGlobals":game.initial_globals,"flags":game.flags,
         "events":events,"controls":game.controls,"collections":game.schema.runtime(),
@@ -313,7 +385,7 @@ fn assemble(
     }
     let card = Card {
         name: &game.name,
-        runtime_abi: if world.command_abi != 0 { world.command_abi } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
+        runtime_abi: if dead_zone != 0 { world.command_abi.max(47) } else if world.command_abi != 0 { world.command_abi } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
         shareable: project["shareable"] != false,
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),

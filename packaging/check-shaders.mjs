@@ -24,6 +24,7 @@ try{
   await cp('demo',temporary,{recursive:true});
   const store=await projectStore(temporary);
   const project=JSON.parse(await store.read('project.json','utf8'));
+  for(const tile of Object.values(project.tiles))tile.collider='box';
   const bytes=await readFile('src/shaders/presets.spv');
   const definition=await compileShader(bytes);
   assert.equal(definition.uniformSize,64);

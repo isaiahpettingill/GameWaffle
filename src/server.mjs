@@ -28,7 +28,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
-import { compileProject, previewTiles, previewRoomArt, inspectBitfont, discoverAssets, describeArt, projectPath } from './compiler.mjs';
+import { compileProject, importPlaytestPlayer, previewTiles, previewRoomArt, inspectBitfont, discoverAssets, describeArt, projectPath } from './compiler.mjs';
 import { encodeCbor, decodeCbor } from './cartridge.mjs';
 import { initialScript,buttons,Opcodes } from './schema.mjs';
 import { exportStandalone } from './web-export.mjs';
@@ -229,6 +229,15 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/api/')) {
       if (cartFile || !local(req) || !sameSite(req)) return send(res, 403, {error:'The editor is available on the host computer'});
+      if(url.pathname==='/api/playtest-cartridge'&&req.method==='GET'){
+        await startInitialBuild();
+        await mutation;
+        if(!cartridge)throw Error(sourceError||'Project build unavailable');
+        const query=url.searchParams;
+        const draft=importPlaytestPlayer(cartridge,query.get('room'),query.get('playerRoom'),query.get('playerEntity'));
+        res.setHeader('Cache-Control','no-store');
+        return send(res,200,pack(draft),'application/octet-stream');
+      }
       if(url.pathname==='/api/open-asset'&&req.method==='POST'){
         const contentType=req.headers['content-type']?.split(';',1)[0].trim().toLowerCase();
         if(!/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host??'')||

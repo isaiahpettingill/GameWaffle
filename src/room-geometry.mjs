@@ -59,6 +59,7 @@ export function sharedRoomEdge(rooms,positions,id,edge,target){
 export function growRoom(room,size,{left=0,top=0,right=0,bottom=0},layers=room.layers){
   return {...room,cols:room.cols+left+right,rows:room.rows+top+bottom,
     ...(room.mapPosition?{mapPosition:[room.mapPosition[0]-left,room.mapPosition[1]-top]}:{}),
+    ...(room.playtestSpawn?{playtestSpawn:[room.playtestSpawn[0]+left,room.playtestSpawn[1]+top]}:{}),
     layers:left||top?layers.map(layer=>({...layer,cells:layer.cells.map(([x,y,...tile])=>[x+left,y+top,...tile])})):layers,
     entities:left||top?room.entities.map(entity=>({...entity,x:entity.x+left*size,y:entity.y+top*size})):room.entities};
 }
@@ -71,6 +72,10 @@ export function resizeRoom(room,size,edges){
   if(cols<1||rows<1||cols>limit||rows>limit)return;
   if(room.mapPosition&&!validMapPosition([room.mapPosition[0]-left,room.mapPosition[1]-top]))return;
   const next=growRoom(room,size,edges);
+  if(next.playtestSpawn){
+    const [x,y]=next.playtestSpawn;
+    if(x<0||x>=cols||y<0||y>=rows)delete next.playtestSpawn;
+  }
   if(next.cameraBottomInset>=rows)next.cameraBottomInset=rows-1;
   next.layers=next.layers.map(layer=>({...layer,cells:layer.cells.filter(([x,y])=>x>=0&&y>=0&&x<cols&&y<rows)}));
   const names=instanceNames(room.entities);

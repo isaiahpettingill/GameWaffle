@@ -203,7 +203,7 @@ jobs:
           curl -fsSL https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o tool
           chmod +x tool
           ARCH=x86_64 ./tool --appimage-extract-and-run stage GameWaffle-x86_64.AppImage
-          SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy ./GameWaffle-x86_64.AppImage --appimage-extract-and-run --player --verify web-built/demo.waffle
+          SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy ./GameWaffle-x86_64.AppImage --appimage-extract-and-run --player --playtest --room yard --verify web-built/demo.waffle
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -227,7 +227,7 @@ jobs:
           } finally { if (!$studio.HasExited) { Stop-Process -Id $studio.Id } }
           $env:SDL_VIDEO_DRIVER = "dummy"
           $env:SDL_AUDIO_DRIVER = "dummy"
-          & "$target\gamewaffle-player.exe" --verify "web-built\demo.waffle"
+          & "$target\gamewaffle-player.exe" --playtest --room yard --verify "web-built\demo.waffle"
           if ($LASTEXITCODE) { throw "Installed player failed" }
       - name: Launch the Linux Studio AppImage
         if: runner.os == 'Linux' && (inputs.launch_packages || env.RELEASE_TAG != '')

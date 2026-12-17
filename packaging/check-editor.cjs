@@ -1007,6 +1007,48 @@ assert.equal(upperDeckInit[0].op,'init_properties');
 assert.deepEqual(upperDeckInit[1],{op:'call',name:'room_defaults.configure',args:[]});
 assert.deepEqual(await getRoomInit('yard'),oldYardInit);
 
+const emptyRoom=structuredClone((await readProject()).rooms.upper_deck);
+const playtestMap=authoring.locator('.map-pane');
+await playtestMap.getByRole('button',{name:'Set playtest spawn',exact:true}).click();
+await playtestMap.getByRole('application',{name:'Room canvas'}).click();
+await playtestMap.getByRole('img',{name:'Playtest spawn',exact:true}).waitFor();
+await until('Playtest spawn saved',async()=>Array.isArray((await readProject()).rooms.upper_deck.playtestSpawn));
+const marker=(await readProject()).rooms.upper_deck.playtestSpawn;
+const yardPlayers=(await (await authoring.request.get(url+'/api/project')).json()).roomAuthoring.yard.players;
+const chosen=Object.keys(yardPlayers).find(name=>yardPlayers[name]===1);
+assert.ok(chosen);
+await authoring.locator('.map-pane').getByRole('link',{name:'Play room',exact:true}).click();
+const roomLaunch=authoring.getByRole('dialog',{name:'Play room',exact:true});
+await roomLaunch.getByLabel('Player entity').selectOption(JSON.stringify(['yard',chosen]));
+const [popup]=await Promise.all([
+  authoring.waitForEvent('popup'),roomLaunch.getByRole('button',{name:'Play room',exact:true}).click(),
+]);
+try{
+  await popup.getByText('Local game',{exact:true}).waitFor();
+  assert.equal(new URL(popup.url()).searchParams.get('playerEntity'),chosen);
+}finally{await popup.close();}
+await authoring.getByRole('button',{name:'Open room script'}).click();
+await authoring.getByRole('button',{name:'Play room…',exact:true}).click();
+await roomLaunch.getByLabel('Player entity').selectOption(JSON.stringify(['yard',chosen]));
+const [variant]=await Promise.all([
+  authoring.waitForResponse(response=>new URL(response.url()).pathname==='/api/playtest-cartridge'),
+  roomLaunch.getByRole('button',{name:'Play room',exact:true}).click(),
+]);
+assert.ok(variant.ok(),variant.ok()?undefined:await variant.text());
+const {unpack:unpackPlaytest}=await import('../src/cartridge.mjs');
+const testCart=unpackPlaytest(await variant.body(),{simulation:true});
+const targetRoom=testCart.rooms.upper_deck;
+assert.deepEqual(targetRoom.entities.filter(actor=>actor.player!=null).map(actor=>[actor.name,actor.player,actor.x,actor.y]),
+  [[chosen,0,...marker.map(value=>(value+.5)*targetRoom.size)]]);
+const inlineRoom=roomLaunch.frameLocator('iframe[title="Game playtest"]');
+await inlineRoom.getByText('Local game',{exact:true}).waitFor();
+await inlineRoom.getByRole('button',{name:'Stop',exact:true}).click();
+assert.deepEqual((await readProject()).rooms.upper_deck,{...emptyRoom,playtestSpawn:marker});
+await views.getByRole('button',{name:'Room',exact:true}).click();
+await playtestMap.getByRole('button',{name:'Remove playtest spawn',exact:true}).click();
+await until('Playtest spawn removed',async()=>!(await readProject()).rooms.upper_deck.playtestSpawn);
+assert.deepEqual((await readProject()).rooms.upper_deck,emptyRoom);
+
 await views.getByRole('button',{name:'Assets',exact:true}).click();
 const assetLibrary=authoring.getByRole('region',{name:'Asset library'});
 assert.equal(await assetLibrary.getByRole('button',{name:'New shader…',exact:true}).count(),0);
@@ -1731,6 +1773,23 @@ await projectSidebar.getByRole('button',{name:'water',exact:true}).click();
 const tileTag=await authoring.getByRole('button',{name:'Tile tag',exact:true}).boundingBox();
 const editTile=await authoring.getByRole('button',{name:'Edit tile script',exact:true}).boundingBox();
 assert.ok(tileTag&&editTile&&Math.abs(tileTag.y+tileTag.height-editTile.y-editTile.height)<1);
+const editTileCollider=authoring.getByRole('button',{name:'Edit tile colliders…',exact:true});
+await editTileCollider.click();
+const tileColliderDialog=authoring.getByRole('dialog',{name:'Tile colliders'});
+await tileColliderDialog.locator('path.outline').waitFor();
+const drawing=await tileColliderDialog.getByRole('application',{name:'Collider drawing canvas'}).boundingBox();
+await authoring.mouse.move(drawing.x+drawing.width/4,drawing.y+drawing.height/4);
+await authoring.mouse.down();
+await authoring.mouse.move(drawing.x+drawing.width/2,drawing.y+drawing.height/2,{steps:4});
+await authoring.mouse.up();
+await tileColliderDialog.locator('rect').waitFor();
+await tileColliderDialog.getByRole('button',{name:'Apply colliders'}).click();
+await until('Tile collider saved',async()=>Object.values((await readProject()).tiles.water.frameColliders??{}).some(shapes=>shapes[0]?.kind==='rectangle'));
+await editTileCollider.click();
+await tileColliderDialog.getByRole('button',{name:'Clear frame'}).click();
+await tileColliderDialog.locator('path.outline').waitFor();
+await tileColliderDialog.getByRole('button',{name:'Apply colliders'}).click();
+await until('Default tile collider restored',async()=>!(await readProject()).tiles.water.frameColliders);
 await assetLibrary.locator('.asset').filter({hasText:'water.aseprite'}).click();
 await until('Tileset asset opens the tag script',async()=>await scriptFile.inputValue()==='tile:water');
 await scriptFile.selectOption('entity:maker');

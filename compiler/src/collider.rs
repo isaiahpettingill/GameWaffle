@@ -26,6 +26,59 @@ pub struct DrawnShape {
 pub enum Collider {
     Polygon { points: Vec<[f64; 2]> },
     Circle { center: [f64; 2], radius: f64 },
+    PixelMask { rows: Vec<u32> },
+    Empty,
+}
+
+impl Collider {
+    pub(crate) fn tile_abi(&self) -> u32 {
+        if matches!(self, Self::PixelMask { .. }) { 47 } else { 46 }
+    }
+
+    pub(crate) fn transformed(&self, flags: u8) -> Self {
+        use crate::art::{MIRROR_X, MIRROR_Y, ROTATE_90};
+        if flags == 0 { return self.clone(); }
+        let point = |[mut x, mut y]: [f64; 2]| {
+            if flags & MIRROR_X != 0 { x = -x; }
+            if flags & MIRROR_Y != 0 { y = -y; }
+            if flags & ROTATE_90 != 0 { [-y, x] } else { [x, y] }
+        };
+        match self {
+            Self::Polygon { points } => Self::Polygon { points: points.iter().copied().map(point).collect() },
+            Self::Circle { center, radius } => Self::Circle { center: point(*center), radius: *radius },
+            Self::PixelMask { rows } => {
+                let size = rows.len();
+                let mut out = vec![0; size];
+                for (y, row) in rows.iter().enumerate() {
+                    for x in (0..size).filter(|&x| row & (1 << x) != 0) {
+                        let x = if flags & MIRROR_X != 0 { size - x - 1 } else { x };
+                        let y = if flags & MIRROR_Y != 0 { size - y - 1 } else { y };
+                        let (x, y) = if flags & ROTATE_90 != 0 { (size - y - 1, x) } else { (x, y) };
+                        out[y] |= 1 << x;
+                    }
+                }
+                Self::PixelMask { rows: out }
+            }
+            Self::Empty => Self::Empty,
+        }
+    }
+}
+
+pub(crate) fn tile_colliders(art: &Art, use_silhouette: bool, drawn: &BTreeMap<usize, Vec<DrawnShape>>) -> Result<Vec<Vec<Collider>>, String> {
+    let [width, height] = [art.width as usize, art.height as usize];
+    let mut authored = compile_colliders("tile", art, [width as f64, height as f64], 0, Silhouette::Off, drawn)?.frame_colliders;
+    let full = u32::MAX >> (32 - width);
+    Ok(art.frames.iter().enumerate().map(|(index, frame)| {
+        if let Some(shapes) = authored.remove(&format!("sprite/tile/{index}")) { return shapes; }
+        if !use_silhouette { return Vec::new(); }
+        let rows: Vec<u32> = frame.pixels.rgba().chunks_exact(width * 4).map(|row| {
+            row.chunks_exact(4).enumerate().fold(0, |mask, (x, pixel)| mask | (u32::from(pixel[3] != 0) << x))
+        }).collect();
+        if rows.iter().all(|&row| row == 0) { return vec![Collider::Empty]; }
+        // A filled cell still uses the regular merged terrain fast path.
+        if rows.iter().all(|&row| row == full) { return Vec::new(); }
+        vec![Collider::PixelMask { rows }]
+    }).collect())
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -37,12 +90,15 @@ pub struct Colliders {
     pub frame_colliders: BTreeMap<String, Vec<Collider>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Silhouette { Off, Fixed, Animated }
+
 pub fn compile_colliders(
     entity: &str,
     art: &Art,
     size: [f64; 2],
     first_frame: usize,
-    use_silhouette: bool,
+    silhouette: Silhouette,
     drawn: &BTreeMap<usize, Vec<DrawnShape>>,
 ) -> Result<Colliders, String> {
     let (width, height) = (f64::from(art.width), f64::from(art.height));
@@ -122,13 +178,13 @@ pub fn compile_colliders(
             .insert(format!("sprite/{entity}/{index}"), colliders);
     }
 
-    if use_silhouette {
+    if silhouette != Silhouette::Off {
         let hulls: Vec<_> = art
             .frames
             .iter()
             .map(|frame| {
                 let points =
-                    alpha_hull(frame.pixels.rgba(), art.width as usize, art.height as usize);
+                    simplify(alpha_hull(frame.pixels.rgba(), art.width as usize, art.height as usize, 128));
                 if points.len() < 3 {
                     return None;
                 }
@@ -165,16 +221,12 @@ pub fn compile_colliders(
                     points: initial.clone(),
                 });
             }
-            for (index, points) in hulls.iter().enumerate() {
-                if let Some(points) = points.as_ref().filter(|points| *points != initial) {
-                    result
-                        .frame_colliders
-                        .entry(format!("sprite/{entity}/{index}"))
-                        .or_insert_with(|| {
-                            vec![Collider::Polygon {
-                                points: points.clone(),
-                            }]
-                        });
+            if silhouette == Silhouette::Animated {
+                for (index, points) in hulls.iter().enumerate() {
+                    if let Some(points) = points.as_ref().filter(|points| *points != initial) {
+                        result.frame_colliders.entry(format!("sprite/{entity}/{index}"))
+                            .or_insert_with(|| vec![Collider::Polygon { points: points.clone() }]);
+                    }
                 }
             }
         }
@@ -186,17 +238,17 @@ fn cross(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
-fn alpha_hull(rgba: &[u8], width: usize, height: usize) -> Vec<[i64; 2]> {
+fn alpha_hull(rgba: &[u8], width: usize, height: usize, alpha: u8) -> Vec<[i64; 2]> {
     if width == 0 {
         return Vec::new();
     }
     let mut points = Vec::with_capacity(height * 4);
     for (row, bytes) in rgba.chunks_exact(width * 4).enumerate() {
         let pixels = bytes.chunks_exact(4);
-        let Some(left) = pixels.clone().position(|pixel| pixel[3] >= 128) else {
+        let Some(left) = pixels.clone().position(|pixel| pixel[3] >= alpha) else {
             continue;
         };
-        let right = width - pixels.rev().position(|pixel| pixel[3] >= 128).unwrap_or(0);
+        let right = width - pixels.rev().position(|pixel| pixel[3] >= alpha).unwrap_or(0);
         let (left, right, row) = (left as i64, right as i64, row as i64);
         points.extend([[left, row], [left, row + 1], [right, row], [right, row + 1]]);
     }
@@ -214,6 +266,10 @@ fn alpha_hull(rgba: &[u8], width: usize, height: usize) -> Vec<[i64; 2]> {
     };
     let mut hull = chain(&mut points.iter().copied());
     hull.extend(chain(&mut points.into_iter().rev()));
+    hull
+}
+
+fn simplify(mut hull: Vec<[i64; 2]>) -> Vec<[i64; 2]> {
     while hull.len() > 8 {
         let count = hull.len();
         let index = (0..count)
@@ -237,13 +293,28 @@ mod tests {
     use crate::art::read_art;
 
     #[test]
+    fn tile_masks_preserve_holes_faint_pixels_and_transforms() {
+        let mut rgba = [0; 8 * 8 * 4];
+        for (x, y) in [(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2), (7, 7)] {
+            rgba[(y * 8 + x) * 4 + 3] = 1;
+        }
+        let bytes = gamewaffle_asset_codec::encode_png(8, 8, &rgba).unwrap();
+        let art = read_art("png", &bytes, None).unwrap();
+        let tiles = tile_colliders(&art, true, &BTreeMap::new()).unwrap();
+        let Collider::PixelMask { rows } = &tiles[0][0] else { panic!("expected a pixel mask") };
+        assert_eq!(rows, &[7, 5, 7, 0, 0, 0, 0, 128]);
+        let Collider::PixelMask { rows } = tiles[0][0].transformed(crate::art::ROTATE_90) else { unreachable!() };
+        assert_eq!(rows, &[224, 160, 224, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
     fn uses_alpha_for_each_frame_and_preserves_manual_shapes() {
         let bytes =
             gamewaffle_asset_codec::encode_png(3, 1, &[0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0])
                 .unwrap();
         let art = read_art("png", &bytes, None).unwrap();
         let result =
-            compile_colliders("block", &art, [3.0, 1.0], 0, true, &BTreeMap::new()).unwrap();
+            compile_colliders("block", &art, [3.0, 1.0], 0, Silhouette::Animated, &BTreeMap::new()).unwrap();
         let Collider::Polygon { points } = &result.collider[0] else {
             panic!("expected silhouette")
         };
@@ -262,7 +333,7 @@ mod tests {
                 h: 1.0,
             }],
         )]);
-        let result = compile_colliders("block", &art, [3.0, 1.0], 0, true, &manual).unwrap();
+        let result = compile_colliders("block", &art, [3.0, 1.0], 0, Silhouette::Fixed, &manual).unwrap();
         assert!(matches!(
             result.frame_colliders["sprite/block/0"][0],
             Collider::Circle { radius: 0.5, .. }

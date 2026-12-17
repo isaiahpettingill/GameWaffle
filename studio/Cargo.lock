@@ -1544,6 +1544,7 @@ dependencies = [
  "gamewaffle-studio-core",
  "getrandom 0.4.3",
  "gtk",
+ "memchr",
  "serde",
  "serde_json",
  "sha2 0.10.9",

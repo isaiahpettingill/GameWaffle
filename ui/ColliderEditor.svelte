@@ -2,14 +2,37 @@
   import {untrack} from 'svelte';
   import Modal from './Modal.svelte';
   import Sections from './Sections.svelte';
-  let {entity,art,onApply,onClose}=$props();
+  import {tileOutline} from '../src/colliders.mjs';
+  import {resolveTileTag} from '../src/tile-tag.mjs';
+  let {entity,art,tile=false,onApply,onClose}=$props();
   const tools={Rectangle:'rectangle',Circle:'circle',Pill:'pill'};
-  let frame=$state(0),tool=$state('Rectangle'),shapes=$state(untrack(()=>({...entity.frameColliders})));
-  let surface=$state(), drag=$state.raw(null),pending=$state.raw(null);
-  const width=$derived(art.width),height=$derived(art.height),frames=$derived(art.frames??1);
-  $effect(()=>{if(frame>=frames)frame=frames-1;});
+  let frameIndex=$state(0),tool=$state('Rectangle'),shapes=$state(untrack(()=>({...entity.frameColliders})));
+  let colliderMode=$state(untrack(()=>entity.collider??'silhouette'));
+  let surface=$state(), drag=$state.raw(null),pending=$state.raw(null),outline=$state('');
+  const width=$derived(art.width),height=$derived(art.height);
+  const indices=$derived((tile&&art.tagFrames?.[resolveTileTag(art.tags??[],entity.tag)]) || Array.from({length:art.frames??1},(_,index)=>index));
+  const frames=$derived([...new Set(indices)]);
+  const frame=$derived(frames[frameIndex]??frames[0]);
   const placed=$derived(shapes[frame]??[]);
   const url=$derived('./api/room-art?path='+encodeURIComponent(entity.source)+'&frame='+frame+'&revision='+art.revision);
+  $effect(()=>{
+    if(!tile)return;
+    const source=url,w=width,h=height;
+    if(entity.collider==='box'){outline=`M0 0H${w}V${h}H0Z`;return;}
+    const image=new Image();
+    let active=true;
+    outline='';
+    image.src=source;
+    image.decode().then(()=>{
+      if(!active)return;
+      const canvas=document.createElement('canvas');
+      canvas.width=w;canvas.height=h;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(image,0,0);
+      outline=tileOutline(ctx.getImageData(0,0,w,h).data,w,h);
+    }).catch(()=>{});
+    return ()=>{active=false;};
+  });
 
   function point(event){
     const box=surface.getBoundingClientRect();
@@ -38,14 +61,19 @@
   }
   function apply(){
     const authored=Object.fromEntries(Object.entries($state.snapshot(shapes)).filter(([,shapes])=>shapes.length));
-    onApply(Object.keys(authored).length?authored:undefined);
+    onApply(Object.keys(authored).length?authored:undefined,colliderMode==='silhouette'?undefined:colliderMode);
   }
 </script>
 
-<Modal title="Frame Colliders" {onClose}>
+<Modal title={tile?'Tile colliders':'Frame Colliders'} {onClose}>
   <div class="row toolbar">
-    {#if frames>1}<label>Frame<select bind:value={frame}>{#each Array(frames) as _,index}
-      <option value={index}>Frame {index+1}{shapes[index]?.length?' · custom':''}</option>
+    {#if !tile}<label>Default collider<select bind:value={colliderMode}>
+      <option value="silhouette">Animated silhouette</option>
+      <option value="fixed_silhouette">Fixed silhouette</option>
+      <option value="box">Box</option>
+    </select></label>{/if}
+    {#if frames.length>1}<label>Frame<select bind:value={frameIndex}>{#each frames as source,index}
+      <option value={index}>Frame {source+1}{shapes[source]?.length?' · custom':''}</option>
     {/each}</select></label>{/if}
     <Sections labels={Object.keys(tools)} bind:value={tool}/>
   </div>
@@ -54,6 +82,7 @@
     onpointerdown={start} onpointermove={move} onpointerup={event=>finish(event,true)} onpointercancel={event=>finish(event,false)}
     onlostpointercapture={event=>finish(event,false)}>
     <image href={url} x="0" y="0" {width} {height}/>
+    {#if tile&&!placed.length&&!pending&&outline}<path class="outline" d={outline}/>{/if}
     {#each [...placed,...(pending?[pending]:[])] as shape}
       {#if shape.kind==='circle'}
         <circle cx={shape.x+shape.w/2} cy={shape.y+shape.h/2} r={shape.w/2}/>
@@ -76,7 +105,8 @@
   .drawing{display:block;width:min(100%,22rem,var(--frame-width));max-height:44dvh;margin:auto;touch-action:none;cursor:crosshair;
     background:repeating-conic-gradient(#313244 0% 25%,#242434 0% 50%) 0 / 1.3rem 1.3rem}
   image{image-rendering:pixelated;pointer-events:none}
-  :is(rect,circle){fill:#89dceb32;stroke:#89dceb;vector-effect:non-scaling-stroke;stroke-width:1.5px;pointer-events:none}
+  :is(rect,circle,.outline){fill:#89dceb32;stroke:#89dceb;vector-effect:non-scaling-stroke;stroke-width:1.5px;pointer-events:none}
+  .outline{fill:none;stroke-linecap:square}
   .shape-tools{margin-top:.45rem}
   .shape-tools small{margin-right:auto}
 </style>

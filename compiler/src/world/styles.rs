@@ -363,6 +363,7 @@ fn portal_grid(
         }
         for shape in shapes {
             match shape {
+                Collider::Empty | Collider::PixelMask { .. } => (),
                 Collider::Circle {
                     center: [cx, cy],
                     radius,
@@ -526,8 +527,12 @@ pub fn stitch(
             let mut layer = json!({"image":key,"layer":spawn["layer"],"x":spawn["x"].as_f64().unwrap()-size/2.0,"y":spawn["y"].as_f64().unwrap()-size/2.0});
             offset(&mut layer);
             baked.push(layer);
-            if spawn["physics"]["mode"] == "one_way" {
+            let collider = &spawn["clip"][0]["collider"];
+            if matches!(spawn["physics"]["mode"].as_str(), Some("static" | "one_way"))
+                && collider[0]["kind"] != "empty"
+            {
                 let mut solid = json!({"x":spawn["x"],"y":spawn["y"],"width":size,"height":size,"physics":spawn["physics"]});
+                if !collider.is_null() { solid["collider"] = collider.clone(); }
                 offset(&mut solid);
                 solids.push(solid);
             }
@@ -554,15 +559,15 @@ pub fn rotated_frame(
     if turns == 0 {
         return Ok(frame.clone());
     }
+    use crate::art::{MIRROR_X, MIRROR_Y, ROTATE_90};
+    let flags = match turns {
+        1 => ROTATE_90,
+        2 => MIRROR_X | MIRROR_Y,
+        _ => ROTATE_90 | MIRROR_X | MIRROR_Y,
+    };
     let key = format!("{}/rotate{turns}", frame.image);
     if !frames.contains_key(&key) {
-        use crate::art::{MIRROR_X, MIRROR_Y, ROTATE_90};
         let original = frames.get(&frame.image).ok_or("Missing tile frame")?;
-        let flags = match turns {
-            1 => ROTATE_90,
-            2 => MIRROR_X | MIRROR_Y,
-            _ => ROTATE_90 | MIRROR_X | MIRROR_Y,
-        };
         let (width, height, pixels) = crate::art::transform(original.image(), flags);
         frames.insert(
             key.clone(),
@@ -576,5 +581,6 @@ pub fn rotated_frame(
     Ok(Frame {
         image: key,
         ms: frame.ms,
+        collider: frame.collider.iter().map(|shape| shape.transformed(flags)).collect(),
     })
 }

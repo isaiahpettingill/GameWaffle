@@ -40,6 +40,7 @@ const mock=state=>({
 assert.deepEqual(readValue(mock(block)),lookup);
 
 const project=JSON.parse(await readFile('demo/project.json','utf8'));
+for(const tile of Object.values(project.tiles))tile.collider='box';
 const scripts=new Map([['game',game]]);
 const implicit=await compileProject('demo',{project,scripts});
 assert.equal(implicit.localization.locale,'en');

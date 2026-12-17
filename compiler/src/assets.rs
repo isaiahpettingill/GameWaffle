@@ -3,7 +3,7 @@
 use crate::{
     art::{self, Art, Image, Pixels, Sheet},
     bytecode::{MapPrograms, Usage},
-    collider::{Colliders, DrawnShape, compile_colliders},
+    collider::{Collider, Colliders, DrawnShape, Silhouette, compile_colliders, tile_colliders},
     game::GameDeclarations,
     initial::Scope,
     project::{Error, ProjectStore},
@@ -41,6 +41,8 @@ impl FrameArt {
 pub struct Frame {
     pub image: String,
     pub ms: u16,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collider: Vec<Collider>,
 }
 
 #[derive(Clone, Serialize)]
@@ -387,6 +389,7 @@ impl<'a> Assets<'a> {
         Frame {
             image: id,
             ms: frame.duration,
+            collider: Vec::new(),
         }
     }
 
@@ -475,7 +478,11 @@ impl<'a> Assets<'a> {
             &art,
             [width, height],
             start_frame,
-            !missing_art && settings["collider"] != "box",
+            match (missing_art, settings["collider"].as_str()) {
+                (true, _) | (_, Some("box")) => Silhouette::Off,
+                (_, Some("fixed_silhouette")) => Silhouette::Fixed,
+                _ => Silhouette::Animated,
+            },
             &drawn,
         )?;
         let physics_source = overlay(&settings["physics"], &script.initial.physics);
@@ -525,6 +532,7 @@ impl<'a> Assets<'a> {
             let clips = art.tile_clips(id, file, authored["tag"].as_str().unwrap_or_default(), size)?;
             Ok((art, clips))
         });
+        let missing_art = source.is_err();
         let (art, clips) = match source {
             Ok(source) => source,
             Err(error) if self.warnings.is_some() => {
@@ -536,6 +544,9 @@ impl<'a> Assets<'a> {
             Err(error) => return Err(error),
         };
         let mode = Mode::parse(clips.mode)?;
+        let drawn = if missing_art || authored["frameColliders"].is_null() { BTreeMap::new() }
+            else { serde_json::from_value(authored["frameColliders"].clone())? };
+        let shapes = tile_colliders(&art, authored["collider"] != "box", &drawn)?;
         let mut variants = Vec::new();
         for (group, flags) in clips.groups.into_iter().enumerate() {
             for (variant, indices) in clips.clips.iter().enumerate() {
@@ -544,7 +555,9 @@ impl<'a> Assets<'a> {
                     .iter()
                     .enumerate()
                     .map(|(frame, &source)| {
-                        self.frame(format!("tile/{id}/{index}/{frame}"), &art, source, flags)
+                        let mut frame = self.frame(format!("tile/{id}/{index}/{frame}"), &art, source, flags);
+                        frame.collider = shapes[source].iter().map(|shape| shape.transformed(flags)).collect();
+                        frame
                     })
                     .collect();
                 variants.push(frames);

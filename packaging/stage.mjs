@@ -1,4 +1,4 @@
-import {cp,mkdir,copyFile,chmod,writeFile} from 'node:fs/promises';
+import {cp,mkdir,copyFile,chmod,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 const target=process.argv[2], windows=process.platform==='win32';
 await mkdir(target,{recursive:true});
@@ -15,7 +15,6 @@ if(android){
     seen.add(name);
     const path=join('node_modules',name);
     await cp(path,join(target,path),{recursive:true});
-    const {readFile}=await import('node:fs/promises');
     for(const dep of Object.keys(JSON.parse(await readFile(join(path,'package.json'))).dependencies??{}))await dependency(dep);
   }
   for(const name of packages)await dependency(name);
@@ -32,5 +31,11 @@ const ext=windows?'.exe':'';
 if(!prebuilt){
   await copyFile('studio/target/release/gamewaffle-studio'+ext,join(target,'gamewaffle-studio'+ext));
   await copyFile('player/target/release/gamewaffle-player'+ext,join(target,'gamewaffle-player'+ext));
+}
+const abi=(await readFile(new URL('../compiler/src/build.rs',import.meta.url),'utf8')).match(/const RUNTIME_ABI: u32 = (\d+);/)?.[1];
+const playerPath=join(target,'gamewaffle-player'+ext);
+const player=await readFile(playerPath);
+if(!abi || !player.includes('GAMEWAFFLE_RUNTIME_ABI_'+abi+'\0') || !player.includes('GAMEWAFFLE_NATIVE_PLAYTEST_1\0')){
+  throw Error(`${playerPath} does not support native playtest for runtime ABI ${abi}`);
 }
 if(!windows)for(const f of ['gamewaffle-player','gamewaffle-studio'])await chmod(join(target,f),0o755);

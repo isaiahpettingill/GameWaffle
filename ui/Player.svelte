@@ -330,10 +330,16 @@
       try {
         const encoded=embedded?.textContent.trim();
         if (!encoded&&!playtest&&!(hosted&&query.has('play'))) { status='Choose a cartridge'; return; }
-        const buffer=encoded
-          ? Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
-          : new Uint8Array(await (await fetch('./game.waffle')).arrayBuffer());
-        const room = hosted ? new URLSearchParams(location.search).get('room') : undefined;
+        const room = hosted ? query.get('room') : undefined;
+        let buffer;
+        if(encoded){
+          buffer=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+        }else{
+          const source=playtest && query.has('playerRoom') ? './api/playtest-cartridge?'+query : './game.waffle';
+          const response=await fetch(source);
+          if(!response.ok)throw Error((await response.json().catch(()=>null))?.error??'Cannot load the cartridge');
+          buffer=new Uint8Array(await response.arrayBuffer());
+        }
         const aot = encoded && document.getElementById('gamewaffle-aot')?.textContent.trim();
         let kernels;
         if(aot){try{kernels=Uint8Array.from(atob(aot),c=>c.charCodeAt(0));}catch{/* Use the cartridge bytecode. */}}

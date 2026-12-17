@@ -112,6 +112,8 @@ struct Scene {
     group_camera: bool,
     camera_slot: usize,
     camera_point: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera_follow_y: Option<(u32, f32)>,
     #[serde(default, skip_serializing_if = "RoomSettings::is_default")]
     room_settings: RoomSettings,
     #[serde(default, skip_serializing_if = "GameSettings::is_default")]
@@ -379,6 +381,7 @@ impl Scene {
             group_camera: runtime.group_camera,
             camera_slot: runtime.camera_slot,
             camera_point: runtime.camera_point,
+            camera_follow_y: runtime.camera_follow_y,
             room_settings: runtime.room_settings.clone(),
             game_settings: runtime.game_settings.clone(),
             shapes: runtime.shapes.clone(),
@@ -419,6 +422,7 @@ impl Scene {
             || self.solid_id_in_scene()
             || !self.particles.valid_save()
             || self.camera_slot > 3
+            || self.camera_follow_y.is_some_and(|(_, y)| !y.is_finite())
             || !self.room_settings.valid()
             || !self.game_settings.valid()
             || self.shapes.len() > drawing::LIMIT || self.shapes.iter().any(|shape| !shape.valid())
@@ -552,6 +556,7 @@ impl Scene {
         runtime.group_camera = self.group_camera;
         runtime.camera_slot = self.camera_slot;
         runtime.camera_point = self.camera_point;
+        runtime.camera_follow_y = self.camera_follow_y;
         runtime.room_settings = self.room_settings;
         for exit in &mut runtime.room_settings.exit_overrides {
             if exit.as_ref().is_some_and(|id| !runtime.game.rooms.contains_key(id)) {

@@ -9,7 +9,7 @@ import {PNG} from 'pngjs';
 import {Runtime,initSync} from '../web-built/runtime/runtime.js';
 import {projectStore} from '../src/project-store.mjs';
 import {compileProject} from '../src/compiler.mjs';
-import {compileColliders} from '../src/colliders.mjs';
+import {compileColliders,tileOutline} from '../src/colliders.mjs';
 import {pack} from '../src/pack.mjs';
 import {decodeCbor,encodeCbor,unpack} from '../src/cartridge.mjs';
 import {encodePng} from '../src/png.mjs';
@@ -146,6 +146,8 @@ assert.equal(gatePresent(gated.step_buttons(32)),true);
 gated.free();
 
 const source=JSON.parse(await readFile('demo/project.json','utf8'));
+// Keep the minimum-ABI fixtures isolated from the demo's new shaped terrain.
+for(const tile of Object.values(source.tiles??{}))tile.collider='box';
 source.rooms.yard.entities=source.rooms.yard.entities.filter(e=>e.player===0 || e.sprite==='drone');
 const bossScript=new Map([['drone',{events:{tick:[{op:'velocity',x:1,y:0}]}}]]);
 for(const alwaysActive of [false,true]){
@@ -714,6 +716,79 @@ assert.equal(hiddenVisual.healthBar,undefined);
 for(let tick=0;tick<60;tick++)spriteRuntime.step_buttons(0);
 spriteRuntime.free();
 console.log('Passed per-frame colliders, sprite transforms, shadows, colored health bars, saved visual state, and projectile selection');
+
+const halfTile=Buffer.alloc(16*16*4);
+for(let y=0;y<16;y++)for(let x=0;x<16;x++)if(x<6 || (x>=14&&y<10))halfTile[(y*16+x)*4+3]=1;
+assert.match(tileOutline(halfTile,16,16),/M6 0v1/, 'The preview includes the inside edge of the gap');
+const tileFiles={
+  'half.png':encodePng(16,16,halfTile),
+  'empty.png':encodePng(16,16,Buffer.alloc(16*16*4)),
+  'probe.png':encodePng(2,2,Buffer.alloc(2*2*4,255)),
+};
+const colliderProject={name:'Tile colliders',start:'test',tileSize:16,
+  sprites:{probe:{source:'probe.png',collider:'box',physics:{mode:'dynamic'}}},
+  tiles:{half:{source:'half.png'},empty:{source:'empty.png'}},
+  rooms:{test:{view:'platformer',border:'open',cols:20,rows:16,
+    layers:[{name:'Terrain',collidable:true,cells:[[4,5,'half'],[5,5,'empty']]}],
+    entities:[{name:'left',sprite:'probe',x:66,y:55},{name:'right',sprite:'probe',x:76,y:55}]}}
+};
+const compileTileTest=(project=colliderProject,scripts)=>compileProject(resolve('demo'),{project,scripts,store:{read:async path=>{
+  if(Object.hasOwn(tileFiles,path))return tileFiles[path];
+  const error=Error('Missing file');error.code='ENOENT';throw error;
+}}});
+const shapedTerrain=await compileTileTest();
+assert.equal(shapedTerrain.runtimeAbi,47);
+assert.equal(shapedTerrain.rooms.test.solids.length,1,'Transparent tiles have no solid or merged terrain');
+assert.deepEqual(shapedTerrain.rooms.test.solids[0].collider,[{kind:'pixel_mask',rows:[...Array(10).fill(0xc03f),...Array(6).fill(0x3f)]}]);
+function dropProbes(project){
+  const runtime=Runtime.from_cartridge(pack(project));
+  for(let tick=0;tick<35;tick++)runtime.step_buttons(0);
+  const positions=Object.fromEntries(decodeFrame(runtime.snapshot()).actors.map(({name,y})=>[name,y]));
+  runtime.free();
+  return positions;
+}
+const shapedDrop=dropProbes(shapedTerrain);
+assert.ok(shapedDrop.left<80&&shapedDrop.right>96,'The probe passes through the gap: '+JSON.stringify(shapedDrop));
+colliderProject.tiles.half.frameColliders={0:[{kind:'rectangle',x:9,y:0,w:7,h:16}]};
+const customDrop=dropProbes(await compileTileTest());
+assert.ok(customDrop.left>96&&customDrop.right<80,JSON.stringify(customDrop));
+const animatedTerrain=structuredClone(shapedTerrain);
+const animatedRoom=animatedTerrain.rooms.test;
+const platform=animatedRoom.solids.pop();
+animatedRoom.entities.push({x:platform.x,y:platform.y,physics:platform.physics,clip:[
+  {image:'tile/half/0/0',ms:500,collider:platform.collider},
+  {image:'tile/half/0/1',ms:900,collider:[{kind:'empty'}]},
+]});
+const animatedRuntime=Runtime.from_cartridge(pack(animatedTerrain));
+const landed=()=>decodeFrame(animatedRuntime.snapshot()).actors.find(actor=>actor.name==='left')?.y;
+for(let tick=0;tick<29;tick++)animatedRuntime.step_buttons(0);
+assert.ok(landed()>75&&landed()<80,'The probe lands on the visible animation frame');
+for(let tick=0;tick<25;tick++)animatedRuntime.step_buttons(0);
+assert.ok(landed()>96,'The probe falls through the transparent animation frame');
+animatedRuntime.free();
+console.log('Passed tile outlines with gaps, transparent animation frames, and custom tile collision in the runtime');
+
+const steadyCamera=structuredClone(colliderProject);
+steadyCamera.cameraDeadZoneY=6;
+steadyCamera.sprites.probe.physics.gravity=0;
+steadyCamera.rooms.test.layers=[];
+steadyCamera.rooms.test.entities=[{name:'left',sprite:'probe',player:0,x:66,y:55}];
+const cameraCart=pack(await compileTileTest(steadyCamera,new Map([['probe',parseScript(`on pressed.a
+  set_position(66, 57)
+end
+on pressed.b
+  set_position(66, 90)
+end`)]])));
+const steadied=Runtime.from_cartridge(cameraCart);
+const steadyFrame=bits=>decodeFrame(steadied.step_buttons(bits));
+const anchor=steadyFrame(0).focus[1];
+assert.equal(steadyFrame(16).focus[1],anchor,'Small vertical player motion does not shake the camera');
+const cameraSaved=steadied.save_game();
+const following=steadyFrame(32).focus[1];
+assert.ok(following>anchor+20&&following<90,'The camera follows a larger vertical movement');
+steadied.load_game(cameraSaved);
+assert.equal(decodeFrame(steadied.snapshot()).focus[1],anchor,'Save and restore preserves the follow anchor');
+steadied.free();
 
 const objectsProject=structuredClone(source);
 const objectArt={source:'assets/sprites/key.png',width:24,height:24};
