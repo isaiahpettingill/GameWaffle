@@ -3,10 +3,8 @@
   import {draftFile} from './recovery.js';
   import { onMount,tick } from 'svelte';
   import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
-  import {mountText,validateText,validateUnit} from './text-editor.js';
-  import {assemblyDocument,assemblyMetadata} from '../src/script-source.mjs';
-  import {normalizeV3Routines} from '../src/v3/routines.mjs';
-  import {v3SourceFor,parseV3,formatV3} from '../src/v3/source.mjs';
+  import {mountText} from './text-editor.js';
+  import {scriptJob} from './script-worker-client.js';
   import Modal from './Modal.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
@@ -59,48 +57,49 @@
     return `${selected?selected+(references.v3?'.as':'.ws'):title}: ${error}`;
   }
   $effect(()=>{status=recovered?'Recovered script draft':saving?'Saving script…':dirty?'Unsaved script':'';});
-  onMount(()=>{
+  function ensureBlocks(){
+    if(blockEditor)return;
     blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,{...references,moduleName:selected,moduleNames:modules},(compact,index)=>{
       compactToolbox=compact;selectedCategory=index;
     },definition=>routineEditor=definition,routineModules,isRoom||isGame,isGame?undefined:onNewEvent,
     onNewField,isGame,isTile,onRenameField,editTextField);
-    open(sprite);
-    return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor.dispose();textEditor?.dispose();};
-  });
-  async function validateCurrent(source){
-    if(mode!=='v3')return validateText(source,selected,registry());
-    const unit=parseV3(source,{moduleName:selected,original});
-    // The existing semantic validator remains authoritative for Blocks and the
-    // shared project save format.
-    await validateUnit(unit,selected,registry(),source);
-    unit.v3Source=source;
-    return unit;
   }
+  const painted=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+  onMount(()=>{
+    open(sprite);
+    return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor?.dispose();textEditor?.dispose();};
+  });
+  function validation(source){
+    return scriptJob('validate',{source,moduleName:selected,registry:registry(),original,v3:mode==='v3'});
+  }
+  async function validateCurrent(source){return (await validation(source)).unit;}
   function sourceFor(unit,view){
-    return view==='v3'?v3SourceFor(unit,selected):unit.source??formatScript(unit);
+    return scriptJob('format',{unit,moduleName:selected,v3:view==='v3'});
   }
   function mountCurrent(source){
     return mountText(textHost,source,changed,selected,registry,{
-      v3:mode==='v3',validate:mode==='v3'?validateCurrent:validateText
+      v3:mode==='v3',validate:validation
     });
   }
   async function switchMode(next){
     if(mode===next || busy)return;
+    const generation=version;
     busy=true;error='';
     try{
       if(pendingSave)await pendingSave;
       const unit=mode==='blocks'?blockEditor.save():await validateCurrent(textEditor.source());
       if(mode!=='blocks')unit.layout=original?.layout;
       if(mode==='blocks'&&original){if(references.v3)unit.v3Source=original.v3Source;else if(original.source&&formatScript(original)===formatScript(unit))unit.source=original.source;}
-      const source=next==='blocks'?null:sourceFor(unit,next);
+      const source=next==='blocks'?null:await sourceFor(unit,next);
+      if(generation!==version)return;
       original=references.v3?unit:{...unit,source:mode==='text'?textEditor.source():unit.source??formatScript(unit)};
       textEditor?.dispose();textEditor=null;
       mode=next;
-      if(next==='blocks')blockEditor.load(unit);
-      else {await tick();textEditor=mountCurrent(source);textEditor.focus();}
+      if(next==='blocks'){await tick();await painted();if(generation!==version)return;ensureBlocks();blockEditor.load(unit);}
+      else {await tick();if(generation!==version)return;textEditor=mountCurrent(source);textEditor.focus();}
     }catch(err){error=err.message;}finally{
       busy=false;
-      if(dirty){clearTimeout(timer);timer=setTimeout(flush,650);}
+      if(generation===version&&dirty){clearTimeout(timer);timer=setTimeout(flush,650);}
     }
   }
   async function open(id,discard=false){
@@ -111,7 +110,8 @@
       let data=initialScript(actorDefinition);
       if(selected || !newActor){
         const response=await fetch(endpoint());
-        data=await response.json();
+        const bytes=await response.arrayBuffer();
+        data=await scriptJob('json',{bytes},[bytes]);
         if(!response.ok)throw Error(data.error);
       }
       if(current!==version)return;
@@ -121,19 +121,24 @@
       if(previous?.mode==='text' && previous.source===(data.source??formatScript(data))){
         await draft.write(null);previous=null;
       }
-      if(references.v3){data=normalizeV3Routines(data);if(mode==='text')mode='v3';}
+      if(references.v3){data=await scriptJob('normalize',{unit:data});if(current!==version)return;if(mode==='text')mode='v3';}
       original=data;textEditor?.dispose();textEditor=null;
-      blockEditor.setRoomContext((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected));
-      blockEditor.load(data);
       recovered=!!previous;dirty=recovered;
       mode=previous?.mode??mode;
       if(references.v3&&mode==='text')mode='v3';
       if(mode!=='blocks'){
         let source;
-        try{source=previous?.source??sourceFor(data,mode);}catch(err){mode='blocks';error=err.message;}
+        try{source=previous?.source??await sourceFor(data,mode);}catch(err){mode='blocks';error=err.message;}
         await tick();if(current!==version)return;
         if(mode!=='blocks')textEditor=mountCurrent(source);
-      }else if(previous)blockEditor.restoreDraft(previous.workspace);
+      }
+      if(mode==='blocks'){
+        await tick();await painted();if(current!==version)return;
+        ensureBlocks();
+        blockEditor.setRoomContext((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected));
+        blockEditor.load(data);
+        if(previous)blockEditor.restoreDraft(previous.workspace);
+      }
       ready=true;
       if(recovered){clearTimeout(timer);timer=setTimeout(flush,650);}
     }catch(err){if(current===version)error=err.message;}
@@ -167,8 +172,7 @@
       if(references.v3){
         if(source===null)data.v3Source=original?.v3Source;
         const path=selected?'scripts/modules/'+selected+'.as':'scripts/editor.as';
-        data.assemblyDocument=assemblyDocument(path,data);
-        data.assemblyMetadata=assemblyMetadata(path,data);
+        Object.assign(data,await scriptJob('document',{path,unit:data}));
       }else if(source!==null)data.source=source;
       else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
       if(!await onBeforeSave())return false;
@@ -335,8 +339,9 @@
     </div>
   </header>
   {#if error}<p class="error" role="alert" tabindex="-1" bind:this={errorNotice}>{error}</p>{/if}
-  <div inert={busy||!ready} hidden={mode!=='blocks'} class="workspace block-workspace" bind:this={host}></div>
-  <div inert={busy||!ready} hidden={mode==='blocks'} class="workspace" bind:this={textHost}></div>
+  {#if !ready&&!error}<p role="status" class="empty">Loading script…</p>{:else if busy}<p role="status" class="empty">Preparing script view…</p>{/if}
+  <div inert={busy||!ready} style:visibility={ready?'visible':'hidden'} hidden={mode!=='blocks'} class="workspace block-workspace" bind:this={host}></div>
+  <div inert={busy||!ready} style:visibility={ready?'visible':'hidden'} hidden={mode==='blocks'} class="workspace" bind:this={textHost}></div>
 </section>
 {#if dialog==='movement'}
   <Modal title="Add Movement Blocks" {busy} onClose={()=>dialog=''}>

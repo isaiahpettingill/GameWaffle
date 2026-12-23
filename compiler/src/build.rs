@@ -236,6 +236,8 @@ fn assemble(
     audio: impl FnOnce() -> Result<(BTreeMap<String, Audio>, Vec<String>)>,
 ) -> Result<EditorBuild> {
     let editor = previews.is_some();
+    #[cfg(not(target_arch="wasm32"))]
+    if project["scriptRuntime"]=="v3"{crate::source::prefetch_assembly(store);}
     let game = GameDeclarations::load_with_fallbacks(project, store, editor)?;
     let default_text_color = if project["fontColor"].is_null() {
         None

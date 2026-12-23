@@ -130,12 +130,31 @@ pub fn decode_assembly_with_metadata(path:&str,bytes:&[u8],metadata:Option<&Valu
         if metadata["version"]!=1||!metadata["config"].is_object(){return Err("Invalid AssemblyScript metadata".into());}
         layout=metadata.get("layout").cloned();
     }
-    let module_name=path.strip_prefix("scripts/modules/").and_then(|s|s.strip_suffix(".as")).unwrap_or("");
-    let parser_input:String=input.split_inclusive('\n').filter(|line|!line.trim_start().starts_with("// @gw-cache ")&&!line.trim_start().starts_with("// @gw-layout ")).collect();
-    let mut unit=crate::v3::parse_source(&serde_json::json!({"kind":"parse","source":parser_input,"moduleName":module_name,"metadata":metadata.map(|m|&m["config"])}))?;
+    let mut unit=crate::v3::parse_source(&parse_job(path,input,metadata))?;
     unit["v3Source"]=source.into();
     unit["sourcePath"]=path.into();
     Ok(Source{path:path.into(),unit,text:None,layout})
+}
+
+fn parse_job(path:&str,input:&str,metadata:Option<&Value>)->Value{
+    let module_name=path.strip_prefix("scripts/modules/").and_then(|s|s.strip_suffix(".as")).unwrap_or("");
+    let parser_input:String=input.split_inclusive('\n').filter(|line|!line.trim_start().starts_with("// @gw-cache ")&&!line.trim_start().starts_with("// @gw-layout ")).collect();
+    serde_json::json!({"kind":"parse","source":parser_input,"moduleName":module_name,"metadata":metadata.map(|m|&m["config"])})
+}
+
+#[cfg(not(target_arch="wasm32"))]
+pub fn prefetch_assembly(store:&ProjectStore){
+    if std::env::var_os("GAMEWAFFLE_V3_WEBVIEW").is_none(){return;}
+    let Ok(files)=store.list("scripts") else{return;};
+    let jobs=files.iter().filter(|path|path.ends_with(".as")).filter_map(|path|{
+        let bytes=store.read(path).ok()?;
+        let source=std::str::from_utf8(&bytes).ok()?;
+        let metadata=store.read(&metadata_path(path)).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
+        Some(parse_job(path,source,metadata.as_ref()))
+    }).collect();
+    // This is an optimization only. Normal file-specific diagnostics remain
+    // authoritative if a source is invalid or the helper fails.
+    let _=crate::v3::prefetch_sources(jobs);
 }
 
 fn decode(path: &str, bytes: &[u8]) -> Result<Source> {

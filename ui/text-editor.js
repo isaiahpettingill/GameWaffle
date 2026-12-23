@@ -1,15 +1,10 @@
-import {recursiveRoutines} from '../src/v3/source.mjs';
-import {lowerV3} from '../src/v3/compiler.mjs';
-import {propertyAliases,validateCollections,moduleClass,withModuleClasses} from '../src/collections.mjs';
+import {scriptJob} from './script-worker-client.js';
 import {EditorState} from '@codemirror/state';
 import {EditorView,keymap,lineNumbers,highlightActiveLine,highlightActiveLineGutter,drawSelection} from '@codemirror/view';
 import {history,historyKeymap,defaultKeymap,indentWithTab} from '@codemirror/commands';
 import {linter,lintGutter,lintKeymap,forceLinting} from '@codemirror/lint';
 import {StreamLanguage,syntaxHighlighting,HighlightStyle} from '@codemirror/language';
 import {tags} from '@lezer/highlight';
-import {compileScript} from '../src/script.mjs';
-import {parseScript,locations} from '../src/wafflescript.mjs';
-import {resourceTables} from '../src/resource-tables.mjs';
 
 const language=StreamLanguage.define({token(stream){
   if(stream.eatSpace())return null;
@@ -58,40 +53,6 @@ const mochaEditor=EditorView.theme({
   '.cm-lintRange-error':{textDecoration:'underline wavy #f38ba8',backgroundImage:'none'},
 },{dark:true});
 
-export async function validateText(source,moduleName,registry){return validateUnit(parseScript(source),moduleName,registry,source);}
-export async function validateUnit(unit,moduleName,registry,source=''){
-  if(moduleName && Object.keys(unit.events).length){
-    const from=source.search(/^\s*on\s/m);
-    throw Object.assign(Error('Modules can contain procedures and functions only'),{from:Math.max(0,from)});
-  }
-  let modules={};
-  if(unit.imports.length){
-    const res=await fetch('./api/modules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({imports:unit.imports,moduleName})});
-    modules=await res.json();if(!res.ok)throw Error(modules.error);
-  }
-  try{
-    let references=registry;
-    if(registry?.gameScript){
-      const {locale,tables}=resourceTables(registry.localization,unit.declarations?.resources);
-      references={...registry,collections:validateCollections(withModuleClasses(unit.collections,registry.moduleTypes)),
-        propertyAliases:propertyAliases(unit.declarations?.globals,unit.declarations?.flags,registry.items),
-        controls:{...registry.controls,...unit.declarations?.controls},menus:{...registry.menus,...unit.declarations?.menus},
-        events:{...registry.events,...unit.declarations?.events},flags:{...registry.flags,...unit.declarations?.flags},text:tables[locale]??{}};
-    }
-    if(moduleName&&unit.collections){
-      if(!registry?.v3)throw Error('Use V3 module classes');
-      const fields=moduleClass(moduleName,unit),types={...registry.collections.types};
-      delete types[moduleName];if(fields)types[moduleName]=fields;
-      const inventories={...registry.collections.inventories};
-      if(fields)inventories[moduleName]=[moduleName];else delete inventories[moduleName];
-      references={...registry,collections:validateCollections({...registry.collections,types,inventories})};
-    }
-    const scope=moduleName?{...references,moduleScript:true,staticOwner:'module:'+moduleName}:references;
-    compileScript(unit,modules,undefined,scope);
-    if(scope?.v3)lowerV3(unit,{modules,registry:scope,owner:scope.staticOwner,engineBridge:true});
-  }catch(err){Object.assign(err,locations.get(err.node));throw err;}
-  return unit;
-}
 export function mountText(parent,source,changed,moduleName,registry,options={}){
   const view=new EditorView({parent,state:EditorState.create({doc:source,extensions:[
     lineNumbers(),history(),options.v3?assemblyLanguage:language,syntaxHighlighting(mochaSyntax),mochaEditor,
@@ -101,8 +62,8 @@ export function mountText(parent,source,changed,moduleName,registry,options={}){
     EditorView.updateListener.of(update=>{if(update.docChanged)changed();}),
     linter(async view=>{
       const doc=view.state.doc;
-      try{const unit=await (options.validate??validateText)(doc.toString(),moduleName,registry());
-        if(options.v3)return recursiveRoutines(unit).map(name=>{
+      try{const result=await (options.validate??((source,module,registry)=>scriptJob('validate',{source,moduleName:module,registry})))(doc.toString(),moduleName,registry());
+        if(options.v3)return (result.warnings??[]).map(name=>{
           const at=doc.toString().indexOf(name+'('),from=Math.max(0,at);
           return {from,to:Math.min(doc.length,from+name.length),severity:'warning',message:'Recursion is not supported: '+name};
         });

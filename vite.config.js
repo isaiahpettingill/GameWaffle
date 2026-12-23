@@ -16,6 +16,7 @@ export default defineConfig(() => {
       viteSingleFile(),
     ] : [])],
     base: './',
+    worker: {format:'es'},
     build: {
       outDir: standalone ? 'web-built/standalone' : process.env.VITE_GAMEWAFFLE_WEB_STUDIO==='1' ? 'web-built/editor' : 'web-built/site',
       emptyOutDir: true,

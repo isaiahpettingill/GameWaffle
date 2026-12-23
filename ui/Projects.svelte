@@ -11,6 +11,7 @@
   let picker,createDialog,nameInput,importDialog,deleteDialog;
   let deleteTarget=$state(null);
   let mode=$state('open'), listing=$state(null), page=$state(0);
+  let opening=$state('');
   let error=$state(''), pickerError=$state(''), createError=$state(''), busy=$state(false), loading=$state(false), requestId=0;
   const entries=$derived((listing?.items??[]).filter(item=>(mode==='open'||item.folder)&&!item.name.startsWith('.')));
   const pageSize=30;
@@ -44,15 +45,23 @@
     if(busy)return;
     busy=true;error='';pickerError='';createError='';
     try{
-      if(action==='open'&&!browserStudio){
-        const url=new URL('./index.html',document.baseURI);
-        url.searchParams.set('open',values.path);
+      if(action==='open'||action==='new'){
+        const url=new URL(browserStudio?'./studio.html':'./index.html',document.baseURI);
+        // Store only the small form, not the whole project or archive.
+        sessionStorage.setItem('gw-launch',JSON.stringify({action,values}));
+        url.searchParams.set('launch','1');
         window.location.assign(url);
         return;
       }
+      // File objects cannot survive a document navigation without an extra
+      // storage copy. Show the import destination immediately in this document.
+      importDialog?.close();opening='Importing project…';
+      await tick();
+      await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
       const result=await (browserStudio?browserProjectApi:api)(action,values);
       window.location.assign(result.url);
     }catch(err){
+      opening='';
       if(picker.open||importDialog?.open||deleteDialog?.open)pickerError=err.message;
       else if(createDialog.open)createError=err.message;
       else error=err.message;
@@ -153,13 +162,15 @@
   </div></details>
 </nav>{/if}
 
-<main>
+<main aria-busy={!!opening}>
+  {#if opening}<h1>{opening}</h1><p role="status">Preparing your project…</p>{:else}
   <h1>Projects</h1>
   <div class="launch-actions row">
     <button class="primary" onclick={newProject} disabled={!ready||busy}><FolderPlus size={18}/>New Project</button>
     <button onclick={openProject} disabled={!ready||busy}><FolderOpen size={18}/>Open Project</button>
   </div>
   {#if browserStudio}<a href="./player.html">Open a playable cartridge</a>{/if}
+  {#if !ready&&!error}<p role="status">Loading projects…</p>{/if}
   {#if recent.length}
     <h2>{browserStudio?'Saved in this browser':'Recent projects'}</h2>
     <div class="recent">
@@ -178,6 +189,7 @@
     </div>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
+  {/if}
 </main>
 
 <dialog class="new-project" bind:this={createDialog} aria-labelledby="new-heading" oncancel={event=>{if(busy)event.preventDefault();}}>

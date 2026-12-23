@@ -20,7 +20,10 @@ pub fn run(input:PathBuf,output:PathBuf,migration:bool) {
         let url=format!("http://127.0.0.1:{port}{base}").parse()?;
         let target=output.clone();
         std::thread::spawn(move ||{
-            let html=r#"<!doctype html><meta charset="utf-8"><script type="module" src="run.js"></script>"#;
+            let html=r#"<!doctype html><meta charset="utf-8"><script type="module">
+              const worker=new Worker('./run.js',{type:'module'});
+              worker.onerror=event=>fetch('./error',{method:'POST',body:event.message||'Compiler worker failed'});
+            </script>"#;
             let js=if migration {r#"try {
               const {migrateArchive}=await import('./v3-compiler.js');
               const bytes=new Uint8Array(await (await fetch('./jobs')).arrayBuffer());

@@ -142,7 +142,7 @@ async function library(request,url){
     files=Object.entries(starter).map(([file,value])=>[file,text.encode(value)]);
   }
   const upgrade=await upgradeProjectFiles(files);
-  await storage.create({id,name,seed,revision:0,updated:Date.now()},upgrade.files);
+  await storage.create({id,name,seed,revision:0,updated:Date.now(),sourceFormat:'as-sidecar-v1'},upgrade.files);
   return json({url:urlFor('p/'+id+'/').href});
 }
 
@@ -166,16 +166,19 @@ function release(id){
 // Never replace the existing browser project. An explicit link makes opening
 // the same unchanged V2 project idempotent and keeps drafts on the original.
 async function ensureV3(id){
+  const info=await storage.projectInfo(id);
+  if(!info)throw Error('This project is no longer in browser storage.');
+  if(info.sourceFormat==='as-sidecar-v1')return id;
   const {project,files}=await storage.load(id);
   if(project.convertedTo&&project.convertedRevision===project.revision){
     const copy=await storage.projects();
     if(copy.some(p=>p.id===project.convertedTo))return project.convertedTo;
   }
   const upgrade=await upgradeProjectFiles(files);
-  if(!upgrade.converted)return id;
+  if(!upgrade.converted){await storage.markSourceFormat(id,project.revision);return id;}
   const target=crypto.randomUUID();
   const seed=crypto.getRandomValues(new Uint8Array(32));
-  await storage.createMigration(project,{id:target,name:project.name,seed,revision:0,updated:Date.now(),convertedFrom:id},upgrade.files);
+  await storage.createMigration(project,{id:target,name:project.name,seed,revision:0,updated:Date.now(),convertedFrom:id,sourceFormat:'as-sidecar-v1'},upgrade.files);
   return target;
 }
 
@@ -262,8 +265,6 @@ async function dispatch(request,url,path,client){
     if(!tail)return Response.redirect(urlFor('p/'+id+'/'+url.search),302);
     if(tail==='/projects')return Response.redirect(urlFor('projects.html'+url.search),302);
     if(tail==='/'||tail==='/index.html'){
-      const target=await serial(id,()=>ensureV3(id));
-      if(target!==id)return Response.redirect(urlFor('p/'+target+'/'+url.search),302);
       return staticFile('studio.html');
     }
     if(tail==='/player.html'||tail==='/gamewaffle-player.html'||/^\/(assets|blockly-media)\/[\w.-]+$/.test(tail)){

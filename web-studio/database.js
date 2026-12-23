@@ -39,6 +39,22 @@ export async function projects(){
   return result(db.transaction('projects').objectStore('projects').getAll());
 }
 
+export async function projectInfo(id){
+  const db=await database();
+  return result(db.transaction('projects').objectStore('projects').get(id));
+}
+
+export async function markSourceFormat(id,revision){
+  const db=await database();
+  const tx=db.transaction('projects','readwrite'),completed=done(tx);
+  const store=tx.objectStore('projects'),request=store.get(id);
+  request.onsuccess=()=>{
+    const project=request.result;
+    if(project?.revision===revision)store.put({...project,sourceFormat:'as-sidecar-v1'});
+  };
+  await completed;
+}
+
 export async function manifest(id){
   const db=await database();
   const file=await result(db.transaction('files').objectStore('files').get([id,'project.json']));
@@ -87,7 +103,9 @@ export async function save(id,prior,revision,files,now){
       else filesStore.put({id,name,bytes});
       if(name==='project.json'&&bytes!==null){
         // Rust validated the manifest before returning the changes.
-        project.name=JSON.parse(new TextDecoder().decode(bytes)).name??project.name;
+        const manifest=JSON.parse(new TextDecoder().decode(bytes));
+        project.name=manifest.name??project.name;
+        if(manifest.scriptRuntime!=='v3')delete project.sourceFormat;
       }
     }
     projects.put({...project,revision,updated:files.length?now:project.updated});

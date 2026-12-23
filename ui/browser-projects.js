@@ -22,7 +22,7 @@ export async function connectBrowserStudio(){
 }
 
 export async function browserProjectApi(action,values={}){
-  const url=new URL('./browser-projects',document.baseURI);
+  const url=new URL('./browser-projects',navigator.serviceWorker.controller?.scriptURL??document.baseURI);
   let init;
   if(action==='new'){
     init={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)};

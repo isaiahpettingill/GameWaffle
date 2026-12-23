@@ -65,33 +65,13 @@ impl Launcher {
         } else {
             None
         };
-        let direct = if let Some(cart) = option("--cart")? {
-            Some(EditorServer::start_cartridge(
-                &state.root,
-                &cart,
-                &state.home,
-                &state.origin,
-                lan,
-            )?)
-        } else if let Some(project) = option("--project")? {
-            let project=crate::migration::upgrade(&project)?;
-            Some(EditorServer::start_with_lan(
-                &state.root,
-                &project,
-                &state.home,
-                &state.origin,
-                lan,
-            )?)
+        let startup = if let Some(cart)=option("--cart")? {
+            Some((cart,true,lan))
         } else {
-            None
+            option("--project")?.map(|project|(project,false,lan))
         };
-        let url = if let Some(session) = direct {
-            let url = session.url.clone();
-            state.direct = Some(session);
-            url
-        } else {
-            state.origin.clone()
-        };
+        let url=if startup.is_some(){format!("{}/index.html?startup=1",state.origin)}else{state.origin.clone()};
+        state.startup=startup;
         let stop = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::clone(&stop);
         thread::Builder::new()
@@ -135,6 +115,7 @@ struct State {
     settings: Settings,
     sessions: HashMap<PathBuf, EditorServer>,
     direct: Option<EditorServer>,
+    startup: Option<(PathBuf,bool,Option<u16>)>,
 }
 
 impl State {
@@ -166,6 +147,7 @@ impl State {
             settings,
             sessions: HashMap::new(),
             direct: None,
+            startup: None,
         })
     }
 
@@ -266,6 +248,19 @@ impl State {
     fn action<'a>(&mut self, value: impl Fn(&str) -> &'a str) -> Result<Value> {
         let path = Path::new(value("path"));
         match value("action") {
+            "startup" => {
+                if let Some(session)=&self.direct{return Ok(json!({"url":session.url}));}
+                let (path,cart,lan)=self.startup.clone().ok_or("No startup project")?;
+                let session=if cart {
+                    EditorServer::start_cartridge(&self.root,&path,&self.home,&self.origin,lan)?
+                }else{
+                    let project=crate::migration::upgrade(&path)?;
+                    EditorServer::start_with_lan(&self.root,&project,&self.home,&self.origin,lan)?
+                };
+                let url=session.url.clone();
+                self.direct=Some(session);
+                Ok(json!({"url":url}))
+            }
             "settings" => Ok(json!({"home":self.home,"location":self.settings.folder,
                 "sep":MAIN_SEPARATOR.to_string(),"recent":self.settings.recent})),
             "forget" => {

@@ -7,6 +7,13 @@ export function parseSourceJob({source,moduleName,metadata}){
 }
 export async function compileJob(job){
   if(job.kind==='parse')return encodeCbor(parseSourceJob(job));
+  if(job.kind==='parse-batch'){
+    const parsed=Object.create(null);
+    for(const [key,source] of Object.entries(job.jobs)){
+      try{parsed[key]=parseSourceJob(source);}catch{/* Report invalid files individually when requested. */}
+    }
+    return encodeCbor(parsed);
+  }
   const {unit,modules,registry,owner,event}=job;
   for(const [moduleName,script] of [['',unit],...Object.entries(modules??{})]){
     if(script.sourcePath?.endsWith('.as')&&script.v3Source){

@@ -35,22 +35,51 @@ pub fn attach(store:&ProjectStore,sprites:&mut BTreeMap<String,Sprite>)->Result<
         let temp=tempfile::tempdir()?;
         let input=temp.path().join("jobs.json");
         let output=temp.path().join("results.json");
+        use std::sync::{OnceLock,Mutex};
+        static GUESTS:OnceLock<Mutex<BTreeMap<String,Vec<u8>>>>=OnceLock::new();
+        let cache=GUESTS.get_or_init(||Mutex::new(BTreeMap::new()));
         let mut jobs=BTreeMap::new();
-        for (id,sprite) in sprites.iter(){
-            let mut events=BTreeMap::new();
-            for (event,program) in &sprite.program {
-                events.insert(event.clone(),program.v3_job.clone().ok_or_else(||format!("Missing V3 job {id}/{event}"))?);
+        let mut keys=BTreeMap::new();
+        let mut guests=BTreeMap::<String,BTreeMap<String,Vec<u8>>>::new();
+        {
+            let cached=cache.lock().map_err(|_|"AssemblyScript guest cache locked")?;
+            for (id,sprite) in sprites.iter(){
+                for (event,program) in &sprite.program {
+                    let job=program.v3_job.clone().ok_or_else(||format!("Missing V3 job {id}/{event}"))?;
+                    let key=job_key(&job)?;
+                    keys.insert((id.clone(),event.clone()),key.clone());
+                    if let Some(bytes)=cached.get(&key){
+                        guests.entry(id.clone()).or_default().insert(event.clone(),bytes.clone());
+                    }else{
+                        jobs.entry(id.clone()).or_insert_with(BTreeMap::new).insert(event.clone(),job);
+                    }
+                }
             }
-            if !events.is_empty(){jobs.insert(id.clone(),events);}
         }
-        if jobs.is_empty(){return Ok(());}
-        fs::write(&input,serde_json::to_vec(&jobs)?)?;
-        let result=Command::new(exe).arg("--v3-compile").arg(&input).arg(&output).output()?;
-        if !result.status.success(){
-            let detail=fs::read_to_string(&output).unwrap_or_else(|_|String::from_utf8_lossy(&result.stderr).into_owned());
-            return Err(format!("AssemblyScript build failed: {detail}").into());
+        if !jobs.is_empty(){
+            fs::write(&input,serde_json::to_vec(&jobs)?)?;
+            let result=Command::new(exe).arg("--v3-compile").arg(&input).arg(&output).output()?;
+            if !result.status.success(){
+                let detail=fs::read_to_string(&output).unwrap_or_else(|_|String::from_utf8_lossy(&result.stderr).into_owned());
+                return Err(format!("AssemblyScript build failed: {detail}").into());
+            }
+            let fresh:BTreeMap<String,BTreeMap<String,Vec<u8>>>=serde_json::from_slice(&fs::read(output)?)?;
+            let mut cached=cache.lock().map_err(|_|"AssemblyScript guest cache locked")?;
+            let mut size:usize=cached.values().map(Vec::len).sum();
+            for (id,events) in fresh{
+                for (event,bytes) in events{
+                    if let Some(key)=keys.get(&(id.clone(),event.clone())){
+                        // Bound resident guest memory; large builds may bypass the cache.
+                        if bytes.len()<=64*1024*1024{
+                            if size+bytes.len()>64*1024*1024||cached.len()>=512{cached.clear();size=0;}
+                            size+=bytes.len();
+                            cached.insert(key.clone(),bytes.clone());
+                        }
+                    }
+                    guests.entry(id.clone()).or_default().insert(event,bytes);
+                }
+            }
         }
-        let mut guests:BTreeMap<String,BTreeMap<String,Vec<u8>>>=serde_json::from_slice(&fs::read(output)?)?;
         for (id,sprite) in sprites {
             for (event,program) in &mut sprite.program{
                 let bytes=guests.get_mut(id).and_then(|events|events.remove(event)).ok_or_else(||format!("Missing compiled guest {id}/{event}"))?;
@@ -158,14 +187,54 @@ pub fn parse_source(job:&serde_json::Value)->Result<serde_json::Value>{
 }
 
 #[cfg(not(target_arch="wasm32"))]
-pub fn parse_source(job:&serde_json::Value)->Result<serde_json::Value>{
-    use std::{process::Command,fs,sync::{OnceLock,Mutex}};
+fn job_key(job:&serde_json::Value)->Result<String>{
     use sha2::{Digest,Sha256};
+    Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(job)?)))
+}
+
+#[cfg(not(target_arch="wasm32"))]
+fn parse_cache()->&'static std::sync::Mutex<BTreeMap<String,serde_json::Value>>{
+    static CACHE:std::sync::OnceLock<std::sync::Mutex<BTreeMap<String,serde_json::Value>>>=std::sync::OnceLock::new();
+    CACHE.get_or_init(||std::sync::Mutex::new(BTreeMap::new()))
+}
+
+// Populate the parser cache in one helper process instead of launching a
+// platform WebView per source. Invalid files are parsed normally on demand.
+#[cfg(not(target_arch="wasm32"))]
+pub fn prefetch_sources(jobs:Vec<serde_json::Value>)->Result<()>{
+    use std::{process::Command,fs};
+    let Some(exe)=std::env::var_os("GAMEWAFFLE_V3_WEBVIEW") else{return Ok(());};
+    let mut missing=BTreeMap::new();
+    {
+        let cache=parse_cache().lock().map_err(|_|"AssemblyScript parser cache locked")?;
+        for job in jobs{
+            let key=job_key(&job)?;
+            if !cache.contains_key(&key){missing.insert(key,job);}
+        }
+    }
+    if missing.is_empty(){return Ok(());}
+    let temp=tempfile::tempdir()?;
+    let input=temp.path().join("batch.json");
+    let output=temp.path().join("result.json");
+    fs::write(&input,serde_json::to_vec(&serde_json::json!({"sources":{"parse":{"kind":"parse-batch","jobs":missing}}}))?)?;
+    let result=Command::new(exe).arg("--v3-compile").arg(&input).arg(&output).output()?;
+    if !result.status.success(){return Err("AssemblyScript parser batch failed".into());}
+    let result:BTreeMap<String,BTreeMap<String,Vec<u8>>>=serde_json::from_slice(&fs::read(output)?)?;
+    let bytes=result.get("sources").and_then(|events|events.get("parse")).ok_or("Missing parsed sources")?;
+    let parsed:BTreeMap<String,serde_json::Value>=ciborium::from_reader(bytes.as_slice())?;
+    let mut cache=parse_cache().lock().map_err(|_|"AssemblyScript parser cache locked")?;
+    if cache.len()+parsed.len()>1024{cache.clear();}
+    cache.extend(parsed);
+    Ok(())
+}
+
+#[cfg(not(target_arch="wasm32"))]
+pub fn parse_source(job:&serde_json::Value)->Result<serde_json::Value>{
+    use std::{process::Command,fs};
     type Json=serde_json::Value;
-    static CACHE:OnceLock<Mutex<BTreeMap<String,Json>>>=OnceLock::new();
     let input=serde_json::to_vec(job)?;
-    let key=format!("{:x}",Sha256::digest(&input));
-    let cache=CACHE.get_or_init(||Mutex::new(BTreeMap::new()));
+    let key=job_key(job)?;
+    let cache=parse_cache();
     if let Some(value)=cache.lock().map_err(|_|"AssemblyScript parser cache locked")?.get(&key).cloned(){return Ok(value);}
     let temp=tempfile::tempdir()?;
     let source=temp.path().join("parse.json");
@@ -186,7 +255,7 @@ pub fn parse_source(job:&serde_json::Value)->Result<serde_json::Value>{
         serde_json::from_slice(&fs::read(&output)?)?
     };
     let mut cache=cache.lock().map_err(|_|"AssemblyScript parser cache locked")?;
-    if cache.len()>=512{cache.clear();}
+    if cache.len()>=1024{cache.clear();}
     cache.insert(key,value.clone());
     Ok(value)
 }

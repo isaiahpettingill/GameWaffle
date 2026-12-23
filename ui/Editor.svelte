@@ -14,6 +14,7 @@
   import NewFolderDialog from './NewFolderDialog.svelte';
   import {editableArtFile,setMidiSoundFont,tileAssetTitle} from '../src/asset-types.mjs';
   import {resolveTileTag,tileTagName} from '../src/tile-tag.mjs';
+  import {scriptJob} from './script-worker-client.js';
   let projectPath=$state(''),filter=$state(''),instanceFilter=$state('');
   import Sections from './Sections.svelte';
   import {draftFile} from './recovery.js';
@@ -38,7 +39,7 @@
   import {formatScript, locations, parseScript} from '../src/wafflescript.mjs';
   import ExportDialog from './ExportDialog.svelte';
   import { scriptNameError, staticScope, tileSizes } from '../src/script.mjs';
-  import { decodeCbor, encodeCbor } from '../src/cartridge.mjs';
+  import { encodeCbor } from '../src/cartridge.mjs';
   import {growSeamNeighbors} from '../src/room-geometry.mjs';
   import {updateRoomExit} from '../src/room-exits.mjs';
   import RoomMap from './RoomMap.svelte';
@@ -65,6 +66,7 @@
   let shaderTarget=$state.raw(null),shaderSession=0;
   const shaderDrafts=new Map();
   let savedProject=$state(''), currentProject='';
+  const savedManifest=$derived(savedProject?JSON.parse(savedProject):{});
   let previewEntries=new Map(), previewImages=new Map(), previewKey;
   const previewImage=url=>previewImages.get(url);
   const undo=[],redo=[];
@@ -278,7 +280,11 @@
   }
   async function request(path, method='GET', data) {
     const response=await fetch(path,{method,headers:data ? {'Content-Type':'application/json'} : {},body:data ? JSON.stringify(data) : undefined});
-    const result=await response.json();
+    let result;
+    if(path==='./api/project'||path.startsWith('./api/room-copy/')){
+      const bytes=await response.arrayBuffer();
+      result=await scriptJob('json',{bytes},[bytes]);
+    }else result=await response.json();
     if(!response.ok)throw Error(result.error ?? 'Request failed');
     return result;
   }
@@ -302,7 +308,7 @@
     },openModule);
   }
   async function openModule(id){
-    if(!modules.includes(id)||codeModule!==id&&!await finishScript())return false;
+    if(!modules.includes(id)||codeModule!==id&&!await finishScript(id))return false;
     codeModule=id;sidebarSelection={kind:'module',id};
     openTab('blocks');
     return true;
@@ -312,21 +318,24 @@
     const version=++previewVersion;
     const response=await (pending??fetch('./api/thumbnails',{cache:'no-store'}));
     if(!response.ok)throw Error('Could not open project preview');
-    const next=decodeCbor(new Uint8Array(await response.arrayBuffer()));
+    const bytes=await response.arrayBuffer();
+    const {previews:next,hashes}=await scriptJob('previews',{bytes},[bytes]);
     let tiles=next.tilePreviews??{};
-    if(project && JSON.stringify(project.tiles??{})!==JSON.stringify(JSON.parse(savedProject).tiles??{})){
+    if(project && JSON.stringify(project.tiles??{})!==JSON.stringify(savedManifest.tiles??{})){
       const r=await fetch('./api/tile-previews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tiles:project.tiles??{},size:project.tileSize??24,assetInfo:project.assetInfo})});
       if(!r.ok)throw Error((await r.json()).error);
-      tiles=decodeCbor(new Uint8Array(await r.arrayBuffer()));
+      const bytes=await r.arrayBuffer();
+      const decoded=await scriptJob('previews',{bytes,tilesOnly:true},[bytes]);
+      tiles=decoded.previews;Object.assign(hashes,decoded.hashes);
     }
     if(version!==previewVersion)return;
     const entries=new Map(), created=[];
     function png(id,bytes){
       let entry=previewEntries.get(id);
-      if(!entry||entry.bytes.length!==bytes.length||!bytes.every((value,index)=>entry.bytes[index]===value)){
+      if(!entry||entry.hash!==hashes[id]){
         const url=URL.createObjectURL(new Blob([bytes],{type:'image/png'})), image=new Image();
         image.src=url;
-        entry={bytes,url,image};
+        entry={hash:hashes[id],url,image};
         created.push(entry);
       }
       entries.set(id,entry);
@@ -362,15 +371,12 @@
   }
   async function load() {
     try{
-      const value=await request('./api/project?manifest=1');
-      for (const map of Object.values(value.project.rooms)) {
-        map.entities??=[];
-        map.layers??=[];
-        const names=instanceNames(map.entities);
-        map.entities.forEach((entity,index)=>{entity.name=names[index];});
-      }
+      const response=await fetch('./api/project?manifest=1');
+      const bytes=await response.arrayBuffer();
+      const {value,snapshot}=await scriptJob('manifest',{bytes},[bytes]);
+      if(!response.ok)throw Error(value.error??'Project unavailable');
       projectPath=value.path;project=value.project;building=Boolean(value.building);assemblyScript=Boolean(value.assemblyScript);
-      currentProject=savedProject=JSON.stringify(value.project);
+      currentProject=savedProject=snapshot;
       roomId=project.start ?? Object.keys(project.rooms)[0];
       spriteId=Object.keys(project.sprites ?? {})[0] ?? '';
       codeSpriteId=spriteId;
@@ -782,7 +788,7 @@
     shaderTarget={session:++shaderSession,template};
   }
   async function selectEntityScript(id){
-    if((codeModule||gameCode||activeTileCode||activeRoomCode||codeSpriteId!==id) && !await finishScript())return false;
+    if((codeModule||gameCode||activeTileCode||activeRoomCode||codeSpriteId!==id) && !await finishScript(project.sprites[id]?.title??id))return false;
     codeModule='';gameCode=false;codeTile='';codeSpriteId=id;error='';
     spriteId=placementSprite=id;
     sidebarSelection={kind:'entity',id};
@@ -790,7 +796,7 @@
   }
   async function selectRoomScript(id){
     const changed=codeModule||gameCode||activeTileCode||codeRoomId!==id;
-    if(!project.rooms[id] || (changed&&!await finishScript()))return false;
+    if(!project.rooms[id] || (changed&&!await finishScript(project.rooms[id]?.title??id)))return false;
     if(id!==roomId){
       roomPanel='layers';selectedEntity=-1;mapTool='select';hiddenLayers=new Set();
       roomId=id;layerIndex=chooseInitialLayer(project.rooms[id]);
@@ -823,7 +829,7 @@
     openTab(id);
   }
   async function selectGameScript(){
-    if(!await finishScript())return false;
+    if(!await finishScript('Game script'))return false;
     codeModule='';gameCode=true;codeTile='';
     sidebarSelection={kind:'game'};
     return true;
@@ -839,7 +845,7 @@
   }
   async function selectTileScript(id){
     const definition=project.tiles?.[id];
-    if(!definition||!await finishScript())return false;
+    if(!definition||!await finishScript(definition.title??id))return false;
     codeModule='';gameCode=false;codeTile=id;
     sidebarSelection={kind:'tileset',id:definition.source};
     return true;
@@ -906,8 +912,15 @@
     if(from==='open')openTab('room');
     if(from==='sidebar'&&authoringView)mobilePane='Editor';
   }
-  async function finishScript(){
-    if(!scriptDirty || await scriptPanel?.flush())return true;
+  let leavingScript=$state('');
+  async function finishScript(destination='selection'){
+    if(!scriptDirty)return true;
+    if(leavingScript)return false;
+    leavingScript=destination;
+    try{
+      await afterPaint();
+      if(await scriptPanel?.flush())return true;
+    }finally{leavingScript='';}
     await tick();
     scriptBlocker=scriptPanel?.reportSaveError() || error || 'The script editor is busy. Try again when it is ready.';
     return false;
@@ -1557,11 +1570,12 @@
         {/each}
       </section>
     </aside>
-    <div class="work">
+    <div class="work" aria-busy={!!leavingScript}>
       <nav class="row" aria-label="Editor views">
         {#each tabs as [id,title]}{@const Icon=viewIcons[id]}<button class:active={tab===id} aria-current={tab===id?'page':undefined} onclick={()=>selectView(id)}><Icon size={15}/>{title}</button>{/each}
       </nav>
-      <div class="author-panes" hidden={!authoringView}>
+      {#if leavingScript}<p role="status" class="empty card">Opening {leavingScript}…</p>{/if}
+      <div class="author-panes" hidden={!authoringView} inert={!!leavingScript} style:visibility={leavingScript?'hidden':'visible'}>
         <section tabindex="-1" class="map-pane" hidden={tab!=='room'} aria-label="Room editor">
         {#if room}
         {#key roomId}
@@ -1586,7 +1600,7 @@
           {#key (codeModule?'module:'+codeModule:gameCode?'game':activeTileCode?'tile:'+codeTile:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={!codeModule&&activeRoomCode} isGame={!codeModule&&gameCode} isTile={!codeModule&&activeTileCode}
             title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
             {roomScripts} {entityScripts} {tileScripts} {modules} moduleName={codeModule} onNewModule={newModule} tilePreview={!codeModule&&activeTileCode?tileArt[codeTile]?.[0]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
-            actorDefinition={gameCode||activeTileCode||activeRoomCode?null:codeSprite} newActor={!gameCode&&!activeTileCode&&!Object.hasOwn(JSON.parse(savedProject)[activeRoomCode?'rooms':'sprites']??{},activeRoomCode?codeRoomId:codeSpriteId)} onBeforeSave={async()=>!dirty||await saveProject()} onFileEdit={recordFile} onNewEvent={newEvent} onNewField={newScriptField} onRenameField={(name,rename)=>askName('field',name,rename,undefined,true)}
+            actorDefinition={gameCode||activeTileCode||activeRoomCode?null:codeSprite} newActor={!gameCode&&!activeTileCode&&!Object.hasOwn(savedManifest[activeRoomCode?'rooms':'sprites']??{},activeRoomCode?codeRoomId:codeSpriteId)} onBeforeSave={async()=>!dirty||await saveProject()} onFileEdit={recordFile} onNewEvent={newEvent} onNewField={newScriptField} onRenameField={(name,rename)=>askName('field',name,rename,undefined,true)}
             hasLegacyMovement={Object.values(project.rooms).some(room=>room.entities.some(entity=>entity.sprite===codeSpriteId&&entity.standardMovement))}
             initialMovement={roomView} onMovementPreset={({replaceLegacy})=>{
               if(!replaceLegacy)return;
@@ -1602,7 +1616,7 @@
         </section>
         {/if}
       </div>
-      {#if !authoringView}<section class="aux-pane" aria-label="Project tools">
+      {#if !authoringView&&!leavingScript}<section class="aux-pane" aria-label="Project tools">
       {#if tab==='world' && room}
         {#await import('./World.svelte') then {default: World}}
           <World rooms={project.rooms} authoring={roomAuthoring} start={project.start} {roomId}
