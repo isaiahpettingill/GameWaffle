@@ -258,9 +258,9 @@ function parse(source,mode){
         const times=expr();eol();row={op:'repeat',times,body:body()};need('end');
       }else if(controlTransfers.includes(peek())){
         const op=id();
-        if(eat('('))need(')');
-        if(peek()!==undefined&&!['\n','}'].includes(peek()))fail('Use '+op+' without a value');
-        row={op};
+        if(peek()==='('&&tokens[i+1]?.s===')'){i+=2;}
+        if(op==='return'&&peek()!==undefined&&!['\n','}'].includes(peek()))row={op,value:expr()};
+        else {if(peek()!==undefined&&!['\n','}'].includes(peek()))fail('Use '+op+' without a value');row={op};}
       }else if(peek()==='change' && scopes.includes(tokens[i+1]?.s) && tokens[i+2]?.s==='.'){
         i++;
         const [scope,name]=qualified(true).split('.');
@@ -399,8 +399,10 @@ function parse(source,mode){
       let signature;
       try{signature=parameterSignature(params);}catch(err){fail(err.message);}
       if(Object.hasOwn(routines,name))fail('Routine '+JSON.stringify(name)+' is already defined');
+      const returnType=kind==='def'&&eat(':')?id():null;
       eol();let routine;
-      if(kind==='def'){need('return');routine={...signature,result:expr()};eol();}
+      if(returnType)routine={...signature,returnType,body:body()};
+      else if(kind==='def'){need('return');routine={...signature,result:expr()};eol();}
       else routine={...signature,body:body()};
       routines[name]=mark(routine,start);
     }else fail('Expected a declaration, routine, or event handler');
@@ -525,7 +527,7 @@ export function formatScript(script){
       else if(b.op==='change')line='change '+b.scope+'.'+formatName(b.name)+' by '+value(b.value);
       else if(b.op==='wait')line='wait('+value(b.ticks)+')';
       else if(b.op==='wait_seconds')line='wait_seconds('+value(b.seconds)+')';
-      else if(controlTransfers.includes(b.op))line=b.op;
+      else if(controlTransfers.includes(b.op))line=b.op+(b.op==='return'&&Object.hasOwn(b,'value')?' '+value(b.value):'');
       else if(b.op==='call')line=formatCall(b.name)+'('+b.args.map(value).join(', ')+')';
       else {
         const inputs=Blocks[b.op][1].filter(([key])=>
@@ -561,7 +563,7 @@ export function formatScript(script){
   const constants=constantLines(script.constants);
   if(constants.length)lines.push(...constants,'');
   for(const [name,r] of Object.entries(script.routines??{})){
-    lines.push((r.body?'proc ':'def ')+formatName(name,true)+'('+formatParameters(r,name=>formatName(name,true))+')');
+    lines.push((r.body&&!r.returnType?'proc ':'def ')+formatName(name,true)+'('+formatParameters(r,name=>formatName(name,true))+')'+(r.returnType?': '+r.returnType:''));
     if(r.body)body(r.body,1);else lines.push('  return '+value(r.result));
     lines.push('end','');
   }

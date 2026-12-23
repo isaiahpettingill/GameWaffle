@@ -1,3 +1,5 @@
+import {recursiveRoutines} from '../src/v3/source.mjs';
+import {lowerV3} from '../src/v3/compiler.mjs';
 import {propertyAliases,validateCollections,moduleClass,withModuleClasses} from '../src/collections.mjs';
 import {EditorState} from '@codemirror/state';
 import {EditorView,keymap,lineNumbers,highlightActiveLine,highlightActiveLineGutter,drawSelection} from '@codemirror/view';
@@ -84,7 +86,9 @@ export async function validateText(source,moduleName,registry){
       if(fields)inventories[moduleName]=[moduleName];else delete inventories[moduleName];
       references={...registry,collections:validateCollections({...registry.collections,types,inventories})};
     }
-    compileScript(unit,modules,undefined,moduleName?{...references,moduleScript:true,staticOwner:'module:'+moduleName}:references);
+    const scope=moduleName?{...references,moduleScript:true,staticOwner:'module:'+moduleName}:references;
+    compileScript(unit,modules,undefined,scope);
+    if(scope?.v3)lowerV3(unit,{modules,registry:scope,owner:scope.staticOwner,engineBridge:true});
   }catch(err){Object.assign(err,locations.get(err.node));throw err;}
   return unit;
 }
@@ -97,7 +101,12 @@ export function mountText(parent,source,changed,moduleName,registry,options={}){
     EditorView.updateListener.of(update=>{if(update.docChanged)changed();}),
     linter(async view=>{
       const doc=view.state.doc;
-      try{await (options.validate??validateText)(doc.toString(),moduleName,registry());return [];}catch(err){
+      try{const unit=await (options.validate??validateText)(doc.toString(),moduleName,registry());
+        if(options.v3)return recursiveRoutines(unit).map(name=>{
+          const at=doc.toString().indexOf(name+'('),from=Math.max(0,at);
+          return {from,to:Math.min(doc.length,from+name.length),severity:'warning',message:'Recursive function '+name+': call depth is limited to 128.'};
+        });
+        return [];}catch(err){
         const from=Math.min(doc.length,err.from??0);
         return [{from,to:Math.min(doc.length,err.to??doc.lineAt(from).to),severity:'error',message:err.message}];
       }

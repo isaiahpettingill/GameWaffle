@@ -301,7 +301,7 @@ impl Formatter<'_> {
         }
         for (id, routine) in fields(&script["routines"]) {
             let procedure = routine["body"].is_array();
-            let keyword = if procedure { "proc" } else { "def" };
+            let keyword = if procedure && routine["returnType"].is_null() { "proc" } else { "def" };
             let parameters = list(&routine["params"])
                 .iter()
                 .enumerate()
@@ -317,7 +317,7 @@ impl Formatter<'_> {
                 .collect::<Result<Vec<_>>>()?;
             self.line(
                 0,
-                format!("{keyword} {}({})", name(id, true), parameters.join(", ")),
+                format!("{keyword} {}({}){}", name(id, true), parameters.join(", "), routine["returnType"].as_str().map(|kind|format!(": {kind}")).unwrap_or_default()),
             );
             if procedure {
                 self.body(list(&routine["body"]), 1)?;
@@ -475,6 +475,7 @@ impl Formatter<'_> {
                 ),
                 "wait" => format!("wait({})", expr("ticks")?),
                 "wait_seconds" => format!("wait_seconds({})", expr("seconds")?),
+                "return" if row.get("value").is_some() => format!("return {}", expression(&row["value"])?),
                 "return" | "break" | "continue" => op.into(),
                 "call" => format!("{}({})", call(key("name")?), args(list(&row["args"]))?),
                 _ => {

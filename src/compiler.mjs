@@ -31,7 +31,7 @@ import {runCodec} from './asset-codec.mjs';
 import { readAseprite, tagFrames } from './ase.mjs';
 import jpeg from 'jpeg-js';
 import {loadModules} from './modules.mjs';
-import {compileV3} from './v3/compiler.mjs';
+import {compileV3,lowerV3} from './v3/compiler.mjs';
 import { compileScript, constantType, scriptNameError, tileSizes, variableName } from './script.mjs';
 import { instanceNames } from './instances.mjs';
 import {resourceTables,validResourceText} from './resource-tables.mjs';
@@ -432,7 +432,9 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     propertyAliases:propertyAliases({...project.variables,...declarations?.globals},flagValues,project.items),text:localization.tables[localization.locale]??{}};
   if(changedModule){
     const modules=await loadModules({imports:[changedModule]},read);
-    compileScript(modules[changedModule],modules,undefined,{...registry,moduleScript:true,staticOwner:'module:'+changedModule});
+    const scope={...registry,moduleScript:true,staticOwner:'module:'+changedModule};
+    compileScript(modules[changedModule],modules,undefined,scope);
+    if(registry.v3)lowerV3(modules[changedModule],{modules,owner:scope.staticOwner,registry:scope,engineBridge:true});
   }
   const v3=project.scriptRuntime==='v3';
   if(project.scriptRuntime!=null&&!['v2','v3'].includes(project.scriptRuntime))throw Error('Unknown script runtime');

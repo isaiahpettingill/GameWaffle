@@ -1,3 +1,4 @@
+import {recursiveRoutines} from '../src/v3/source.mjs';
 import {registerShaderBlocks, encodeShaderPipeline, decodeShaderPipeline} from './shader-blocks.js';
 import * as Blockly from 'blockly/core';
 import * as English from 'blockly/msg/en';
@@ -693,7 +694,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
   function signatures(isFunction){
     const entries=new Map();
     for(const [name,routine] of Object.entries(loadingRoutines??{})){
-      if(!!routine.body!==isFunction)entries.set(name,routineParameters(routine));
+      if(Boolean(routine.returnType||!routine.body)===isFunction)entries.set(name,routineParameters(routine));
     }
     for(const declaration of declarations()){
       if((declaration.type==='waffle_fn')===isFunction){
@@ -704,7 +705,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     for(const [module,unit] of Object.entries(externalRoutines)){
       if(!workspace.getTopBlocks(false).some(block=>block.type==='waffle_use'&&block.getFieldValue('name')===module)&&!loadingRoutines)continue;
       for(const [name,routine] of Object.entries(unit.routines??{})){
-        if(!!routine.body!==isFunction)entries.set(module+'.'+name,routineParameters(routine));
+        if(Boolean(routine.returnType||!routine.body)===isFunction)entries.set(module+'.'+name,routineParameters(routine));
       }
     }
     return entries;
@@ -737,7 +738,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     onImports(imports);
   }
   workspace.registerToolboxCategoryCallback('WAFFLE_ROUTINES',()=>{
-    const list=[block('proc'),block('fn',null,{result:0}),block('use')];
+    const list=[block('proc'),data.v3?{...block('fn'),extraState:{parameters:[],returnType:'integer'},next:{block:{type:'waffle_return_value',inputs:{value:slot(0)}}}}:block('fn',null,{result:0}),block('use'),...(data.v3?[block('return_value',null,{value:0})]:[])];
     for(const [isFunction,kind] of [[false,'waffle_call'],[true,'waffle_function_call']]){
       const name=data.routineNames(isFunction)[0];
       if(name)list.push({kind:'block',...routineCall(kind,name)});
@@ -1077,8 +1078,8 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       for(const name of script.imports??[])add('use:'+name,{type:'waffle_use',fields:{name}});
       for(const [name,r] of Object.entries(script.routines??{})){
         const next=r.body && encodeStack(r.body);
-        const signature={fields:{name},extraState:{parameters:routineParameters(r)}};
-        add('routine:'+name,r.body?{type:'waffle_proc',...signature,...(next?{next:{block:next}}:{})}:
+        const signature={fields:{name},extraState:{parameters:routineParameters(r),...(r.returnType?{returnType:r.returnType}:{})}};
+        add('routine:'+name,r.returnType?{type:'waffle_fn',...signature,...(next?{next:{block:next}}:{})}:r.body?{type:'waffle_proc',...signature,...(next?{next:{block:next}}:{})}:
           {type:'waffle_fn',...signature,inputs:{result:encodeValue(r.result)}});
       }
       for(const block of savedBlocks)upgradeBlock(block);
@@ -1122,7 +1123,8 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         inputs[key]=type==='number'?numericSlot(input,fallback,importsDuringLoad):encodeValue(input,fallback);
       };
       const stack = key=>{const block=encodeStack(data[key]??[]);if(block)inputs[key]={block};};
-      if(op==='init_properties')stack('body');
+      if(op==='return'&&Object.hasOwn(data,'value')){type='waffle_return_value';value('value',0);}
+      else if(op==='init_properties')stack('body');
       else if(op==='init_property'){
         if(data.name==='mode'){type='waffle_init_body';fields.mode=data.value;}
         else{
@@ -1220,6 +1222,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       else if(op==='let')result.push({op,name:field('name'),value:value('value',0)});
       else if (op==='wait') result.push({op,ticks:value('ticks',1)});
       else if (op==='wait_seconds') result.push({op,seconds:value('seconds',1)});
+      else if(op==='return_value')result.push({op:'return',value:value('value',0)});
       else if (controlTransfers.includes(op)) result.push({op});
       else if (op==='repeat') result.push({op,times:value('times',1),body:stack('body')});
       else if(op==='for_range')result.push({op,name:field('name'),first:value('first',1),last:value('last',10),step:value('step',1),body:stack('body')});
@@ -1284,7 +1287,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       if(['waffle_proc','waffle_fn'].includes(hat.type)){
         if(Object.hasOwn(routines,name))throw Error('Duplicate routine '+name);
         const signature=routineSignature(hat.parameters);
-        routines[name]=hat.type==='waffle_proc'?{...signature,body:decodeStack(hat.getNextBlock())}:
+        routines[name]=hat.returnType?{...signature,returnType:hat.getFieldValue('returnType'),body:decodeStack(hat.getNextBlock())}:hat.type==='waffle_proc'?{...signature,body:decodeStack(hat.getNextBlock())}:
           {...signature,result:readValue(hat.getInputTargetBlock('result'))};
         layout['routine:'+name]=[position.x,position.y];continue;
       }
@@ -1305,6 +1308,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     const savedConstants=defined.constants;
     const collections=(data.gameScript||data.module&&data.v3)?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
     const hasCollections=collections&&(Object.keys(collections.types).length||Object.keys(collections.arrays).length||Object.keys(collections.inventories).length||collections.game||collections.players);
+    if(data.v3){const recursive=new Set(recursiveRoutines({routines}));for(const hat of declarations())hat.setWarningText(recursive.has(hat.getFieldValue('name'))?'Recursive function: call depth is limited to 128.':null,'recursion');}
     return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
   }
   function editRoutine(id,name,parameters){

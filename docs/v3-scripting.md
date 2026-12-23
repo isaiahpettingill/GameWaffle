@@ -75,7 +75,7 @@ the existing compiler calls the same Rust handlers as V2.
   Module static keys use the same namespace as V2. Each suspended invocation
   saves its continuation PC, wake tick and typed procedure parameters, lexical locals, enum payloads and iterator counters with the engine
   save. Guest heaps and stacks are not saved.
-* Debugger: a cartridge carries a PC-to-authored WaffleScript file/line map, including inlined module procedures. The browser debugger steps real guest continuation states and supports breakpoints at these locations.
+* Debugger: a cartridge carries a PC-to-AssemblyScript file/line map, including inlined module procedures. Authored AssemblyScript text (including comments and blank lines) is retained in the project and used when it still describes the block tree; otherwise Studio regenerates it. The browser debugger steps real guest continuation states and supports breakpoints at these locations. Synchronous function calls execute atomically within the calling state.
 * The engine retains its existing event scheduler, physics, actor lifecycle,
   rendering and audio. V2 cartridges and the shared engine-command bridge
   still use the previous Runtime handlers.
@@ -107,14 +107,20 @@ not include it.
 
 V3 remains an experimental restricted language. Class instances are engine-owned
 records, not arbitrary AssemblyScript references. Instance procedures support
-the same control flow as other procedures; scalar-returning functions are
-still single expressions, and recursive calls are not supported. A class
+the same control flow as other procedures. Value functions have typed return
+values, stack locals, multiple statements, branches and loops. They can call
+other synchronous routines and recurse (including mutually recursive routines).
+The editor warns about recursion; depth is limited to 128 and synchronous code
+has a bounded instruction budget. Functions must return on every path and
+cannot wait. Recursive procedures must also be synchronous. Commands that
+require asset discovery or special resumable constructs stay in events or
+non-recursive procedures. A class
 receiver is a top-level inventory object, not an arbitrary heap reference.
 Shader chains accept up to 512 dynamic values, bounded by the existing shader
 uniform limits. The schema audit compiles executable command/reporter cases,
 but is not an exhaustive behavioral equivalence proof for every argument or
 asset. Compile-time property blocks remain in the existing engine compiler.
-Source mapping is to the stored WaffleScript, not optimized AS instructions.
+Source mapping is to authored AssemblyScript, not optimized WASM instructions. The legacy WaffleScript file still serves as an intermediate storage format.
 Unsupported blocks fail compilation. The authoring subset
 has i64, f64, boolean and string, with wrapping integer arithmetic. It does
 not expose the full AssemblyScript language. Treat V3 cartridges as

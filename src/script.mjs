@@ -1,3 +1,4 @@
+import {recursiveRoutines} from './v3/routines.mjs';
 import { actorReadings, Blocks, Events, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, Opcodes, messageInputs, entityQueries, entityQueryFor, cloneScopes, entityGroups, nextContactQuery, reporters, commandScopeError, collectionCommands, collectionQueries, roomTrackCommands, valueInput } from './schema.mjs';
 import {inventoryTypes,propertyAliases,propertyType,scalarTypes,validateCollections} from './collections.mjs';
 import {validResourceText} from './resource-tables.mjs';
@@ -97,7 +98,20 @@ export function conditionalBranches(block){
 const commands = {constant:10, load:11, store:12, calc:13, branch:14, jump:15, wait:16};
 const buttons = ['up','down','left','right','a','b','x','menu'];
 
+// V3 value functions execute in WASM. The legacy compiler only needs their
+// signature to build metadata/straight-line adapters; it must not inline them.
+export function legacyV3Unit(unit){
+  const recursive=new Set(recursiveRoutines(unit));
+  return {...unit,routines:Object.fromEntries(Object.entries(unit.routines??{}).map(([name,r])=>{
+    if(!r.returnType)return [name,recursive.has(name)&&r.body?{...r,body:[{op:'return'}]}:r];
+    if(!Object.hasOwn(defaults,r.returnType))throw Error('Invalid value function return type');
+    const {body,returnType,...signature}=r;
+    return [name,{...signature,result:defaults[returnType]}];
+  }))};
+}
 export function compileScript(script,modules={},trace,registry){
+  if(registry?.v3){script=legacyV3Unit(script);modules=Object.fromEntries(Object.entries(modules).map(([id,u])=>[id,legacyV3Unit(u)]));}
+  else if([script,...Object.values(modules)].some(u=>Object.values(u.routines??{}).some(r=>r.returnType)))throw Error('Multi-statement functions require V3');
   const routines=Object.entries(script.routines??{});
   validateScriptDefinition(script,modules,routines,registry);
   const context={
@@ -615,7 +629,7 @@ function compileEvents(script, sourceEvents, modules, trace, registry, {collecti
           locals.add(block.name);
           bindings.set(block.name,binding);
         }
-        else if (block.op==='return') flow.returns.push(jumpLater());
+        else if (block.op==='return') {if(Object.hasOwn(block,'value'))throw Error('Only a V3 value function returns a value');flow.returns.push(jumpLater());}
         else if (block.op==='break'||block.op==='continue') {
           if(!flow.loop)throw Error('Use '+block.op+' inside a loop');
           const targets=block.op==='break'?flow.loop.breaks:flow.loop.continues;

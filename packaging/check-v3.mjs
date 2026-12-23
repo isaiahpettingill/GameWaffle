@@ -18,7 +18,7 @@ assert.deepEqual(roundTrip.events,source.events);
 assert.deepEqual(roundTrip.imports,source.imports);
 const moduleSource=formatV3(module,'Scoring');
 assert.match(moduleSource,/export class Scoring/);
-assert.deepEqual(parseV3(moduleSource,{moduleName:'Scoring'}).routines.score.result,module.routines.score.result);
+assert.deepEqual(parseV3(moduleSource,{moduleName:'Scoring'}).routines.score.body[0].value,module.routines.score.result);
 assert.throws(()=>parseV3(moduleSource),/Create a module/);
 assert.throws(()=>parseV3('export class Different {}',{moduleName:'Scoring'}),/Create a module/);
 assert.deepEqual(parseV3('export class Scoring { field: i64; }',{moduleName:'Scoring'}).collections.types.Scoring.field,{type:'integer'});
@@ -98,3 +98,59 @@ const iterators={events:{tick:[{op:'for_entity',by:'players',body:[{op:'set',sco
 assert.deepEqual(parseV3(formatV3(iterators)).events,iterators.events);
 assert(WebAssembly.validate((await compileV3(iterators)).wasm));
 console.log('Module field and entity iterator source/compile checks passed.');
+
+// Typed value bodies use a real WASM stack, including mutual recursion.
+const recursiveSource=`function factorial(n: i64): i64 {
+  if (n <= 1) { return 1; }
+  let previous = factorial(n - 1);
+  return n * previous;
+}
+function even(n: i64): bool {
+  if (n == 0) { return true; }
+  return odd(n - 1);
+}
+function odd(n: i64): bool {
+  if (n == 0) { return false; }
+  return even(n - 1);
+}
+export function on_tick(): void {
+  gw.set_global("factorial", factorial(6));
+  gw.set_global_bool("even", even(12));
+}`;
+const recursiveUnit=parseV3(recursiveSource);
+const {formatScript,parseScript}=await import('../src/wafflescript.mjs');
+const {compileScript}=await import('../src/script.mjs');
+const stored=parseScript(formatScript(recursiveUnit));
+assert.equal(stored.routines.factorial.returnType,'integer');
+assert.equal(stored.routines.factorial.body.length,3);
+assert.doesNotThrow(()=>compileScript(stored,{},undefined,{v3:true}));
+const recursiveArtifact=await compileV3(stored,{owner:'game',engineBridge:true,registry:{v3:true}});
+assert.equal(recursiveArtifact.manifest.warnings.length,3);
+const rr=new V3Runtime({invoke(){throw Error('Unexpected host call');}});
+rr.register('rec',recursiveArtifact);rr.start('rec',1,'tick');rr.resume(0);
+assert.equal(rr.state.get(JSON.stringify(['global',0,'factorial','integer'])),720n);
+assert.equal(rr.state.get(JSON.stringify(['global',0,'even','boolean'])),true);
+for(const row of recursiveArtifact.manifest.events.tick.debug){
+  assert.equal(row.file,'scripts/game.as');assert.equal(row.text,formatV3(stored).split('\n')[row.line-1].trim());
+}
+assert.throws(()=>lowerV3(parseV3('function invalid(): i64 { gw.wait(1); return 1; }')),/cannot suspend/);
+assert.throws(()=>lowerV3(parseV3('function invalid(n: i64): i64 { if (n > 0) { return n; } }')),/every path/);
+console.log('V3 typed value functions, recursive warnings, mutual recursion, return-path validation and AssemblyScript source maps passed.');
+
+const proc=parseV3(`function countdown(n:i64):void {
+ if(n<=0){return;} gw.change_global("calls",1); countdown(n-1);
+} export function on_tick():void {countdown(5);}`);
+const procArtifact=await compileV3(proc);
+const pp=new V3Runtime({invoke(){}});pp.register('p',procArtifact);pp.start('p',1,'tick');pp.resume(0);
+assert.equal(pp.state.get(JSON.stringify(['global',0,'calls','integer'])),5n);
+const runaway=await compileV3(parseV3('function f(n:i64):i64 { return f(n+1); } export function on_tick():void {gw.set_global("x",f(0));}'));
+const limit=new V3Runtime({invoke(){}});limit.register('r',runaway);limit.start('r',1,'tick');
+assert.throws(()=>limit.resume(0),/unreachable/);
+const {encodeScriptSource,decodeScriptSource}=await import('../src/script-source.mjs');
+const authored='\n// Exact author formatting\nexport function on_tick(): void {\n  gw.set_global("x",  42);\n}';
+const authoredUnit=decodeScriptSource('scripts/game.ws',encodeScriptSource('scripts/game.ws',{...parseV3(authored),v3Source:authored}));
+const authoredMap=lowerV3(authoredUnit,{owner:'game'}).manifest.events.tick.debug;
+assert.deepEqual(authoredMap,[{file:'scripts/game.as',line:4,text:'gw.set_global("x",  42);',op:'set'}]);
+authoredUnit.events.tick[0].value=43;
+assert.match(lowerV3(authoredUnit,{owner:'game'}).manifest.events.tick.debug[0].text,/43/);
+console.log('Recursive procedures, runaway recursion limit, exact AS source preservation and stale-source rejection passed.');

@@ -377,8 +377,12 @@ impl<'a> Script<'a> {
         if param_types.iter().any(|kind| kind != "integer") {
             routine["paramTypes"] = json!(param_types);
         }
+        let return_type = if kind == "def" && self.input.eat(":") { Some(self.input.name(false)?) } else { None };
         self.line()?;
-        if kind == "def" {
+        if let Some(kind) = return_type {
+            routine["returnType"] = kind.into();
+            routine["body"] = self.body(0)?;
+        } else if kind == "def" {
             self.input.need("return")?;
             routine["result"] = self.value()?;
             self.line()?;
@@ -547,10 +551,9 @@ impl<'a> Script<'a> {
             }
             "return" | "break" | "continue" => {
                 self.input.cursor += 1;
-                if self.input.eat("(") {
-                    self.input.need(")")?;
-                }
+                if self.input.text()=="(" && self.next(1)==")" { self.input.cursor+=2; }
                 if !matches!(self.input.text(), "" | "\n" | "}") {
+                    if keyword == "return" { return Ok(json!({"op":"return","value":self.value()?})); }
                     return Err(self.input.error(format!("Use {keyword} without a value")));
                 }
                 Ok(json!({"op":keyword}))

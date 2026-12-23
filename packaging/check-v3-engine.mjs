@@ -14,7 +14,13 @@ const Item=parseV3(`export class Item {
     this.value += amount;
   }
   read(): i64 {
-    return this.value;
+    let value = this.value;
+    if (value < 0) { return 0; }
+    return value;
+  }
+  factorial(n: i64): i64 {
+    if (n <= 1) { return 1; }
+    return n * this.factorial(n - 1);
   }
 }`,{moduleName:'Item'});
 assert.deepEqual(parseV3(formatV3(Item,'Item'),{moduleName:'Item'}).routines,Item.routines);
@@ -51,6 +57,7 @@ const unit={imports:['Item'],routines:{finish:{params:['message','speed'],paramT
   {op:'set',scope:'global',name:'method_wait',value:1},
   {op:'call',name:'Item.add',args:['bag',2,7]},
   {op:'set',scope:'global',name:'instance_result',value:{call:'Item.read',args:['bag',1]}},
+  {op:'set',scope:'global',name:'recursive_result',value:{call:'Item.factorial',args:['bag',1,6]}},
 ],tick:[
   {op:'if',condition:{calc:'equal',left:{scope:'global',get:'method_wait'},right:1},body:[
     {op:'inventory_remove',inventory:'bag',index:1},
@@ -63,7 +70,7 @@ for(const event of Object.keys(program)){
   const e=artifact.manifest.events[event];
   assert.equal(e.debug.length,e.states);
   assert(e.debug.every(s=>s.line>0));
-  if(event==='init')assert(e.debug.some(s=>s.file===Item.sourcePath&&s.op==='wait'&&s.text.includes('wait')));
+  if(event==='init')assert(e.debug.some(s=>s.file===Item.sourcePath.replace('.ws','.as')&&s.op==='wait'&&s.text.includes('gw.wait')));
   program[event].v3={wasm:artifact.wasm,entry:e.entry,states:e.states,export:e.export,imports:artifact.manifest.imports,debug:e.debug};
 }
 const cart={name:'V3 engine integration',runtimeAbi:48,gameProgram:{},initialGlobals:{},collections,start:'test',atlas:[],atlases:[],audio:{},camera:{},

@@ -3,7 +3,7 @@
 use crate::{
     expression::variable_name,
     project::{Error, ProjectStore},
-    script::parse_script,
+    source::read_script,
 };
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -47,12 +47,8 @@ fn load(
             continue;
         }
         let path = format!("scripts/modules/{name}.ws");
-        let source = store
-            .read(&path)
-            .map_err(|error| format!("Cannot read {path}: {error}"))?;
-        let text = std::str::from_utf8(&source).map_err(|error| format!("{path}: {error}"))?;
-        #[allow(unused_mut)]
-        let mut unit = parse_script(text).map_err(|error| format!("{path}: {error}"))?;
+        let source = read_script(store,&path,None)?.ok_or_else(||format!("Cannot read {path}"))?;
+        let unit = source.debug_unit();
         if unit["events"]
             .as_object()
             .is_some_and(|events| !events.is_empty())
@@ -68,11 +64,6 @@ fn load(
         visiting.insert(name.into());
         load(&unit, store, modules, visiting, depth + 1)?;
         visiting.remove(name);
-        #[cfg(target_arch="wasm32")]
-        {
-            unit["source"] = text.into();
-            unit["sourcePath"] = path.into();
-        }
         modules.insert(name.into(), unit);
     }
     Ok(())

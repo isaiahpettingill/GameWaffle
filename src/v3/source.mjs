@@ -1,6 +1,7 @@
 // Restricted AssemblyScript text surface over the existing Blockly AST.
 // Class declarations are only emitted/accepted for an existing module file.
 import ts from 'typescript';
+import {formatScript} from '../wafflescript.mjs';
 import {commands,identifier,queries,scalar,scopeType,receiverParams,isInstanceMethod} from './api.mjs';
 const q=JSON.stringify;
 const typeFrom=Object.fromEntries(Object.entries(scalar).map(([a,b])=>[b,a]));
@@ -13,6 +14,7 @@ const nameCheck=name=>{if(!identifier(name))throw Error('Use an AssemblyScript i
 const qualified=name=>name.split('.').map(nameCheck).join('.');
 const queryName=name=>'query_'+name.replaceAll('.','__');
 const queryByName=Object.fromEntries(Object.keys(queries).map(name=>[queryName(name),name]));
+export const v3Locations=new WeakMap();
 const methodTypes=['integer','real','boolean','string'];
 export function formatV3(unit,moduleName=''){
   let instance=false;
@@ -67,7 +69,8 @@ export function formatV3(unit,moduleName=''){
       case 'apply_shaders':case 'apply_background_shaders':line='gw.'+b.op+'('+b.passes.map(pass=>'gw.shader('+[q(pass.shader),...Object.entries(pass.parameters??{}).map(([name,values])=>'gw.parameter('+[q(name),...values.map(e)].join(', ')+')')].join(', ')+')').join(', ')+');';break;
       case 'wait':line='gw.wait('+e(b.ticks)+');';break;
       case 'wait_seconds':line='gw.wait_seconds('+e(b.seconds)+');';break;
-      case 'return':case 'break':case 'continue':line=b.op+';';break;
+      case 'return':line='return'+(Object.hasOwn(b,'value')?' '+e(b.value):'')+';';break;
+      case 'break':case 'continue':line=b.op+';';break;
       case 'call':line=instance&&b.args[0]?.param===receiverParams[0]&&isSelf(b.args[1])&&isInstanceMethod(unit.routines?.[b.name])?'this.'+nameCheck(b.name)+'('+b.args.slice(2).map(e).join(', ')+');':qualified(b.name)+'('+b.args.map(e).join(', ')+');';break;
       case 'inventory_set':if(instance&&b.inventory===moduleName&&isSelf(b.index)){line='this.'+b.property+' = '+e(b.value)+';';break;}
         // Other inventory writes use the regular API.
@@ -100,7 +103,7 @@ export function formatV3(unit,moduleName=''){
       if(v?.calc&&['add','subtract','multiply','remainder','min','max','negate','abs'].includes(v.calc))return infer(v.left)==='real'||infer(v.right)==='real'?'real':'integer';
       return inferLiteral(v);
     };
-    const returnType=r.body?'void':scalar[infer(r.result)]??'i64';
+    const returnType=r.returnType?scalar[r.returnType]:r.body?'void':scalar[infer(r.result)]??'i64';
     const lead=moduleName?(instance?'  ':'  static '):'function ';
     lines.push(lead+nameCheck(name)+'('+args+'): '+returnType+' {\n'+(r.body?body(r.body,moduleName?2:1):'  '.repeat(moduleName?2:1)+'return '+expression(r.result)+';\n')+'  '.repeat(moduleName?1:0)+'}');
   }
@@ -185,6 +188,10 @@ export function parseV3(source,{moduleName='',original={}}={}){
   };
   const body=node=>scoped(ts.isBlock(node)?node.statements:[node]);
   function statement(node){
+    const block=statementInner(node);
+    v3Locations.set(block,{from:node.getStart(file),to:node.end});return block;
+  }
+  function statementInner(node){
     if(ts.isIfStatement(node))return {op:'if',condition:expression(node.expression),body:body(node.thenStatement),...(node.elseStatement?{otherwise:body(node.elseStatement)}:{})};
     if(ts.isWhileStatement(node))return {op:'while',condition:expression(node.expression),body:body(node.statement)};
     if(ts.isVariableStatement(node)){
@@ -228,7 +235,7 @@ export function parseV3(source,{moduleName='',original={}}={}){
       if(!d||node.initializer.declarations.length!==1||!ts.isIdentifier(d.name)||!d.initializer||!c||!ts.isBinaryExpression(c)||c.left.getText(file)!==d.name.text||c.operatorToken.kind!==ts.SyntaxKind.GreaterThanToken||c.right.getText(file)!=='0'||!i||!ts.isPostfixUnaryExpression(i)||i.operator!==ts.SyntaxKind.MinusMinusToken||i.operand.getText(file)!==d.name.text)return fail(node,'Use the Blockly repeat loop form');
       return {op:'repeat',times:expression(d.initializer),body:body(node.statement)};
     }
-    if(ts.isReturnStatement(node)&&!node.expression)return {op:'return'};
+    if(ts.isReturnStatement(node))return {op:'return',...(node.expression?{value:expression(node.expression)}:{})};
     if(ts.isBreakStatement(node)&&!node.label)return {op:'break'};
     if(ts.isContinueStatement(node)&&!node.label)return {op:'continue'};
     if(instance&&ts.isExpressionStatement(node)&&ts.isBinaryExpression(node.expression)){
@@ -276,9 +283,14 @@ export function parseV3(source,{moduleName='',original={}}={}){
     params=new Set(names);
     const resultType=node.type.getText(file);
     if(resultType==='void')unit.routines[name]={params:names,paramTypes,body:body(node.body)};
-    else if(typeFrom[resultType]&&node.body.statements.length===1&&ts.isReturnStatement(node.body.statements[0])&&node.body.statements[0].expression)
-      unit.routines[name]={params:names,paramTypes,result:expression(node.body.statements[0].expression)};
-    else fail(node,'Value functions must return one scalar expression');
+    else if(typeFrom[resultType]){
+      const rows=body(node.body);
+      // Preserve the compact legacy expression form on a round trip, but new
+      // value functions always retain their declared signature.
+      if(original.routines?.[name]?.result!==undefined&&rows.length===1&&rows[0].op==='return'&&JSON.stringify(rows[0].value)===JSON.stringify(original.routines[name].result))
+        unit.routines[name]={params:names,paramTypes,result:rows[0].value};
+      else unit.routines[name]={params:names,paramTypes,returnType:typeFrom[resultType],body:rows};
+    }else fail(node,'Specify a scalar return type');
     params=new Set();instance=false;
   }
   let foundClass=false;
@@ -332,4 +344,14 @@ export function parseV3(source,{moduleName='',original={}}={}){
     if(initial.length)unit.events[event]=[...initial,...(unit.events[event]??[])];
   }
   return unit;
+}
+
+export {recursiveRoutines} from './routines.mjs';
+
+// The saved source is editor metadata until the project format switches to AS.
+export function v3SourceFor(unit,moduleName=''){
+  if(typeof unit.v3Source==='string'){
+    try{const parsed=parseV3(unit.v3Source,{moduleName,original:unit});if(formatScript(parsed)===formatScript(unit))return unit.v3Source;}catch{}
+  }
+  return formatV3(unit,moduleName);
 }

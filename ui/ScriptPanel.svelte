@@ -4,7 +4,7 @@
   import { onMount,tick } from 'svelte';
   import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
   import {mountText,validateText} from './text-editor.js';
-  import {formatV3,parseV3} from '../src/v3/source.mjs';
+  import {v3SourceFor,parseV3} from '../src/v3/source.mjs';
   import Modal from './Modal.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
@@ -71,10 +71,11 @@
     // The existing semantic validator remains authoritative for Blocks and the
     // shared project save format.
     await validateText(formatScript(unit),selected,registry());
+    unit.v3Source=source;
     return unit;
   }
   function sourceFor(unit,view){
-    return view==='v3'?formatV3(unit,selected):unit.source??formatScript(unit);
+    return view==='v3'?v3SourceFor(unit,selected):unit.source??formatScript(unit);
   }
   function mountCurrent(source){
     return mountText(textHost,source,changed,selected,registry,{
@@ -88,7 +89,7 @@
       if(pendingSave)await pendingSave;
       const unit=mode==='blocks'?blockEditor.save():await validateCurrent(textEditor.source());
       if(mode!=='blocks')unit.layout=original?.layout;
-      if(mode==='blocks'&&original?.source&&formatScript(original)===formatScript(unit))unit.source=original.source;
+      if(mode==='blocks'&&original?.source&&formatScript(original)===formatScript(unit)){unit.source=original.source;unit.v3Source=original.v3Source;}
       const source=next==='blocks'?null:sourceFor(unit,next);
       original={...unit,source:mode==='text'?textEditor.source():unit.source??formatScript(unit)};
       textEditor?.dispose();textEditor=null;
@@ -159,7 +160,7 @@
       source=mode!=='blocks'?textEditor.source():null;
       const data=source!==null?await validateCurrent(source):blockEditor.save();
       if(source!==null){data.layout=original?.layout;data.source=mode==='v3'?formatScript(data):source;}
-      else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
+      else if(original?.source && formatScript(original)===formatScript(data)){data.source=original.source;data.v3Source=original.v3Source;}
       if(!await onBeforeSave())return false;
       const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
       if(!result.ok)throw Error((await result.json()).error);

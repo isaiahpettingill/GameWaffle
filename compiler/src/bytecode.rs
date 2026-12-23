@@ -1206,7 +1206,7 @@ impl<'a> Emitter<'a> {
                 "while" | "repeat" | "for_range" | "for_contact" | "for_entity" => {
                     self.loop_block(row, op, depth, flow)?
                 }
-                "return" => flow.returns.push(self.jump()),
+                "return" => { if row.get("value").is_some() {return Err("Only a V3 value function returns a value".into());} flow.returns.push(self.jump()); },
                 "break" | "continue" => {
                     let active = flow
                         .loops

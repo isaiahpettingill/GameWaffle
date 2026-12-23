@@ -111,17 +111,22 @@ fn decode(path: &str, bytes: &[u8]) -> Result<Source> {
     let (mut unit, text, layout) = if ext == Some("ws") {
         let text = std::str::from_utf8(bytes)?;
         let mut layout = None;
+        let mut assembly = None;
         let mut source = String::with_capacity(text.len());
         for line in text.split_inclusive('\n') {
             if let Some(data) = line.strip_prefix("#@layout ") {
                 if let Ok(value) = serde_json::from_str(data.trim_end_matches(['\r', '\n'])) {
                     layout = Some(value);
                 }
+            } else if let Some(data)=line.strip_prefix("#@assemblyscript ") {
+                if let Ok(text)=serde_json::from_str::<String>(data.trim_end_matches(['\r','\n'])) {
+                    if text.len()<=1_024_000 {assembly=Some(text);}
+                }
             } else {
                 source.push_str(line);
             }
         }
-        let unit = parse_script(&source).map_err(|error| {
+        let mut unit = parse_script(&source).map_err(|error| {
             let line = source
                 .encode_utf16()
                 .take(error.span.start)
@@ -130,6 +135,7 @@ fn decode(path: &str, bytes: &[u8]) -> Result<Source> {
                 + 1;
             format!("line {line}: {error}")
         })?;
+        if let Some(text)=assembly {unit["v3Source"]=text.into();}
         (unit, Some(source), layout)
     } else if ext == Some("json5") {
         let unit = json5::from_str(std::str::from_utf8(bytes)?)?;
@@ -162,7 +168,7 @@ fn decode(path: &str, bytes: &[u8]) -> Result<Source> {
 pub fn text_with_layout(source: &str, layout: Option<&Value>) -> Result<String> {
     let mut output: String = source
         .split_inclusive('\n')
-        .filter(|line| !line.starts_with("#@layout "))
+        .filter(|line| !line.starts_with("#@layout ") && !line.starts_with("#@assemblyscript "))
         .collect();
     if let Some(layout) =
         layout.filter(|value| value.as_object().is_some_and(|layout| !layout.is_empty()))

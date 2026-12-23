@@ -1332,7 +1332,15 @@ impl Editor {
                 } else {
                     script.default_path()
                 };
-                let persisted = text_with_layout(text, unit.get("layout"))?;
+                let mut persisted = text_with_layout(text, unit.get("layout"))?;
+                if project["scriptRuntime"]=="v3" {
+                    if let Some(source)=unit["v3Source"].as_str().filter(|s|s.len()<=1_024_000) {
+                        if !persisted.is_empty()&&!persisted.ends_with('\n'){persisted.push('\n');}
+                        persisted.push_str("#@assemblyscript ");
+                        persisted.push_str(&serde_json::to_string(source)?);
+                        persisted.push('\n');
+                    }
+                }
                 let mut changes = Changes::from([(file.clone(), Some(persisted.into_bytes()))]);
                 let module = if let ScriptPath::Module(id) = script {
                     Some(id)

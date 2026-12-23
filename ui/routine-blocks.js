@@ -125,11 +125,19 @@ export function registerRoutineBlocks(registry){
         for(let i=0;i<parameters.length;i+=3){
           const key='signature'+i/3,input=this.appendDummyInput(key);
           for(const param of parameters.slice(i,i+3))input.appendField(new ParameterChip(param));
-          if(isFunction)this.moveInputBefore(key,'result');
+          if(isFunction&&this.getInput('result'))this.moveInputBefore(key,'result');
         }
       };
-      this.saveExtraState=()=>({parameters:this.parameters});
-      this.loadExtraState=state=>this.updateSignature(state.parameters??[]);
+      this.saveExtraState=()=>({parameters:this.parameters,...(this.returnType?{returnType:this.getFieldValue('returnType')}: {})});
+      this.loadExtraState=state=>{
+        if(isFunction&&state.returnType){
+          this.returnType=state.returnType;
+          this.removeInput('result',true);
+          this.getInput('heading').appendField('returns').appendField(new Blockly.FieldDropdown(Object.keys(typedDefaults).map(t=>[t,t])),'returnType');
+          this.setFieldValue(state.returnType,'returnType');this.setNextStatement(true,'waffle');
+        }
+        this.updateSignature(state.parameters??[]);
+      };
       this.updateSignature([]);
     }};
   }

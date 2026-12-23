@@ -251,10 +251,22 @@ impl GameDeclarations {
         scope: Option<Scope>,
         static_owner: &str,
     ) -> Result<CompiledScript> {
+        let legacy_unit;
+        let legacy_modules;
+        let (legacy, linked) = if self.v3 {
+            legacy_unit = legacy_v3_unit(unit)?;
+            legacy_modules = modules.iter().map(|(name,unit)|Ok((name.clone(),legacy_v3_unit(unit)?))).collect::<Result<Object>>()?;
+            (&legacy_unit, &legacy_modules)
+        } else {
+            if std::iter::once(unit).chain(modules.values()).any(|unit| unit["routines"].as_object().is_some_and(|routines|routines.values().any(|r|!r["returnType"].is_null()))) {
+                return Err("Multi-statement functions require V3".into());
+            }
+            (unit, modules)
+        };
         #[allow(unused_mut)]
         let mut compiled = compile_for_project(
-            unit,
-            modules,
+            legacy,
+            linked,
             ScriptRegistry {
                 pixel_units: self.pixel_units,
                 scope,
@@ -294,6 +306,46 @@ impl GameDeclarations {
         }
         Ok(compiled)
     }
+}
+
+// V3 value-function bodies are compiled by AssemblyScript, not inlined
+// into legacy bytecode. Preserve only the scalar signature for metadata.
+fn legacy_v3_unit(unit: &Value) -> Result<Value> {
+    use std::collections::{BTreeSet, BTreeMap};
+    fn calls(value:&Value,out:&mut BTreeSet<String>) {
+        match value {
+            Value::Object(fields)=>{
+                if let Some(name)=value["call"].as_str().or_else(||if value["op"]=="call"{value["name"].as_str()}else{None}) {out.insert(name.into());}
+                for value in fields.values(){calls(value,out);}
+            }
+            Value::Array(values)=>for value in values{calls(value,out);},
+            _=>{}
+        }
+    }
+    fn reaches(current:&str,start:&str,graph:&BTreeMap<String,BTreeSet<String>>,seen:&mut BTreeSet<String>)->bool {
+        if !seen.insert(current.into()){return false;}
+        graph.get(current).is_some_and(|next|next.iter().any(|name|name==start||reaches(name,start,graph,seen)))
+    }
+    let graph:BTreeMap<String,BTreeSet<String>>=unit["routines"].as_object().into_iter().flatten().map(|(name,routine)|{
+        let mut edges=BTreeSet::new();calls(routine,&mut edges);(name.clone(),edges)
+    }).collect();
+    let mut output=unit.clone();
+    if let Some(routines)=output["routines"].as_object_mut() {
+        for (name,routine) in routines.iter_mut() {
+            if let Some(kind)=routine["returnType"].as_str() {
+                let value=match kind {
+                    "integer"=>serde_json::json!(0), "real"=>serde_json::json!({"real":0}),
+                    "boolean"=>serde_json::json!(false), "string"=>serde_json::json!(""),
+                    _=>return Err("Invalid value function return type".into()),
+                };
+                let fields=routine.as_object_mut().ok_or("Invalid routine")?;
+                fields.remove("body");fields.remove("returnType");fields.insert("result".into(),value);
+            }else if routine["body"].is_array()&&reaches(name,name,&graph,&mut BTreeSet::new()) {
+                routine["body"]=serde_json::json!([{"op":"return"}]);
+            }
+        }
+    }
+    Ok(output)
 }
 
 /// A class declaration belongs to exactly one module. The record graph is
