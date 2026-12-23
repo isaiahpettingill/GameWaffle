@@ -78,7 +78,7 @@ compiler tool directory; the player itself does not need Node. The standalone
 browser Studio includes a service-worker AssemblyScript compiler. It validates
 the draft in Rust, compiles missing event guests in the browser, and retries
 the transaction with the guest artifacts before committing the draft. No
-Node server is needed. The compiler bundle is lazy-loaded; the player does
+Node server is needed. The compiler is a separate module of the service worker; the player does
 not include it.
 
 V3 remains an experimental restricted language. Class instances are owned

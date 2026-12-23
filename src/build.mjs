@@ -64,10 +64,10 @@ if(process.argv.includes('--web-editor')||process.env.GAMEWAFFLE_BUILD_WEB_EDITO
     cp('web-studio/studio-sw.js',site+'/studio-sw.js'),
     cp('web-studio/database.js',site+'/database.js'),
   ]);
-  // Keep the compiler lazy-loaded in the service worker; the player never ships it.
+  // Bundle the compiler for the module service worker; the player never ships it.
   await build({configFile:false,base:'./',build:{target:'esnext',outDir:site,emptyOutDir:false,
     lib:{entry:'web-studio/v3-compiler.mjs',formats:['es'],fileName:()=> 'v3-compiler.js'},
-    rolldownOptions:{output:{inlineDynamicImports:true}}}});
+    rolldownOptions:{output:{codeSplitting:false}}}});
   execFileSync('cargo',['build','--locked','--manifest-path','studio/web/Cargo.toml','--release','--target','wasm32-unknown-unknown'],options);
   await mkdir(site+'/engine',{recursive:true});
   execFileSync('wasm-bindgen',['--target','web','--out-dir',site+'/engine','--out-name','studio',

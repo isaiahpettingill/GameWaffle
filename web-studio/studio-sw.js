@@ -1,5 +1,8 @@
 import init,{BrowserProject,read_project_archive,web_aot,v3_pending,v3_provide,v3_clear} from './engine/studio.js';
 import * as storage from './database.js';
+// Module service workers cannot use dynamic import(). The compiler is a
+// separate bundle but must be a static dependency of the worker.
+import {compileJob} from './v3-compiler.js';
 
 const scope=new URL(self.registration.scope);
 const maxUpload=128*1024*1024;
@@ -81,7 +84,6 @@ function compileDraft(run){
         return result;
       }
       result?.free?.();
-      const {compileJob}=await import('./v3-compiler.js');
       for(const [key,job] of jobs)v3_provide(key,await compileJob(job));
     }
     throw Error('AssemblyScript compiler did not finish the draft');
