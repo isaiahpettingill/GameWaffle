@@ -2,6 +2,8 @@
 // standalone browser Studio. No Node compiler subprocess is permitted.
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
+import {join,relative,sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {BrowserProject,initSync,v3_pending,v3_provide,v3_clear} from '../web-built/editor/engine/studio.js';
 import {Runtime,initSync as initRuntime} from '../web-built/runtime/runtime.js';
 import {decodeSave} from '../src/save.mjs';
@@ -10,8 +12,8 @@ const fixture=new URL('./fixtures/v3-studio/',import.meta.url);
 const files=[];
 for(const name of await readdir(fixture,{recursive:true,withFileTypes:true})){
   if(!name.isFile())continue;
-  const path=name.parentPath+'/'+name.name;
-  files.push([path.slice(decodeURIComponent(fixture.pathname).length),new Uint8Array(await readFile(path))]);
+  const path=join(name.parentPath,name.name);
+  files.push([relative(fileURLToPath(fixture),path).split(sep).join('/'),new Uint8Array(await readFile(path))]);
 }
 initSync({module:await readFile('web-built/editor/engine/studio_bg.wasm')});
 initRuntime({module:await readFile('web-built/runtime/runtime_bg.wasm')});
