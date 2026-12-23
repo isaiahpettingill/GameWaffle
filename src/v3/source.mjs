@@ -1,0 +1,199 @@
+// Restricted AssemblyScript text surface over the existing Blockly AST.
+// Class declarations are only emitted/accepted for an existing module file.
+import ts from 'typescript';
+import {commands,identifier,queries,scalar,scopeType} from './api.mjs';
+const q=JSON.stringify;
+const typeFrom=Object.fromEntries(Object.entries(scalar).map(([a,b])=>[b,a]));
+const symbol={add:'+',subtract:'-',multiply:'*',divide:'/',remainder:'%',equal:'==',not_equal:'!=',less:'<',less_equal:'<=',greater:'>',greater_equal:'>=',and:'&&',or:'||',bit_and:'&',bit_or:'|',bit_xor:'^',shift_left:'<<',shift_right:'>>'};
+const operation=Object.fromEntries(Object.entries(symbol).map(([a,b])=>[b,a]));
+const scopes=['local','local_real','local_bool','local_string','global','global_real','global_bool','global_string','flag','static','static_real','static_bool','static_string'];
+const eventName=event=>'on_'+event.replaceAll('_','_u_').replaceAll('.','_d_');
+const decodeEvent=name=>name.slice(3).replaceAll('_d_','.').replaceAll('_u_','_');
+const nameCheck=name=>{if(!identifier(name))throw Error('Use an AssemblyScript identifier: '+name);return name;};
+const qualified=name=>name.split('.').map(nameCheck).join('.');
+const queryName=name=>'query_'+name.replaceAll('.','__');
+const queryByName=Object.fromEntries(Object.keys(queries).map(name=>[queryName(name),name]));
+const methodTypes=['integer','real','boolean','string'];
+export function formatV3(unit,moduleName=''){
+  const expression=v=>{
+    if(v===null)return 'null';
+    if(typeof v!=='object')return q(v);
+    if(v.real!==undefined)return 'f64('+v.real+')';
+    if(v.get!=null)return 'gw.get_'+v.scope+'('+q(v.get)+')';
+    if(v.param)return nameCheck(v.param);
+    if(v.constant!=null)return nameCheck(v.constant);
+    if(v.actor)return 'gw.actor_'+nameCheck(v.actor)+'()';
+    for(const k of ['button','action','pressed','released','text'])if(v[k]!=null)return 'gw.'+k+'('+q(v[k])+')';
+    if(v.call)return (Object.hasOwn(queries,v.call)?'gw.'+queryName(v.call):qualified(v.call))+'('+v.args.map(expression).join(', ')+')';
+    if(v.calc==='not'||v.calc==='bit_not'||v.calc==='negate')return '('+({not:'!',bit_not:'~',negate:'-'}[v.calc])+expression(v.left)+')';
+    if(symbol[v.calc])return '('+expression(v.left)+' '+symbol[v.calc]+' '+expression(v.right)+')';
+    if(v.calc==='integer_divide')return 'gw.integer_divide('+expression(v.left)+', '+expression(v.right)+')';
+    throw Error('This block is not yet available in V3 text: '+q(v));
+  };
+  let count=0;
+  const body=(rows,level)=>rows.map(b=>{
+    const pad='  '.repeat(level),e=expression;
+    const block=rows=>'{\n'+body(rows,level+1)+pad+'}';
+    let line;
+    switch(b.op){
+      case 'init_properties': return pad+'// Compile-time initial properties are edited in Blocks.\n';
+      case 'set': line='gw.set_'+b.scope+'('+q(b.name)+', '+e(b.value)+');';break;
+      case 'change': line='gw.change_'+b.scope+'('+q(b.name)+', '+e(b.value)+');';break;
+      case 'if': line='if ('+e(b.condition)+') '+block(b.body)+(b.otherwise?' else '+block(b.otherwise):'');break;
+      case 'while': line='while ('+e(b.condition)+') '+block(b.body);break;
+      case 'repeat': {const id='repeat_'+count++;line='for (let '+id+': i64 = '+e(b.times)+'; '+id+' > 0; '+id+'--) '+block(b.body);break;}
+      case 'wait':line='gw.wait('+e(b.ticks)+');';break;
+      case 'wait_seconds':line='gw.wait_seconds('+e(b.seconds)+');';break;
+      case 'return':case 'break':case 'continue':line=b.op+';';break;
+      case 'call':line=qualified(b.name)+'('+b.args.map(e).join(', ')+');';break;
+      default:{
+        const spec=commands[b.op];if(!spec)throw Error('This block is not yet available in V3 text: '+b.op);
+        line='gw.'+b.op+'('+spec.map(f=>e(Object.hasOwn(b,f.key)?b[f.key]:f.defaultValue)).join(', ')+');';
+      }
+    }
+    return pad+line+'\n';
+  }).join('');
+  const lines=['import * as gw from "gamewaffle";'];
+  for(const name of unit.imports??[])lines.push('import { '+nameCheck(name)+' } from "./'+name+'";');
+  for(const [name,value] of Object.entries(unit.constants??{}))lines.push('const '+nameCheck(name)+' = '+expression(value)+';');
+  if(moduleName)lines.push('export class '+nameCheck(moduleName)+' {');
+  for(const [name,r] of Object.entries(unit.routines??{})){
+    const args=r.params.map((p,i)=>nameCheck(p)+': '+scalar[r.paramTypes?.[i]??'integer']).join(', ');
+    // Functions require a scalar return type; a contextual cast, when needed,
+    // can be supplied in text. Blockly historically infers return types.
+    const returnType=r.body?'void':scalar[inferLiteral(r.result)]??'i64';
+    const lead=moduleName?'  static ':'function ';
+    lines.push(lead+nameCheck(name)+'('+args+'): '+returnType+' {\n'+(r.body?body(r.body,moduleName?2:1):'  '.repeat(moduleName?2:1)+'return '+expression(r.result)+';\n')+'  '.repeat(moduleName?1:0)+'}');
+  }
+  if(moduleName)lines.push('}');
+  else for(const [event,rows] of Object.entries(unit.events??{}))lines.push('export function '+eventName(event)+'(): void {\n'+body(rows,1)+'}');
+  return lines.join('\n\n')+'\n';
+}
+function inferLiteral(v){
+  if(typeof v==='boolean')return 'boolean';if(typeof v==='string')return 'string';if(v?.real!==undefined)return 'real';
+  if(v?.get!=null)return scopeType(v.scope);if(v?.actor)return queries['actor.'+v.actor]?.type;
+  if(v?.call)return queries[v.call]?.type;
+  if(['equal','not_equal','less','less_equal','greater','greater_equal','and','or','not'].includes(v?.calc))return 'boolean';
+  return 'integer';
+}
+
+export function parseV3(source,{moduleName='',original={}}={}){
+  if(typeof source!=='string'||source.length>256_000)throw Error('V3 script is too large');
+  const file=ts.createSourceFile('script.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  if(file.parseDiagnostics.length){const d=file.parseDiagnostics[0];throw Object.assign(Error(ts.flattenDiagnosticMessageText(d.messageText,'\n')),{from:d.start,to:d.start+d.length});}
+  const fail=(node,message)=>{throw Object.assign(Error(message),{from:node.getStart(file),to:node.end});};
+  const unit={...original,events:{},routines:{},constants:{},imports:[]};delete unit.source;
+  let params=new Set();
+  const callee=node=>{
+    if(ts.isIdentifier(node))return node.text;
+    if(ts.isPropertyAccessExpression(node)&&ts.isIdentifier(node.expression))return node.expression.text+'.'+node.name.text;
+    return fail(node,'Use a named GameWaffle or module function');
+  };
+  const string=node=>ts.isStringLiteral(node)?node.text:fail(node,'Use a literal name');
+  const args=node=>node.arguments.map(expression);
+  function expression(node){
+    if(ts.isParenthesizedExpression(node))return expression(node.expression);
+    if(ts.isNumericLiteral(node)){const n=Number(node.text);if(!Number.isSafeInteger(n))return fail(node,'Use f64(...) for real literals');return n;}
+    if(ts.isStringLiteral(node))return node.text;
+    if(node.kind===ts.SyntaxKind.TrueKeyword||node.kind===ts.SyntaxKind.FalseKeyword)return node.kind===ts.SyntaxKind.TrueKeyword;
+    if(node.kind===ts.SyntaxKind.NullKeyword)return null;
+    if(ts.isIdentifier(node))return params.has(node.text)?{param:node.text}:{constant:node.text};
+    if(ts.isPrefixUnaryExpression(node)){
+      const op={ [ts.SyntaxKind.ExclamationToken]:'not',[ts.SyntaxKind.MinusToken]:'negate',[ts.SyntaxKind.TildeToken]:'bit_not'}[node.operator];
+      if(!op)return fail(node,'Unsupported unary operator');
+      const left=expression(node.operand);return op==='negate'&&typeof left==='number'?-left:{calc:op,left};
+    }
+    if(ts.isBinaryExpression(node)){
+      const calc=operation[node.operatorToken.getText(file)];if(!calc)return fail(node,'Unsupported expression operator');
+      return {calc,left:expression(node.left),right:expression(node.right)};
+    }
+    if(ts.isCallExpression(node)){
+      const name=callee(node.expression);
+      if(name==='f64'&&node.arguments.length===1){const argument=node.arguments[0],raw=argument.getText(file);if(/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)&&Number.isFinite(Number(raw)))return {real:Number(raw)};}
+      const a=args(node);
+      if(name.startsWith('gw.')){
+        const key=name.slice(3);
+        if(key.startsWith('get_')&&scopes.includes(key.slice(4))&&a.length===1)return {scope:key.slice(4),get:string(node.arguments[0])};
+        if(key.startsWith('actor_')&&queries['actor.'+key.slice(6)]&&!a.length)return {actor:key.slice(6)};
+        if(['button','action','pressed','released','text'].includes(key)&&a.length===1)return {[key]:string(node.arguments[0])};
+        if(queryByName[key])return {call:queryByName[key],args:a};
+        if(key==='integer_divide'&&a.length===2)return {calc:'integer_divide',left:a[0],right:a[1]};
+        return fail(node,'Unknown value API '+name);
+      }
+      return {call:name,args:a};
+    }
+    return fail(node,'Use literals, state fields, operators, or named functions');
+  }
+  const body=node=>ts.isBlock(node)?node.statements.map(statement):[statement(node)];
+  function statement(node){
+    if(ts.isIfStatement(node))return {op:'if',condition:expression(node.expression),body:body(node.thenStatement),...(node.elseStatement?{otherwise:body(node.elseStatement)}:{})};
+    if(ts.isWhileStatement(node))return {op:'while',condition:expression(node.expression),body:body(node.statement)};
+    if(ts.isForStatement(node)){
+      const d=node.initializer?.declarations?.[0],c=node.condition,i=node.incrementor;
+      if(!d||node.initializer.declarations.length!==1||!ts.isIdentifier(d.name)||!d.initializer||!c||!ts.isBinaryExpression(c)||c.left.getText(file)!==d.name.text||c.operatorToken.kind!==ts.SyntaxKind.GreaterThanToken||c.right.getText(file)!=='0'||!i||!ts.isPostfixUnaryExpression(i)||i.operator!==ts.SyntaxKind.MinusMinusToken||i.operand.getText(file)!==d.name.text)return fail(node,'Use the Blockly repeat loop form');
+      return {op:'repeat',times:expression(d.initializer),body:body(node.statement)};
+    }
+    if(ts.isReturnStatement(node)&&!node.expression)return {op:'return'};
+    if(ts.isBreakStatement(node)&&!node.label)return {op:'break'};
+    if(ts.isContinueStatement(node)&&!node.label)return {op:'continue'};
+    if(ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)){
+      const call=node.expression,name=callee(call.expression),a=args(call);
+      if(!name.startsWith('gw.'))return {op:'call',name,args:a};
+      const key=name.slice(3);
+      for(const op of ['set','change'])if(key.startsWith(op+'_')&&scopes.includes(key.slice(op.length+1))&&a.length===2)return {op,scope:key.slice(op.length+1),name:string(call.arguments[0]),value:a[1]};
+      if(key==='wait'&&a.length===1)return {op:key,ticks:a[0]};
+      if(key==='wait_seconds'&&a.length===1)return {op:key,seconds:a[0]};
+      const spec=commands[key];
+      if(spec&&a.length===spec.length)return {op:key,...Object.fromEntries(spec.map((f,i)=>[f.key,a[i]]))};
+      return fail(node,'Unknown command or incorrect arguments: '+name);
+    }
+    return fail(node,'Use Blockly-compatible instructions; persistent values belong to the state API');
+  }
+  function routine(node,name){
+    if(!node.body||!node.type||node.typeParameters?.length)fail(node,'Specify a scalar or void return type');
+    const names=node.parameters.map(p=>{if(!ts.isIdentifier(p.name)||!methodTypes.includes(typeFrom[p.type?.getText(file)])||p.initializer||p.dotDotDotToken)fail(p,'Use a named scalar parameter');return p.name.text;});
+    if(new Set(names).size!==names.length)fail(node,'Duplicate parameter');
+    params=new Set(names);const paramTypes=node.parameters.map(p=>typeFrom[p.type.getText(file)]);
+    const resultType=node.type.getText(file);
+    if(resultType==='void')unit.routines[name]={params:names,paramTypes,body:body(node.body)};
+    else if(typeFrom[resultType]&&node.body.statements.length===1&&ts.isReturnStatement(node.body.statements[0])&&node.body.statements[0].expression)
+      unit.routines[name]={params:names,paramTypes,result:expression(node.body.statements[0].expression)};
+    else fail(node,'Value functions must return one scalar expression');
+    params=new Set();
+  }
+  let foundClass=false;
+  for(const node of file.statements){
+    if(ts.isImportDeclaration(node)){
+      const path=string(node.moduleSpecifier);
+      if(path==='gamewaffle')continue;
+      if(!path.startsWith('./')||!identifier(path.slice(2)))fail(node,'Import a Studio module');
+      unit.imports.push(path.slice(2));continue;
+    }
+    if(ts.isClassDeclaration(node)){
+      if(!moduleName||foundClass||node.name?.text!==moduleName||node.heritageClauses?.length||node.typeParameters?.length)fail(node,'Create a module in Studio before defining its single class');
+      foundClass=true;
+      for(const m of node.members){
+        if(!ts.isMethodDeclaration(m)||!ts.isIdentifier(m.name)||!m.modifiers?.some(m=>m.kind===ts.SyntaxKind.StaticKeyword))fail(m,'Module classes contain static functions and procedures; use typed state fields for persistent data');
+        routine(m,m.name.text);
+      }
+    }else if(ts.isFunctionDeclaration(node)){
+      if(moduleName)fail(node,'Put routines inside the module class');
+      const name=node.name?.text;
+      if(!name)fail(node,'Name the function');
+      if(name.startsWith('on_')){
+        if(node.parameters.length||node.type?.getText(file)!=='void'||!node.body)fail(node,'Events have no parameters and return void');
+        const event=decodeEvent(name);if(Object.hasOwn(unit.events,event))fail(node,'Duplicate event');
+        unit.events[event]=body(node.body);
+      }else routine(node,name);
+    }else if(ts.isVariableStatement(node)&&(node.declarationList.flags&ts.NodeFlags.Const)){
+      for(const d of node.declarationList.declarations){if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'Use a named constant');const v=expression(d.initializer);if(v===null||typeof v==='object'&&!Object.hasOwn(v,'real'))fail(d,'Use a scalar literal');unit.constants[d.name.text]=v;}
+    }else fail(node,'Only imports, constants, event functions and Studio module classes are allowed');
+  }
+  if(moduleName&&!foundClass)fail(file,'The Studio module requires its class');
+  // Initial properties are not execution code. Preserve them while round-tripping.
+  for(const [event,rows] of Object.entries(original.events??{})){
+    const initial=rows.filter(b=>b.op==='init_properties');
+    if(initial.length)unit.events[event]=[...initial,...(unit.events[event]??[])];
+  }
+  return unit;
+}

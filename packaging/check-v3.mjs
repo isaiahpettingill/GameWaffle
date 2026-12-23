@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import {compileV3,lowerV3} from '../src/v3/compiler.mjs';
+import {V3Runtime} from '../src/v3/runtime.mjs';
+import {formatV3,parseV3} from '../src/v3/source.mjs';
+
+const module={routines:{score:{params:['n'],result:{calc:'multiply',left:{param:'n'},right:2}}}};
+const source={
+  imports:['Scoring'],
+  events:{tick:[{op:'repeat',times:3,body:[
+    {op:'change',scope:'local',name:'score',value:{call:'Scoring.score',args:[2]}},
+    {op:'wait',ticks:2}
+  ]},{op:'velocity',x:{real:1.25},y:0},{op:'set',scope:'global_string',name:'message',value:'Ready!'}],
+  a:[{op:'wait',ticks:4}]}
+};
+const edit=formatV3(source);
+const roundTrip=parseV3(edit);
+assert.deepEqual(roundTrip.events,source.events);
+assert.deepEqual(roundTrip.imports,source.imports);
+const moduleSource=formatV3(module,'Scoring');
+assert.match(moduleSource,/export class Scoring/);
+assert.deepEqual(parseV3(moduleSource,{moduleName:'Scoring'}).routines.score.result,module.routines.score.result);
+assert.throws(()=>parseV3(moduleSource),/Create a module/);
+assert.throws(()=>parseV3('export class Different {}',{moduleName:'Scoring'}),/Create a module/);
+assert.throws(()=>parseV3('export class Scoring { field: i64; }',{moduleName:'Scoring'}),/static functions/);
+assert.throws(()=>parseV3('export function on_tick(): void { new Foo(); }'),/Blockly-compatible/);
+assert.throws(()=>lowerV3({events:{tick:[{op:'unknown'}]}}),/Unsupported V3 block/);
+const artifact=await compileV3(roundTrip,{modules:{Scoring:module}});
+assert(WebAssembly.validate(artifact.wasm));
+const logs=[];
+const make=()=>{const r=new V3Runtime({invoke(...args){logs.push(args);}});r.register('game',artifact);return r;};
+const r=make();r.start('game',1,'tick');r.start('game',2,'tick');r.start('game',1,'a');
+r.resume(0);assert.equal(r.frames.size,3);
+const saved=JSON.parse(JSON.stringify(r.save()));
+const restored=make();restored.restore(saved);
+for(let tick=1;tick<=8;tick++)restored.resume(tick);
+assert.equal(restored.frames.size,0);
+assert.deepEqual(logs,[['command.velocity',[1.25,0],1,'tick'],['command.velocity',[1.25,0],2,'tick']]);
+assert.equal(restored.state.get(JSON.stringify(['local',1,'score','integer'])),12n);
+assert.equal(restored.state.get(JSON.stringify(['local',2,'score','integer'])),12n);
+assert.equal(restored.state.get(JSON.stringify(['global',0,'message','string'])),'Ready!');
+assert.deepEqual(restored.save(),JSON.parse(JSON.stringify(restored.save())));
+const hostile=structuredClone(saved);hostile.frames[0][1].pc=9999;assert.throws(()=>make().restore(hostile),/Invalid continuation/);
+const endless=await compileV3({events:{tick:[{op:'while',condition:true,body:[{op:'change',scope:'local',name:'n',value:1}]}]}});
+const budgeted=new V3Runtime({invoke(){throw Error('unexpected host call');}});
+budgeted.register('loop',endless);budgeted.start('loop',1,'tick');budgeted.start('loop',2,'tick');
+budgeted.resume(0,8);assert.equal(budgeted.state.get(JSON.stringify(['local',1,'n','integer'])),4n);
+assert.equal(budgeted.state.has(JSON.stringify(['local',2,'n','integer'])),false);
+budgeted.resume(1,8);assert.equal(budgeted.state.get(JSON.stringify(['local',2,'n','integer'])),4n);
+console.log('V3 checks passed: AssemblyScript compilation, Blockly round trip, class gate, host calls, waits, save/restore, scalar state and global execution budget.');

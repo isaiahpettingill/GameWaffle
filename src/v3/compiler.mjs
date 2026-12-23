@@ -1,0 +1,160 @@
+// Lower Blockly's typed event model into resumable AssemblyScript functions.
+// Every suspension point has an explicit PC. No guest heap or call stack is
+// part of the save format; only the host-owned typed slots are persistent.
+import { commands, queries, scalar, scopeType } from './api.mjs';
+const binary={add:'+',subtract:'-',multiply:'*',divide:'/',integer_divide:'/',remainder:'%',equal:'==',not_equal:'!=',less:'<',less_equal:'<=',greater:'>',greater_equal:'>=',and:'&&',or:'||',bit_and:'&',bit_or:'|',bit_xor:'^',shift_left:'<<',shift_right:'>>'};
+const quote=JSON.stringify;
+const localScope = scope=>scope==='local'||scope.startsWith('local_');
+const isNumeric = type=>type==='integer'||type==='real';
+const defaultValue = type=>type==='string'?'':type==='boolean'?false:type==='real'?{real:0}:0;
+
+export function lowerV3(unit,{modules={},owner='script'}={}){
+  const imports=new Map(), functions=[], events={}, active=new Set();
+  let script=unit, scriptOwner=owner, serial=0, bind=new Map();
+  function external(name,types,result='void'){
+    if(types.some(t=>!scalar[t])||(result!=='void'&&!scalar[result]))throw Error('Unsupported API signature: '+name);
+    const key=JSON.stringify([name,types,result]);
+    if(!imports.has(key))imports.set(key,{id:'api_'+imports.size,name,types,result});
+    return imports.get(key).id;
+  }
+  function invoke(name,args,result='void'){
+    return {type:result,code:external(name,args.map(a=>a.type),result)+'('+args.map(a=>a.code).join(', ')+')'};
+  }
+  function convert(v,type){
+    if(type==='value'||type===undefined||type===v.type)return v;
+    if(type==='real'&&v.type==='integer')return {type,code:'f64('+v.code+')'};
+    if(type==='boolean'&&isNumeric(v.type))return {type,code:'('+v.code+' != 0)'};
+    throw Error('Expected '+type+', got '+v.type);
+  }
+  const literal=(type,code)=>({type,code});
+  const text=s=>literal('string',quote(s));
+  function key(scope,name){
+    if(typeof name!=='string'||name.length>64||!name.length)throw Error('Invalid state slot');
+    return scope.startsWith('static')?scriptOwner+':'+name:name;
+  }
+  const stateGet=(scope,name)=>invoke('state.get.'+(localScope(scope)?'local':scope.startsWith('static')?'static':scope==='flag'?'flag':'global'),[text(key(scope,name))],scopeType(scope));
+  const stateSet=(scope,name,v)=>invoke('state.set.'+(localScope(scope)?'local':scope.startsWith('static')?'static':scope==='flag'?'flag':'global'),[text(key(scope,name)),convert(v,scopeType(scope))]).code+';';
+  const tempGet=name=>invoke('frame.get',[text(name)],'integer');
+  const tempSet=(name,v)=>invoke('frame.set',[text(name),convert(v,'integer')]).code+';';
+  function routine(name,args){
+    const parts=name.split('.');
+    const target=parts.length===2?modules[parts[0]]:script;
+    if(parts.length>2||!target||(parts.length===2&&!script.imports?.includes(parts[0])))throw Error('Import module for '+name);
+    const r=target.routines?.[parts.at(-1)];
+    if(!r||args.length!==r.params.length)throw Error('Invalid routine call '+name);
+    if(active.has(r))throw Error('Recursive routines are not supported in V3');
+    return {r,target,id:parts.length===2?'module:'+parts[0]:scriptOwner,args:args.map((v,i)=>convert(v,r.paramTypes?.[i]??'integer'))};
+  }
+  function inRoutine(call,fn){
+    const previous=[script,scriptOwner,bind];
+    active.add(call.r);script=call.target;scriptOwner=call.id;bind=new Map(call.r.params.map((name,i)=>[name,call.args[i]]));
+    try{return fn(call.r);}finally{[script,scriptOwner,bind]=previous;active.delete(call.r);}
+  }
+  function expression(v){
+    if(typeof v==='string')return text(v);
+    if(typeof v==='boolean')return literal('boolean',String(v));
+    if(typeof v==='number'&&Number.isSafeInteger(v))return literal('integer','i64('+v+')');
+    if(v&&typeof v==='object'&&Number.isFinite(v.real))return literal('real','f64('+v.real+')');
+    if(!v||typeof v!=='object')throw Error('Unsupported V3 expression');
+    if(v.get!=null)return stateGet(v.scope,v.get);
+    if(v.param)return bind.get(v.param)??(()=>{throw Error('Unknown parameter '+v.param)})();
+    if(v.constant!=null){if(!Object.hasOwn(script.constants??{},v.constant))throw Error('Unknown constant '+v.constant);return expression(script.constants[v.constant]);}
+    if(v.actor){const q=queries['actor.'+v.actor];if(!q)throw Error('Unknown actor reading');return invoke('actor.'+v.actor,[],q.type);}
+    for(const k of ['button','action','pressed','released'])if(v[k])return invoke(k,[text(v[k])],'boolean');
+    if(v.text!=null)return invoke('text.lookup',[text(v.text)],'string');
+    if(v.call){
+      const args=v.args.map(expression),q=queries[v.call];
+      if(q){if(args.length!==q.args.length)throw Error('Incorrect query argument count: '+v.call);return invoke(v.call,args.map((a,i)=>convert(a,q.args[i])),q.type);}
+      const call=routine(v.call,args);
+      if(call.r.body)throw Error('Procedure cannot return a value');
+      // Pure functions are compiled to actual AssemblyScript functions. Explicit
+      // parameters prevent argument duplication and preserve evaluation order.
+      const name='routine_'+serial++;
+      const parameters=call.args.map((a,i)=>literal(a.type,'p'+i));
+      const result=inRoutine({...call,args:parameters},r=>expression(r.result));
+      functions.push('function '+name+'('+parameters.map((p,i)=>p.code+': '+scalar[p.type]).join(', ')+'): '+scalar[result.type]+' { return '+result.code+'; }');
+      return literal(result.type,name+'('+call.args.map(a=>a.code).join(', ')+')');
+    }
+    if(v.calc){
+      let a=expression(v.left);
+      if(v.calc==='not')return literal('boolean','!('+convert(a,'boolean').code+')');
+      if(v.calc==='bit_not')return literal('integer','~('+convert(a,'integer').code+')');
+      if(v.calc==='negate')return literal(a.type,'-('+a.code+')');
+      if(v.calc==='to_real')return convert(a,'real');
+      if(v.calc==='to_integer')return literal('integer','i64('+a.code+')');
+      const op=binary[v.calc];
+      if(!op)throw Error('Unsupported V3 math '+v.calc);
+      let b=expression(v.right);
+      if(['and','or'].includes(v.calc)){a=convert(a,'boolean');b=convert(b,'boolean');}
+      else if(a.type!==b.type&&isNumeric(a.type)&&isNumeric(b.type)){a=convert(a,'real');b=convert(b,'real');}
+      if(a.type!==b.type)throw Error('Operands have different types');
+      const result=['equal','not_equal','less','less_equal','greater','greater_equal','and','or'].includes(v.calc)?'boolean':a.type;
+      if(v.calc==='divide'||v.calc==='integer_divide')return invoke('math.'+v.calc,[a,b],result);
+      return literal(result,'('+a.code+' '+op+' '+b.code+')');
+    }
+    throw Error('Unsupported V3 expression '+JSON.stringify(v));
+  }
+  for(const [event,rows] of Object.entries(unit.events??{})){
+    const cases=[];
+    const add=code=>{if(cases.length>=4096)throw Error('V3 event exceeds 4096 states');cases.push(code);return cases.length-1;};
+    const go=n=>'pc = '+n+'; break;';
+    function sequence(rows,next,loop){
+      for(let i=rows.length-1;i>=0;i--){
+        const b=rows[i];
+        if(b.op==='init_properties'){continue;} // Engine metadata, not a guest event.
+        if(b.op==='if'){
+          const yes=sequence(b.body,next,loop),no=sequence(b.otherwise??[],next,loop);
+          next=add('pc = '+convert(expression(b.condition),'boolean').code+' ? '+yes+' : '+no+'; break;');
+        }else if(b.op==='while'){
+          const test=add('');
+          const body=sequence(b.body,test,{exit:next,again:test});
+          cases[test]='pc = '+convert(expression(b.condition),'boolean').code+' ? '+body+' : '+next+'; break;';
+          next=test;
+        }else if(b.op==='repeat'){
+          const slot='repeat_'+serial++,test=add(''),dec=add('');
+          const body=sequence(b.body,dec,{exit:next,again:dec});
+          cases[test]='pc = '+tempGet(slot).code+' > 0 ? '+body+' : '+next+'; break;';
+          cases[dec]=tempSet(slot,literal('integer',tempGet(slot).code+' - 1'))+go(test);
+          next=add(tempSet(slot,expression(b.times))+go(test));
+        }else if(b.op==='break'||b.op==='continue'){
+          if(!loop)throw Error(b.op+' must be in a loop');
+          next=add(go(b.op==='break'?loop.exit:loop.again));
+        }else if(b.op==='return')next=add('return -1;');
+        else if(b.op==='wait'||b.op==='wait_seconds'){
+          const arg=expression(b.op==='wait'?b.ticks:b.seconds);
+          const ticks=b.op==='wait'?convert(arg,'integer'):literal('integer','i64(Math.ceil('+convert(arg,'real').code+' * 60.0))');
+          const resume=next===-1?add('return -1;'):next;
+          next=add(invoke('sleep',[ticks]).code+'; return '+resume+';');
+        }else if(b.op==='set'||b.op==='change'){
+          const v=b.op==='set'?expression(b.value):expression({calc:'add',left:{get:b.name,scope:b.scope},right:b.value});
+          next=add(stateSet(b.scope,b.name,v)+go(next));
+        }else if(b.op==='call'){
+          const call=routine(b.name,b.args.map(expression));
+          if(!call.r.body)throw Error('Expected a procedure');
+          if(call.args.length)throw Error('V3 resumable procedures currently require zero parameters');
+          next=inRoutine(call,r=>sequence(r.body,next,loop));
+        }else {
+          const spec=commands[b.op];
+          if(!spec)throw Error('Unsupported V3 block '+b.op);
+          const args=spec.map(f=>convert(expression(Object.hasOwn(b,f.key)&&b[f.key]!=null?b[f.key]:f.defaultValue??defaultValue(f.type)),f.type));
+          next=add(invoke('command.'+b.op,args).code+'; '+go(next));
+        }
+      }
+      return next;
+    }
+    const entry=sequence(rows,-1,null);
+    const name='event_'+Object.keys(events).length;
+    events[event]={export:name,entry,states:cases.length};
+    functions.push('export function '+name+'(pc: i32, budget: i32): i32 {\n  while (budget-- > 0 && pc >= 0) {\n    consumed++;\n    switch (pc) {\n'+cases.map((code,i)=>'      case '+i+': { '+code+' }').join('\n')+'\n      default: unreachable();\n    }\n  }\n  return pc;\n}');
+  }
+  const declarations=[...imports.values()].map(({id,types,result})=>'@external("gamewaffle", "'+id+'") declare function '+id+'('+types.map((t,i)=>'p'+i+': '+scalar[t]).join(', ')+'): '+(scalar[result]??'void')+';');
+  return {source:[...declarations,'export let consumed: i32 = 0;',...functions].join('\n\n'),manifest:{version:3,owner,events,imports:[...imports.values()]}};
+}
+
+export async function compileV3(unit,options){
+  const lowered=lowerV3(unit,options);
+  const {compileString}=await import('assemblyscript/asc');
+  const result=await compileString(lowered.source,{optimizeLevel:2,shrinkLevel:1,runtime:'incremental',exportRuntime:true,initialMemory:1,maximumMemory:16});
+  if(result.error)throw Error(result.stderr.toString()||result.error.message);
+  return {...lowered,wasm:result.binary};
+}

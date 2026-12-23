@@ -22,6 +22,18 @@ const language=StreamLanguage.define({token(stream){
   if(stream.match(/[=+/*%<>!-]+/))return 'operator';
   stream.next();return null;
 }});
+const assemblyLanguage=StreamLanguage.define({token(stream){
+  if(stream.eatSpace())return null;
+  if(stream.match(/\/\/.*/))return 'comment';
+  if(stream.match(/"(?:\\.|[^"])*"?/))return 'string';
+  if(stream.match(/\b(?:import|from|export|class|static|function|const|let|if|else|while|for|return|break|continue|void|i64|f64|bool|string)\b/))return 'keyword';
+  if(stream.match(/\b(?:true|false|null)\b/))return 'atom';
+  if(stream.match(/\d+(?:\.\d+)?/))return 'number';
+  if(stream.match(/[a-zA-Z_]\w*(?=\s*\()/))return 'variableName.function';
+  if(stream.match(/[a-zA-Z_]\w*/))return 'variableName';
+  if(stream.match(/[=+/*%<>!&|-]+/))return 'operator';
+  stream.next();return null;
+}});
 const mochaSyntax=HighlightStyle.define([
   {tag:tags.keyword,color:'#cba6f7'},
   {tag:tags.atom,color:'#f9e2af'},
@@ -68,16 +80,16 @@ export async function validateText(source,moduleName,registry){
   }catch(err){Object.assign(err,locations.get(err.node));throw err;}
   return unit;
 }
-export function mountText(parent,source,changed,moduleName,registry){
+export function mountText(parent,source,changed,moduleName,registry,options={}){
   const view=new EditorView({parent,state:EditorState.create({doc:source,extensions:[
-    lineNumbers(),history(),language,syntaxHighlighting(mochaSyntax),mochaEditor,
+    lineNumbers(),history(),options.v3?assemblyLanguage:language,syntaxHighlighting(mochaSyntax),mochaEditor,
     highlightActiveLine(),highlightActiveLineGutter(),drawSelection(),lintGutter(),
     keymap.of([indentWithTab,...defaultKeymap,...historyKeymap,...lintKeymap]),EditorView.lineWrapping,
-    EditorView.contentAttributes.of({'aria-label':'WaffleScript source',spellcheck:'false'}),
+    EditorView.contentAttributes.of({'aria-label':options.v3?'AssemblyScript source':'WaffleScript source',spellcheck:'false'}),
     EditorView.updateListener.of(update=>{if(update.docChanged)changed();}),
     linter(async view=>{
       const doc=view.state.doc;
-      try{await validateText(doc.toString(),moduleName,registry());return [];}catch(err){
+      try{await (options.validate??validateText)(doc.toString(),moduleName,registry());return [];}catch(err){
         const from=Math.min(doc.length,err.from??0);
         return [{from,to:Math.min(doc.length,err.to??doc.lineAt(from).to),severity:'error',message:err.message}];
       }

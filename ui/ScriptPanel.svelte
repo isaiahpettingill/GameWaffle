@@ -4,6 +4,7 @@
   import { onMount,tick } from 'svelte';
   import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
   import {mountText,validateText} from './text-editor.js';
+  import {formatV3,parseV3} from '../src/v3/source.mjs';
   import Modal from './Modal.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
@@ -24,7 +25,7 @@
     if(!ready)return;
     editNumber++;dirty=true;
     clearTimeout(timer);timer=setTimeout(flush,650);
-    draft.write(mode==='text'?{mode,source:textEditor.source()}:{mode,workspace:blockEditor.draft()});
+    draft.write(mode!=='blocks'?{mode,source:textEditor.source()}:{mode,workspace:blockEditor.draft()});
   }
   let host, blockEditor=$state.raw(), version=0;
   let compactToolbox=$state(false), selectedCategory=$state(-1), routineEditor=$state.raw(null);
@@ -64,20 +65,36 @@
     open(sprite);
     return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor.dispose();textEditor?.dispose();};
   });
+  async function validateCurrent(source){
+    if(mode!=='v3')return validateText(source,selected,registry());
+    const unit=parseV3(source,{moduleName:selected,original});
+    // The existing semantic validator remains authoritative for Blocks and the
+    // compatibility save format. V3 execution is not enabled in the player yet.
+    await validateText(formatScript(unit),selected,registry());
+    return unit;
+  }
+  function sourceFor(unit,view){
+    return view==='v3'?formatV3(unit,selected):unit.source??formatScript(unit);
+  }
+  function mountCurrent(source){
+    return mountText(textHost,source,changed,selected,registry,{
+      v3:mode==='v3',validate:mode==='v3'?validateCurrent:validateText
+    });
+  }
   async function switchMode(next){
     if(mode===next || busy)return;
     busy=true;error='';
     try{
       if(pendingSave)await pendingSave;
-      if(next==='text'){
-        const unit=blockEditor.save();
-        const source=original?.source && formatScript(original)===formatScript(unit)?original.source:formatScript(unit);
-        mode=next;await tick();textEditor=mountText(textHost,source,changed,selected,registry);textEditor.focus();
-      }else{
-        const source=textEditor.source(),unit=await validateText(source,selected,registry());
-        unit.layout=original?.layout;original={...unit,source};blockEditor.load(unit);
-        textEditor.dispose();textEditor=null;mode=next;
-      }
+      const unit=mode==='blocks'?blockEditor.save():await validateCurrent(textEditor.source());
+      if(mode!=='blocks')unit.layout=original?.layout;
+      if(mode==='blocks'&&original?.source&&formatScript(original)===formatScript(unit))unit.source=original.source;
+      const source=next==='blocks'?null:sourceFor(unit,next);
+      original={...unit,source:mode==='text'?textEditor.source():unit.source??formatScript(unit)};
+      textEditor?.dispose();textEditor=null;
+      mode=next;
+      if(next==='blocks')blockEditor.load(unit);
+      else {await tick();textEditor=mountCurrent(source);textEditor.focus();}
     }catch(err){error=err.message;}finally{
       busy=false;
       if(dirty){clearTimeout(timer);timer=setTimeout(flush,650);}
@@ -106,9 +123,11 @@
       blockEditor.load(data);
       recovered=!!previous;dirty=recovered;
       mode=previous?.mode??mode;
-      if(mode==='text'){
+      if(mode!=='blocks'){
+        let source;
+        try{source=previous?.source??sourceFor(data,mode);}catch(err){mode='blocks';error=err.message;}
         await tick();if(current!==version)return;
-        textEditor=mountText(textHost,previous?.source??data.source??formatScript(data),changed,selected,registry);
+        if(mode!=='blocks')textEditor=mountCurrent(source);
       }else if(previous)blockEditor.restoreDraft(previous.workspace);
       ready=true;
       if(recovered){clearTimeout(timer);timer=setTimeout(flush,650);}
@@ -137,9 +156,9 @@
     const generation=editNumber;
     let source=null;
     try{
-      source=mode==='text'?textEditor.source():null;
-      const data=source!==null?await validateText(source,selected,registry()):blockEditor.save();
-      if(source!==null){data.layout=original?.layout;data.source=source;}
+      source=mode!=='blocks'?textEditor.source():null;
+      const data=source!==null?await validateCurrent(source):blockEditor.save();
+      if(source!==null){data.layout=original?.layout;data.source=mode==='v3'?formatScript(data):source;}
       else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
       if(!await onBeforeSave())return false;
       const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -285,6 +304,7 @@
         <div class="view-switch" role="group" aria-label="Script view">
           <button aria-pressed={mode==='blocks'} disabled={!ready||busy} onclick={()=>switchMode('blocks')}>Blocks</button>
           <button aria-pressed={mode==='text'} disabled={!ready||busy} onclick={()=>switchMode('text')}>Text</button>
+          <button aria-pressed={mode==='v3'} disabled={!ready||busy} title="Experimental AssemblyScript authoring; compatibility player" onclick={()=>switchMode('v3')}>V3 AS</button>
         </div>
         {#if mode==='blocks'}
           <button class="icon-button" aria-label="Fit blocks" title="Fit blocks" disabled={!ready||busy} onclick={()=>blockEditor.fit()}><Maximize/></button>
@@ -295,9 +315,9 @@
           <div class="command-list card">
             {#if mode==='blocks'}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);blockEditor.autoFormat();}}>Auto-format blocks</button>{/if}
             <button onclick={()=>{closeScriptMenu(true);onNewEvent();}}>New event…</button>
-            <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);addConstant();}}>Add constant</button>
+            <button disabled={!ready||busy||mode==='v3'} onclick={()=>{closeScriptMenu(true);addConstant();}}>Add constant</button>
             <button disabled={dirty||busy} onclick={()=>{closeScriptMenu(true);onNewModule();}}>New module…</button>
-            {#if !selected&&!isRoom&&!isGame&&!isTile}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);chooseMovement();}}>Movement preset…</button>{/if}
+            {#if !selected&&!isRoom&&!isGame&&!isTile}<button disabled={!ready||busy||mode==='v3'} onclick={()=>{closeScriptMenu(true);chooseMovement();}}>Movement preset…</button>{/if}
             {#if dirty}<button disabled={busy||saving} onclick={()=>{closeScriptMenu(true);clearTimeout(timer);dialog='discard';}}>Discard draft…</button>{/if}
           </div>
         </details>
@@ -306,7 +326,7 @@
   </header>
   {#if error}<p class="error" role="alert" tabindex="-1" bind:this={errorNotice}>{error}</p>{/if}
   <div inert={busy||!ready} hidden={mode!=='blocks'} class="workspace block-workspace" bind:this={host}></div>
-  <div inert={busy||!ready} hidden={mode!=='text'} class="workspace" bind:this={textHost}></div>
+  <div inert={busy||!ready} hidden={mode==='blocks'} class="workspace" bind:this={textHost}></div>
 </section>
 {#if dialog==='movement'}
   <Modal title="Add Movement Blocks" {busy} onClose={()=>dialog=''}>
