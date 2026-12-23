@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, rc::Rc};
 mod reporters;
 mod gradient;
 mod variables;
+mod v3;
 
 pub use variables::Variables;
 pub(crate) use variables::{Layout, Layouts};
@@ -93,6 +94,8 @@ pub struct Encoded {
     k: Vec<i64>,
     #[serde(default)]
     f: Vec<String>,
+    #[serde(default)]
+    v3: Option<v3::EncodedGuest>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -120,6 +123,7 @@ pub struct Program {
     registers: usize,
     reals: Vec<f64>,
     regions: Vec<NumericRegion>,
+    guest: Option<v3::Guest>,
 }
 
 fn instruction_layout(opcode: u8) -> Result<&'static str, String> {
@@ -244,6 +248,8 @@ pub fn instruction_offsets(bytes: &[u8]) -> Result<Vec<usize>, String> {
 }
 
 impl Program {
+    fn entry(&self)->usize{self.guest.as_ref().map_or(0,|g|g.entry)}
+    fn end(&self)->usize{self.guest.as_ref().map_or(self.code.len(),|g|g.states)}
     pub(crate) fn numeric_regions(&self) -> impl Iterator<Item = &jit::Region> + Clone {
         self.regions.iter().map(|entry| &entry.kernel)
     }
@@ -259,6 +265,9 @@ pub struct Machine {
     wake: u64,
     draw_style: crate::drawing::Style,
     shader_builder: Option<Vec<crate::ShaderPass>>,
+    v3_slots: BTreeMap<String,i64>,
+    host_args: Vec<Value>,
+    host_result: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -276,6 +285,8 @@ pub struct SavedMachine {
     draw_style: crate::drawing::Style,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shader_builder: Option<Vec<crate::ShaderPass>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    v3_slots: BTreeMap<String,i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -298,6 +309,13 @@ struct Context<'a> {
 
 impl Program {
     pub fn decode(raw: Encoded, controls: &BTreeMap<String, u8>, layouts: &mut Layouts, locals: &mut Layout) -> Result<Self, String> {
+        Self::decode_inner(raw, controls, layouts, locals, false)
+    }
+    fn decode_bridge(raw: Encoded, controls: &BTreeMap<String,u8>, layouts: &mut Layouts, locals: &mut Layout) -> Result<Self,String> {
+        if raw.v3.is_some() {return Err("Nested V3 bridge".into());}
+        Self::decode_inner(raw,controls,layouts,locals,true)
+    }
+    fn decode_inner(mut raw: Encoded, controls: &BTreeMap<String, u8>, layouts: &mut Layouts, locals: &mut Layout, bridge:bool) -> Result<Self, String> {
         if raw.b.len() > 65535 || raw.n.len() > 4096 || raw.k.len() > 4096 || raw.f.len() > 4096 {
             return Err("Script bytecode exceeds its limits".into());
         }
@@ -310,6 +328,7 @@ impl Program {
         for value in &raw.k {
             hasher.write(&value.to_le_bytes());
         }
+        let guest=raw.v3.take().map(|encoded| { encoded.hash_into(&mut hasher); v3::Guest::decode(encoded,controls,layouts,locals) }).transpose()?;
         let mut code = Vec::new();
         let mut opcodes = Vec::new();
         let mut positions = vec![u32::MAX; raw.b.len() + 1];
@@ -376,10 +395,20 @@ impl Program {
                 12 => Some((args[0], args[1])),
                 _ => None,
             };
-            if let Some((scope, key)) = variable {
-                args[4] = layouts.bind(locals, scope, &raw.n[key as usize]);
+            let mut handler=HANDLERS[usize::from(opcode)];
+            if let Some((scope,key))=variable {
+                let name=&raw.n[key as usize];
+                let short=name.rsplit('.').next().unwrap_or(name);
+                if bridge && matches!(scope,0|9|11|13) && opcode==11 && short.starts_with("__gw_v3_arg_") {
+                    args[4]=short.strip_prefix("__gw_v3_arg_").and_then(|n|n.parse::<u16>().ok()).filter(|&n|n<16).ok_or("Invalid V3 argument slot")?;
+                    handler=v3_argument;
+                } else if bridge && matches!(scope,0|9|11|13) && opcode==12 && short=="__gw_v3_result" {
+                    handler=v3_result;
+                } else {
+                    args[4]=layouts.bind(locals,scope,name);
+                }
             }
-            let handler = HANDLERS[usize::from(opcode)];
+            if bridge && matches!(opcode,14..=16){return Err("V3 API bridge cannot contain control flow".into());}
             code.push(Instruction { handler, args });
             opcodes.push(opcode);
             match opcode {
@@ -394,6 +423,7 @@ impl Program {
             *target = positions.get(usize::from(*target)).and_then(|&position| u16::try_from(position).ok())
                 .ok_or("Jump target is outside an instruction boundary")?;
         }
+        if !bridge && guest.is_none() {
         for (pc, ops) in opcodes.windows(4).enumerate() {
             if ops != [11, 10, 13, 12] { continue; }
             let [dest, scope, name, ..] = code[pc].args;
@@ -434,10 +464,11 @@ impl Program {
                 _ => {}
             }
         }
+        }
         let reals: Vec<f64> = raw.f.iter().map(|value| {
             value.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or("Invalid real constant")
         }).collect::<Result<_, _>>()?;
-        let regions = find_numeric_regions(&mut code, &opcodes, &reals, &raw.k);
+        let regions = if bridge||guest.is_some(){Vec::new()}else{find_numeric_regions(&mut code, &opcodes, &reals, &raw.k)};
         Ok(Self {
             code,
             fingerprint: hasher.finish(),
@@ -446,6 +477,7 @@ impl Program {
             registers,
             reals,
             regions,
+            guest,
         })
     }
 }
@@ -689,11 +721,14 @@ impl Machine {
             damage: None,
             used_item: None,
             registers: vec![Value::default(); program.registers],
+            pc: program.entry(),
             program,
-            pc: 0,
             wake: 0,
             draw_style: Default::default(),
             shader_builder: None,
+            v3_slots: BTreeMap::new(),
+            host_args: Vec::new(),
+            host_result: None,
         }
     }
 
@@ -726,12 +761,14 @@ impl Machine {
             wake: self.wake,
             draw_style: self.draw_style,
             shader_builder: self.shader_builder.clone(),
+            v3_slots: self.v3_slots.clone(),
         }
     }
 
     pub fn restore(program: Rc<Program>, saved: SavedMachine) -> Option<Self> {
         if saved.fingerprint != program.fingerprint
-            || saved.pc > program.code.len()
+            || saved.pc > program.end()
+            || saved.v3_slots.len()>4096 || saved.v3_slots.keys().any(|key|key.len()>256)
             || saved.registers.len() != program.registers
             || !saved.draw_style.valid()
             || saved.shader_builder.as_deref().is_some_and(|passes| !crate::shader::valid_pipeline(passes))
@@ -765,11 +802,15 @@ impl Machine {
             wake: saved.wake,
             draw_style: saved.draw_style,
             shader_builder: saved.shader_builder,
+            v3_slots: saved.v3_slots,
+            host_args: Vec::new(),
+            host_result: None,
         })
     }
 
     pub fn restart(&mut self) {
-        self.pc = 0;
+        self.pc = self.program.entry();
+        self.v3_slots.clear();
         self.wake = 0;
         self.draw_style = Default::default();
     }
@@ -798,6 +839,13 @@ impl Machine {
             fuel: budget,
             actions,
         };
+        if let Some(guest)=&program.guest {
+            if self.pc==program.end(){return Ok(true);}
+            if budget==0{return Ok(false);}
+            let result=guest.run(self,&mut cx);
+            cx.runtime.script_fuel-=budget-cx.fuel;
+            return result;
+        }
         let result = loop {
             if cx.fuel == 0 || self.wake > cx.runtime.tick { break Ok(()); }
             let Some(first) = program.code.get(self.pc) else {
@@ -1203,6 +1251,13 @@ fn execute<const OP: u8>(
     Ok(())
 }
 
+fn v3_argument(i:&Instruction,_:&Program,m:&mut Machine,cx:&mut Context<'_>,_:usize)->Result<(),&'static str>{
+    m.registers[i.args[0] as usize]=m.host_args.get(i.args[4] as usize).cloned().ok_or("Missing V3 API argument")?;
+    m.pc+=1;cx.fuel-=1;Ok(())
+}
+fn v3_result(i:&Instruction,_:&Program,m:&mut Machine,cx:&mut Context<'_>,_:usize)->Result<(),&'static str>{
+    m.host_result=Some(m.registers[i.args[2] as usize].clone());m.pc+=1;cx.fuel-=1;Ok(())
+}
 fn constant(i: &Instruction, m: &mut Machine, _: &mut Context<'_>) -> Result<(), &'static str> {
     m.registers[i.args[0] as usize] = Value::Small(m.program.constants[i.args[1] as usize]);
     Ok(())

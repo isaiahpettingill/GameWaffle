@@ -69,7 +69,7 @@
     if(mode!=='v3')return validateText(source,selected,registry());
     const unit=parseV3(source,{moduleName:selected,original});
     // The existing semantic validator remains authoritative for Blocks and the
-    // compatibility save format. V3 execution is not enabled in the player yet.
+    // shared project save format.
     await validateText(formatScript(unit),selected,registry());
     return unit;
   }
@@ -304,7 +304,7 @@
         <div class="view-switch" role="group" aria-label="Script view">
           <button aria-pressed={mode==='blocks'} disabled={!ready||busy} onclick={()=>switchMode('blocks')}>Blocks</button>
           <button aria-pressed={mode==='text'} disabled={!ready||busy} onclick={()=>switchMode('text')}>Text</button>
-          <button aria-pressed={mode==='v3'} disabled={!ready||busy} title="Experimental AssemblyScript authoring; compatibility player" onclick={()=>switchMode('v3')}>V3 AS</button>
+          <button aria-pressed={mode==='v3'} disabled={!ready||busy} title="AssemblyScript authoring; select V3 in Game settings to execute WASM" onclick={()=>switchMode('v3')}>V3 AS</button>
         </div>
         {#if mode==='blocks'}
           <button class="icon-button" aria-label="Fit blocks" title="Fit blocks" disabled={!ready||busy} onclick={()=>blockEditor.fit()}><Maximize/></button>

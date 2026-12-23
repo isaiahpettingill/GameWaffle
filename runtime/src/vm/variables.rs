@@ -180,6 +180,12 @@ impl Variables {
         }
     }
 
+    pub(super) fn set_or_remove(&mut self, name: Rc<str>, value: Option<Value>) {
+        if let Some(index)=self.slot_of(&name){self.change_slot(index,value);}
+        else if let Some(value)=value{self.dynamic.insert(name,value);}
+        else{self.dynamic.remove(name.as_ref());}
+    }
+
     pub fn insert(&mut self, name: Rc<str>, value: Value) {
         if let Some(index) = self.slot_of(&name) {
             self.change_slot(index, Some(value));

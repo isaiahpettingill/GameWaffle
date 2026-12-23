@@ -31,6 +31,7 @@ import {runCodec} from './asset-codec.mjs';
 import { readAseprite, tagFrames } from './ase.mjs';
 import jpeg from 'jpeg-js';
 import {loadModules} from './modules.mjs';
+import {compileV3} from './v3/compiler.mjs';
 import { compileScript, constantType, scriptNameError, tileSizes, variableName } from './script.mjs';
 import { instanceNames } from './instances.mjs';
 import {resourceTables,validResourceText} from './resource-tables.mjs';
@@ -418,7 +419,24 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     const modules=await loadModules({imports:[changedModule]},read);
     compileScript(modules[changedModule],modules,undefined,{...registry,moduleScript:true,staticOwner:'module:'+changedModule});
   }
-  const gameScript=gameUnit?compileScript(gameUnit,await loadModules(gameUnit,read),undefined,{...registry,gameScript:true,roomScript:true,staticOwner:'game'}):null;
+  const v3=project.scriptRuntime==='v3';
+  if(project.scriptRuntime!=null&&!['v2','v3'].includes(project.scriptRuntime))throw Error('Unknown script runtime');
+  async function compileUnit(unit, refs){
+    const modules=await loadModules(unit,read);
+    const script=compileScript(unit,modules,undefined,refs);
+    if(v3&&Object.keys(script.events).length){
+      // Compile each event independently so a module has a single entry and
+      // a small compilation/instantiation cost.
+      for(const [event,encoded] of Object.entries(script.events)){
+        const artifact=await compileV3({...unit,events:{[event]:unit.events[event]}},{modules,owner:refs?.staticOwner,registry:refs,engineBridge:true});
+        const entry=artifact.manifest.events[event];
+        if(!entry)throw Error("V3 event has no executable blocks: "+event);
+        encoded.v3={wasm:artifact.wasm,entry:entry.entry,states:entry.states,export:entry.export,imports:artifact.manifest.imports};
+      }
+    }
+    return script;
+  }
+  const gameScript=gameUnit?await compileUnit(gameUnit,{...registry,gameScript:true,roomScript:true,staticOwner:'game'}):null;
   const frames = new Map(), sources = new Map();
   async function source(file, asSheet=false) {
     const sheet=asSheet?project.assetInfo?.[file]?.sheet:undefined;
@@ -437,7 +455,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   const cameraDeadZoneY=integer(project.cameraDeadZoneY??0,0,64,'vertical camera dead zone');
-  let runtimeAbi=Math.max(cameraDeadZoneY?47:0,defaultTextColor?40:displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
+  let runtimeAbi=Math.max(v3?48:0,cameraDeadZoneY?47:0,defaultTextColor?40:displayMode!=='standard'?39:colorProfile==='original'?0:38,scriptAbi(gameScript),gameUnit?12:9,pixelUnits?19:0,Object.values(menus).some(menu=>menu.fullScreen)?29:0);
   let usesColliderMass=false;
   const explicitDensity=new WeakSet();
   function compilePhysics(source, defaultMode, label, inherited){
@@ -472,7 +490,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     clips.default=clip(firstRow?all.slice(0,firstRow.to+1):all,0);
     for (const tag of ase.tags) clips[tag.name]=clip(tagFrames(tag).map(i=>all[i]),tag.repeat);
     const unit=scripts.get(id)??(asset.script?(await readScriptFile(read,asset.script)).unit:null);
-    const script=unit?compileScript(unit,await loadModules(unit,read),undefined,{...registry,staticOwner:'entity:'+id}):compileScript(initialScript(asset));
+    const script=unit||v3?await compileUnit(unit??initialScript(asset),{...registry,staticOwner:'entity:'+id}):compileScript(initialScript(asset));
     const sprite=placementProperties(asset,script.definition);
     entityTypes.set(id,sprite);
     if(sprite.gravityMode!=null && !['room','script'].includes(sprite.gravityMode))throw Error('Invalid gravity control for '+id);
@@ -559,7 +577,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       if(!inert)compiled.physics=compilePhysics(tile.physics??{},mode,id);
       continue;
     }
-    const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,tileScript:true,inertTile:inert,staticOwner:'tile:'+id});
+    const script=await compileUnit(unit,{...registry,tileScript:true,inertTile:inert,staticOwner:'tile:'+id});
     if(colliderMass&&script.scriptGravity)throw Error(`${id}: apply_gravity is not supported on tiles.`);
     const variantPhysics=inert?undefined:compilePhysics({...tile.physics,...script.initPhysics},mode,id);
     assignsPlayer||=script.assignsPlayer;
@@ -641,7 +659,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     key(id, 'room');
     const unit=scripts.get('room:'+id)??(await readRoomScriptFile(id,room,read)).unit;
     if(unit){
-      const script=compileScript(unit,await loadModules(unit,read),undefined,{...registry,roomScript:true,staticOwner:'room:'+id});
+      const script=await compileUnit(unit,{...registry,roomScript:true,staticOwner:'room:'+id});
       assignsPlayer||=script.assignsPlayer;
       roomScripts.set(id,{unit,script});
       for(const target of script.hudSprites)hudSprites.add(target);

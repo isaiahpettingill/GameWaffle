@@ -2,23 +2,44 @@
 // Every suspension point has an explicit PC. No guest heap or call stack is
 // part of the save format; only the host-owned typed slots are persistent.
 import { commands, queries, scalar, scopeType } from './api.mjs';
+import {compileScript} from '../script.mjs';
+import {Blocks, valueInput, messageInputs} from '../schema.mjs';
 const binary={add:'+',subtract:'-',multiply:'*',divide:'/',integer_divide:'/',remainder:'%',equal:'==',not_equal:'!=',less:'<',less_equal:'<=',greater:'>',greater_equal:'>=',and:'&&',or:'||',bit_and:'&',bit_or:'|',bit_xor:'^',shift_left:'<<',shift_right:'>>'};
 const quote=JSON.stringify;
 const localScope = scope=>scope==='local'||scope.startsWith('local_');
 const isNumeric = type=>type==='integer'||type==='real';
 const defaultValue = type=>type==='string'?'':type==='boolean'?false:type==='real'?{real:0}:0;
 
-export function lowerV3(unit,{modules={},owner='script'}={}){
+export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=false}={}){
   const imports=new Map(), functions=[], events={}, active=new Set();
   let script=unit, scriptOwner=owner, serial=0, bind=new Map();
-  function external(name,types,result='void'){
+  function external(name,types,result='void',bridge){
     if(types.some(t=>!scalar[t])||(result!=='void'&&!scalar[result]))throw Error('Unsupported API signature: '+name);
-    const key=JSON.stringify([name,types,result]);
-    if(!imports.has(key))imports.set(key,{id:'api_'+imports.size,name,types,result});
+    const key=JSON.stringify([name,types,result,bridge]);
+    if(!imports.has(key))imports.set(key,{id:'api_'+imports.size,name,types,result,...(bridge?{bridge}:{})});
     return imports.get(key).id;
   }
-  function invoke(name,args,result='void'){
-    return {type:result,code:external(name,args.map(a=>a.type),result)+'('+args.map(a=>a.code).join(', ')+')'};
+  function invoke(name,args,result='void',bridge){
+    return {type:result,code:external(name,args.map(a=>a.type),result,bridge)+'('+args.map(a=>a.code).join(', ')+')'};
+  }
+  const scopeFor=type=>({integer:'local',real:'local_real',boolean:'local_bool',string:'local_string'})[type];
+  const argument=(i,type)=>({scope:scopeFor(type),get:'__gw_v3_arg_'+i});
+  function bridgeValue(value,type){
+    if(!engineBridge)return undefined;
+    const event=compileScript({events:{tick:[{op:'set',scope:scopeFor(type),name:'__gw_v3_result',value}]}},{},undefined,registry).events.tick;
+    return event;
+  }
+  function bridgeCommand(block,args){
+    if(!engineBridge)return undefined;
+    const raw=Blocks[block.op][1];
+    const leaf={op:block.op};
+    for(const [i,[key,type,fallback]] of raw.entries()){
+      // Name/choice operands are resolved at compile time. The command
+      // receives evaluated scalar operands through dedicated bridge registers.
+      const v=Object.hasOwn(block,key)?block[key]:fallback;
+      leaf[key]=valueInput(type)||messageInputs[block.op]===key&&typeof v!=='string'?argument(i,args[i].type):v;
+    }
+    return compileScript({events:{tick:[leaf]}},{},undefined,registry).events.tick;
   }
   function convert(v,type){
     if(type==='value'||type===undefined||type===v.type)return v;
@@ -30,7 +51,7 @@ export function lowerV3(unit,{modules={},owner='script'}={}){
   const text=s=>literal('string',quote(s));
   function key(scope,name){
     if(typeof name!=='string'||name.length>64||!name.length)throw Error('Invalid state slot');
-    return scope.startsWith('static')?scriptOwner+':'+name:name;
+    return scope.startsWith('static')?'@static.'+new TextEncoder().encode(scriptOwner).length+':'+scriptOwner+':'+name:name;
   }
   const stateGet=(scope,name)=>invoke('state.get.'+(localScope(scope)?'local':scope.startsWith('static')?'static':scope==='flag'?'flag':'global'),[text(key(scope,name))],scopeType(scope));
   const stateSet=(scope,name,v)=>invoke('state.set.'+(localScope(scope)?'local':scope.startsWith('static')?'static':scope==='flag'?'flag':'global'),[text(key(scope,name)),convert(v,scopeType(scope))]).code+';';
@@ -59,12 +80,12 @@ export function lowerV3(unit,{modules={},owner='script'}={}){
     if(v.get!=null)return stateGet(v.scope,v.get);
     if(v.param)return bind.get(v.param)??(()=>{throw Error('Unknown parameter '+v.param)})();
     if(v.constant!=null){if(!Object.hasOwn(script.constants??{},v.constant))throw Error('Unknown constant '+v.constant);return expression(script.constants[v.constant]);}
-    if(v.actor){const q=queries['actor.'+v.actor];if(!q)throw Error('Unknown actor reading');return invoke('actor.'+v.actor,[],q.type);}
-    for(const k of ['button','action','pressed','released'])if(v[k])return invoke(k,[text(v[k])],'boolean');
-    if(v.text!=null)return invoke('text.lookup',[text(v.text)],'string');
+    if(v.actor){const q=queries['actor.'+v.actor];if(!q)throw Error('Unknown actor reading');return invoke('actor.'+v.actor,[],q.type,bridgeValue(v,q.type));}
+    for(const k of ['button','action','pressed','released'])if(v[k])return invoke(k,[text(v[k])],'boolean',bridgeValue(v,'boolean'));
+    if(v.text!=null)return invoke('text.lookup',[text(v.text)],'string',bridgeValue(v,'string'));
     if(v.call){
       const args=v.args.map(expression),q=queries[v.call];
-      if(q){if(args.length!==q.args.length)throw Error('Incorrect query argument count: '+v.call);return invoke(v.call,args.map((a,i)=>convert(a,q.args[i])),q.type);}
+      if(q){if(args.length!==q.args.length)throw Error('Incorrect query argument count: '+v.call);const converted=args.map((a,i)=>convert(a,q.args[i]));return invoke(v.call,converted,q.type,bridgeValue({call:v.call,args:v.args.map((a,i)=>typeof a==='string'?a:argument(i,converted[i].type))},q.type));}
       const call=routine(v.call,args);
       if(call.r.body)throw Error('Procedure cannot return a value');
       // Pure functions are compiled to actual AssemblyScript functions. Explicit
@@ -137,12 +158,13 @@ export function lowerV3(unit,{modules={},owner='script'}={}){
           const spec=commands[b.op];
           if(!spec)throw Error('Unsupported V3 block '+b.op);
           const args=spec.map(f=>convert(expression(Object.hasOwn(b,f.key)&&b[f.key]!=null?b[f.key]:f.defaultValue??defaultValue(f.type)),f.type));
-          next=add(invoke('command.'+b.op,args).code+'; '+go(next));
+          next=add(invoke('command.'+b.op,args,'void',bridgeCommand(b,args)).code+'; '+go(next));
         }
       }
       return next;
     }
-    const entry=sequence(rows,-1,null);
+    const entry=sequence(rows??[],-1,null);
+    if(entry===-1)continue;
     const name='event_'+Object.keys(events).length;
     events[event]={export:name,entry,states:cases.length};
     functions.push('export function '+name+'(pc: i32, budget: i32): i32 {\n  while (budget-- > 0 && pc >= 0) {\n    consumed++;\n    switch (pc) {\n'+cases.map((code,i)=>'      case '+i+': { '+code+' }').join('\n')+'\n      default: unreachable();\n    }\n  }\n  return pc;\n}');

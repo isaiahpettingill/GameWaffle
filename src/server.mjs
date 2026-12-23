@@ -405,7 +405,7 @@ const server = createServer(async (req, res) => {
         if(!building)await mutation;
         const project=JSON.parse(await store.read('project.json','utf8'));
         explicitBehavior(project);
-        if(url.searchParams.has('manifest'))return send(res,200,{path:root,project,building,previewKey});
+        if(url.searchParams.has('manifest'))return send(res,200,{path:root,project,building,previewKey,assemblyScript:true});
         startInitialBuild();
         const [gameScript,assets,art]=await Promise.all([
           readGameScript(project,store.read),discoverAssets(root,store),describeArt(root,store,project.assetInfo)

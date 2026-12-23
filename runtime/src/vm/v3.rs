@@ -1,0 +1,462 @@
+// V3 guests execute their control flow and arithmetic in WebAssembly. The
+// existing Rust engine owns all game state and services the versioned imports.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, rc::Rc};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Scalar { Integer, Real, Boolean, String, Void }
+
+#[derive(Deserialize)]
+pub(super) struct EncodedGuest {
+    #[serde(with = "serde_bytes")]
+    wasm: Vec<u8>,
+    entry: i32,
+    states: usize,
+    export: String,
+    imports: Vec<EncodedImport>,
+}
+
+#[derive(Deserialize)]
+struct EncodedImport {
+    id: String,
+    name: String,
+    types: Vec<Scalar>,
+    result: Scalar,
+    bridge: Option<Box<Encoded>>,
+}
+
+#[derive(Clone, Serialize)]
+struct Signature { id: String, name: String, types: Vec<Scalar>, result: Scalar }
+
+struct Import { signature: Signature, bridge: Option<Rc<Program>> }
+
+pub(super) struct Guest {
+    pub entry: usize,
+    pub states: usize,
+    imports: Vec<Import>,
+    backend: backend::GuestCode,
+}
+
+impl EncodedGuest {
+    pub(super) fn hash_into(&self, hasher:&mut impl std::hash::Hasher){hasher.write(&self.wasm);hasher.write(self.export.as_bytes());for i in &self.imports{hasher.write(i.name.as_bytes());if let Some(b)=&i.bridge{hasher.write(&b.b);for n in &b.n{hasher.write(n.as_bytes());}for k in &b.k{hasher.write_i64(*k);}}}}
+}
+
+impl Guest {
+    pub fn decode(raw: EncodedGuest, controls: &BTreeMap<String,u8>, layouts: &mut Layouts, locals: &mut Layout) -> Result<Self,String> {
+        if raw.wasm.len()>1024*1024 || raw.states>4096 || raw.entry<0 || raw.entry as usize>=raw.states || raw.imports.len()>512 || !raw.export.starts_with("event_") {
+            return Err("Invalid V3 guest limits".into());
+        }
+        let mut imports=Vec::new();
+        for (index, item) in raw.imports.into_iter().enumerate() {
+            if item.id!=format!("api_{index}") || item.types.len()>16 || item.types.contains(&Scalar::Void) {
+                return Err("Invalid V3 import".into());
+            }
+            let bridge=item.bridge.map(|encoded| Program::decode_bridge(*encoded, controls, layouts, locals).map(Rc::new)).transpose()?;
+            let signature=Signature{id:item.id,name:item.name,types:item.types,result:item.result};
+            if bridge.is_none() && !matches!(signature.name.as_str(),
+                "state.get.local"|"state.get.global"|"state.get.static"|"state.get.flag"|
+                "state.set.local"|"state.set.global"|"state.set.static"|"state.set.flag"|
+                "frame.get"|"frame.set"|"sleep"|"math.divide"|"math.integer_divide") {
+                return Err(format!("Unsupported V3 engine API: {}",signature.name));
+            }
+            imports.push(Import{signature,bridge});
+        }
+        let signatures=imports.iter().map(|i|i.signature.clone()).collect::<Vec<_>>();
+        let backend=backend::GuestCode::new(&raw.wasm,&raw.export,&signatures)?;
+        Ok(Self{entry:raw.entry as usize,states:raw.states,imports,backend})
+    }
+
+    pub(super) fn run(&self, machine: &mut Machine, cx: &mut Context<'_>) -> Result<bool,&'static str> {
+        let budget=cx.fuel;
+        let pc=machine.pc as i32;
+        let mut call=|index:usize,args:Vec<Value>| -> Result<Option<Value>, &'static str> {
+            let import=self.imports.get(index).ok_or("Unknown V3 import")?;
+            if args.len()!=import.signature.types.len(){return Err("V3 import argument count");}
+            if let Some(program)=&import.bridge {
+                let mut bridge=Machine::new(program.clone(),machine.payload);
+                bridge.damage=machine.damage;
+                bridge.used_item=machine.used_item.clone();
+                bridge.draw_style=machine.draw_style;
+                bridge.shader_builder=machine.shader_builder.take();
+                bridge.host_args=args;
+                // A bridge is straight-line engine API preparation and one
+                // invocation, never a guest scheduler or program interpreter.
+                let original=cx.fuel;
+                cx.fuel=program.code.len().max(1);
+                let result=(||{
+                    while let Some(instruction)=program.code.get(bridge.pc) {
+                        if cx.fuel==0 || bridge.wake>cx.runtime.tick {return Err("V3 API operation attempted to suspend");}
+                        (instruction.handler)(instruction,program,&mut bridge,cx,1)?;
+                    }
+                    Ok(bridge.host_result.take())
+                })();
+                cx.fuel=original;
+                machine.draw_style=bridge.draw_style;
+                machine.shader_builder=bridge.shader_builder;
+                return result;
+            }
+            host(machine,cx,&import.signature,&args)
+        };
+        let (next,used)=self.backend.run(pc,budget as i32,&mut call).map_err(|_|"V3 WebAssembly execution failed")?;
+        if used<0||used as usize>budget||next < -1 || next>=self.states as i32 {return Err("Invalid V3 continuation");}
+        cx.fuel-=used as usize;
+        machine.pc=if next == -1 {self.states}else{next as usize};
+        Ok(next == -1)
+    }
+}
+
+fn value_type(kind:Scalar,value:&Value) -> bool {
+    match(kind,value){
+        (Scalar::Integer,Value::Small(_))=>true,
+        (Scalar::Boolean,Value::Small(0|1))=>true,
+        (Scalar::Real,Value::Real(v))=>v.is_finite(),
+        (Scalar::String,Value::Text(v))=>v.len()<=4096,
+        _=>false,
+    }
+}
+fn default_value(kind:Scalar)->Value {match kind{Scalar::String=>Value::Text(Rc::from("")),Scalar::Real=>Value::Real(0.),_=>Value::Small(0)}}
+fn name_value(value:Option<&Value>)->Result<&str,&'static str>{
+    match value {Some(Value::Text(name)) if !name.is_empty()&&name.len()<=256=>Ok(name),_=>Err("Invalid V3 slot name")}
+}
+fn host(machine:&mut Machine,cx:&mut Context<'_>,sig:&Signature,args:&[Value])->Result<Option<Value>,&'static str>{
+    let name=sig.name.as_str();
+    if name=="sleep" {
+        let ticks=args.first().ok_or("Missing V3 wait duration")?.bounded_tick_count()?;
+        machine.wake=cx.runtime.tick.saturating_add(ticks);
+        return Ok(None);
+    }
+    if name=="frame.get"||name=="frame.set" {
+        let slot=name_value(args.first())?;
+        if name=="frame.get"{return Ok(Some(Value::Small(*machine.v3_slots.get(slot).unwrap_or(&0))));}
+        let Some(Value::Small(value))=args.get(1) else{return Err("Invalid V3 frame value");};
+        if machine.v3_slots.len()>=4096&&!machine.v3_slots.contains_key(slot){return Err("V3 frame slot limit");}
+        machine.v3_slots.insert(slot.into(),*value);return Ok(None);
+    }
+    if matches!(name,"math.divide"|"math.integer_divide"){
+        return match args{
+            [Value::Small(a),Value::Small(b)]=>Ok(Some(Value::Small(if *b==0{0}else{a.wrapping_div(*b)}))),
+            [Value::Real(a),Value::Real(b)]=>real_result(if *b==0.{0.}else{a/b}).map(Some),
+            _=>Err("Invalid V3 division"),
+        };
+    }
+    let mut pieces=name.split('.');
+    if pieces.next()!=Some("state"){return Err("Unknown V3 API");}
+    let action=pieces.next().ok_or("Invalid V3 state action")?;
+    let scope=pieces.next().ok_or("Invalid V3 state scope")?;
+    let slot=name_value(args.first())?;
+    let kind=if action=="get"{sig.result}else{*sig.types.get(1).ok_or("Missing state value")?};
+    let prefix=match kind{Scalar::Real=>"real.",Scalar::Boolean if scope!="flag"=>"bool.",Scalar::String=>"text.",_=>""};
+    let key:Rc<str>=format!("{prefix}{slot}").into();
+    let table=match scope{
+        "local"=>&mut cx.runtime.actors.get_mut(&cx.id).ok_or("Unknown V3 actor")?.variables,
+        "global"|"static"=>&mut cx.runtime.game_properties.globals,
+        "flag"=>&mut cx.runtime.game_properties.flags,
+        _=>return Err("Invalid V3 state scope"),
+    };
+    if action=="get"{
+        let value=table.get(&key).cloned().unwrap_or_else(||default_value(kind));
+        if !value_type(kind,&value){return Err("Invalid V3 state type");}
+        return Ok(Some(value));
+    }
+    let value=args.get(1).ok_or("Missing V3 state value")?;
+    if action!="set"||!value_type(kind,value){return Err("Invalid V3 state write");}
+    if !table.contains_key(&key)&&table.len()>=VARIABLE_LIMIT{return Err("Variable limit reached");}
+    if scope=="flag"&&table.get(&key).is_some_and(|v|!v.zero())!=!value.zero(){cx.runtime.gates_dirty=true;}
+    table.set_or_remove(key,(!value.zero()).then(||value.clone()));
+    Ok(None)
+}
+
+type HostCallback<'a> = dyn FnMut(usize,Vec<Value>)->Result<Option<Value>,&'static str>+'a;
+
+// The browser uses the browser's own WebAssembly implementation, not a wasm
+// interpreter compiled to wasm. The callback has a strictly synchronous scope.
+#[cfg(target_arch="wasm32")]
+mod backend {
+    use super::*;
+    use wasm_bindgen::prelude::*;
+    use wasm_encoder::{self as enc, reencode::{Reencode, Error}};
+    use wasmparser::{Parser, Payload};
+
+    // Insert an independent host-controlled instruction budget. Guest code
+    // cannot address the appended global before this validated rewrite.
+    fn meter(bytes:&[u8])->Result<Vec<u8>,String>{
+        wasmparser::Validator::new().validate_all(bytes).map_err(|e|e.to_string())?;
+        let mut globals=None;
+        let mut exports=false;
+        for payload in Parser::new(0).parse_all(bytes) {
+            match payload.map_err(|e|e.to_string())? {
+                Payload::GlobalSection(s)=>globals=Some(s.count()),
+                Payload::ExportSection(_)=>exports=true,
+                Payload::MemorySection(s)=>for memory in s {
+                    let memory=memory.map_err(|e|e.to_string())?;
+                    if memory.memory64||memory.shared||memory.initial>16||memory.maximum.is_none_or(|n|n>16){return Err("V3 guest memory limit".into());}
+                },
+                Payload::TableSection(s)=>for table in s{
+                    let table=table.map_err(|e|e.to_string())?;
+                    if table.ty.initial>4096||table.ty.maximum.is_none_or(|n|n>4096){return Err("V3 guest table limit".into());}
+                },
+                _=>{}
+            }
+        }
+        let index=globals.ok_or("V3 global section required")?;
+        if !exports{return Err("V3 export section required".into());}
+        struct Meter(u32);
+        impl Meter {
+            fn charge(&self,f:&mut enc::Function){
+                use enc::Instruction::*;
+                for op in [GlobalGet(self.0),I32Const(1),I32Sub,GlobalSet(self.0),GlobalGet(self.0),I32Const(0),I32LtS,If(enc::BlockType::Empty),Unreachable,End]{f.instruction(&op);}
+            }
+        }
+        impl Reencode for Meter{
+            type Error=std::convert::Infallible;
+            fn parse_global_section(&mut self,out:&mut enc::GlobalSection,section:wasmparser::GlobalSectionReader<'_>)->Result<(),Error<Self::Error>>{
+                enc::reencode::utils::parse_global_section(self,out,section)?;
+                out.global(enc::GlobalType{val_type:enc::ValType::I32,mutable:true,shared:false},&enc::ConstExpr::i32_const(100000));Ok(())
+            }
+            fn parse_export_section(&mut self,out:&mut enc::ExportSection,section:wasmparser::ExportSectionReader<'_>)->Result<(),Error<Self::Error>>{
+                enc::reencode::utils::parse_export_section(self,out,section)?;
+                out.export("__gw_browser_fuel",enc::ExportKind::Global,self.0);Ok(())
+            }
+            fn parse_function_body(&mut self,out:&mut enc::CodeSection,body:wasmparser::FunctionBody<'_>)->Result<(),Error<Self::Error>>{
+                let mut f=self.new_function_with_parsed_locals(&body)?;
+                self.charge(&mut f);
+                let mut reader=body.get_operators_reader()?;
+                while !reader.eof(){
+                    let op=self.parse_instruction(&mut reader)?;
+                    let loop_header=matches!(op,enc::Instruction::Loop(_));
+                    f.instruction(&op);
+                    if loop_header{self.charge(&mut f);}
+                }
+                out.function(&f);Ok(())
+            }
+        }
+        let mut module=enc::Module::new();
+        Meter(index).parse_core_module(&mut module,Parser::new(0),bytes).map_err(|e|e.to_string())?;
+        Ok(module.finish())
+    }
+
+    #[wasm_bindgen(inline_js=r#"
+export function v3Compile(bytes, entry, signatures) {
+    const module = new WebAssembly.Module(bytes);
+    const sigs = JSON.parse(signatures);
+    const allowed = new Set(sigs.map(s => s.id));
+    for (const i of WebAssembly.Module.imports(module)) {
+        if (i.kind !== 'function' || !(i.module === 'gamewaffle' && allowed.has(i.name) || i.module === 'env' && i.name === 'abort'))
+            throw new Error('Forbidden V3 import');
+    }
+    return {module, entry, sigs, instance:null, callback:null};
+}
+export function v3Run(code, pc, budget, callback) {
+    code.callback = callback;
+    try {
+        if (!code.instance) {
+            const functions = {};
+            const read = ptr => {
+                if (!ptr) return '';
+                const memory=code.instance.exports.memory.buffer;
+                if (ptr<4 || ptr%2 || ptr>=memory.byteLength) throw new Error('Invalid guest string');
+                const size=new DataView(memory).getUint32(ptr-4,true);
+                if (size%2||size>8192||ptr+size>memory.byteLength) throw new Error('Invalid guest string size');
+                return String.fromCharCode(...new Uint16Array(memory,ptr,size/2));
+            };
+            const write = text => {
+                const e=code.instance.exports, ptr=e.__new(text.length*2,2);
+                const data=new Uint16Array(e.memory.buffer,ptr,text.length);
+                for(let i=0;i<text.length;i++)data[i]=text.charCodeAt(i);
+                return ptr;
+            };
+            for (let index=0;index<code.sigs.length;index++) {
+                const s=code.sigs[index];
+                functions[s.id]=(...args)=>{
+                    const vals=args.map((a,i)=>s.types[i]==='integer'?a.toString():s.types[i]==='string'?read(a):s.types[i]==='boolean'?Boolean(a):a);
+                    const result=JSON.parse(code.callback(index,JSON.stringify(vals)));
+                    if(result.error)throw new Error(result.error);
+                    const v=result.value;
+                    return s.result==='integer'?BigInt(v):s.result==='string'?write(v):s.result==='boolean'?Number(v):v;
+                };
+            }
+            code.instance=new WebAssembly.Instance(code.module,{gamewaffle:functions,env:{abort(){throw new Error('V3 guest trapped');}}});
+        }
+        const e=code.instance.exports;
+        e.consumed.value=0;
+        e.__gw_browser_fuel.value=100000+budget*1000;
+        return new Int32Array([e[code.entry](pc,budget),e.consumed.value]);
+    } catch(error) {
+        code.instance=null;
+        throw error;
+    } finally {code.callback=null;}
+}
+"#)]
+    extern "C" {
+        #[wasm_bindgen(catch)]
+        fn v3Compile(bytes:&[u8],entry:&str,signatures:&str)->Result<JsValue,JsValue>;
+        #[wasm_bindgen(catch)]
+        fn v3Run(code:&JsValue,pc:i32,budget:i32,callback:&JsValue)->Result<Vec<i32>,JsValue>;
+    }
+    pub(super) struct GuestCode {code:JsValue, signatures:Vec<Signature>}
+    impl GuestCode {
+        pub fn new(bytes:&[u8],entry:&str,sigs:&[Signature])->Result<Self,String>{
+            let metered=meter(bytes)?;
+            let code=v3Compile(&metered,entry,&serde_json::to_string(sigs).map_err(|e|e.to_string())?).map_err(|e|format!("V3 WASM: {e:?}"))?;
+            Ok(Self{code,signatures:sigs.to_vec()})
+        }
+        pub fn run(&self,pc:i32,budget:i32,host:&mut HostCallback<'_>)->Result<(i32,i32),String>{
+            // SAFETY: v3Run is synchronous, clears its callback in finally, and
+            // cannot retain the closure. The borrowed host is valid until return.
+            let ptr: *mut HostCallback<'static>=unsafe{std::mem::transmute::<*mut HostCallback<'_>,*mut HostCallback<'static>>(host as *mut _)};
+            let signatures=self.signatures.clone();
+            let callback=Closure::<dyn FnMut(u32,String)->String>::new(move |index:u32,raw:String|{
+                let result=(|| {
+                    let sig=signatures.get(index as usize).ok_or("Invalid V3 import index")?;
+                    let values:Vec<serde_json::Value>=serde_json::from_str(&raw).map_err(|_|"Invalid V3 argument JSON")?;
+                    if values.len()!=sig.types.len(){return Err("Invalid guest argument count");}
+                    let args=values.into_iter().zip(&sig.types).map(|(v,t)|from_json(*t,v)).collect::<Result<Vec<_>,_>>()?;
+                    let value=unsafe{(&mut *ptr)(index as usize,args)}?;
+                    to_json(sig.result,value)
+                })();
+                match result{Ok(value)=>serde_json::json!({"value":value}).to_string(),Err(error)=>serde_json::json!({"error":error}).to_string()}
+            });
+            let values=v3Run(&self.code,pc,budget,callback.as_ref()).map_err(|e|format!("{e:?}"))?;
+            match values.as_slice(){[next,used]=>Ok((*next,*used)),_=>Err("Invalid V3 result".into())}
+        }
+    }
+    fn from_json(t:Scalar,v:serde_json::Value)->Result<Value,&'static str>{
+        let value=match t{
+            Scalar::Integer=>Value::Small(v.as_str().and_then(|v|v.parse().ok()).ok_or("Invalid integer")?),
+            Scalar::Real=>Value::Real(v.as_f64().ok_or("Invalid real")?),
+            Scalar::Boolean=>Value::Small(i64::from(v.as_bool().ok_or("Invalid boolean")?)),
+            Scalar::String=>Value::Text(Rc::from(v.as_str().ok_or("Invalid string")?)),
+            Scalar::Void=>return Err("Invalid argument"),
+        };
+        value_type(t,&value).then_some(value).ok_or("Invalid V3 value")
+    }
+    fn to_json(t:Scalar,v:Option<Value>)->Result<serde_json::Value,&'static str>{
+        if t==Scalar::Void{return Ok(serde_json::Value::Null);}
+        let v=v.ok_or("Missing V3 API result")?;
+        if !value_type(t,&v){return Err("Wrong V3 API result type");}
+        Ok(match (t,v){
+            (Scalar::Integer,Value::Small(n))=>serde_json::json!(n.to_string()),
+            (Scalar::Boolean,Value::Small(n))=>serde_json::json!(n!=0),
+            (Scalar::Real,Value::Real(n))=>serde_json::json!(n),
+            (Scalar::String,Value::Text(n))=>serde_json::json!(n.as_ref()),
+            _=>unreachable!(),
+        })
+    }
+}
+
+#[cfg(all(not(target_arch="wasm32"),any(target_arch="x86_64",target_arch="aarch64"),any(target_os="linux",target_os="macos",target_os="windows")))]
+mod backend {
+    use super::*;
+    use std::cell::RefCell;
+    use wasmtime::{Caller,Config,Engine,Extern,FuncType,Global,Linker,Module,Store,StoreLimits,StoreLimitsBuilder,TypedFunc,Val,ValType};
+    struct HostSlot { callback:Option<*mut HostCallback<'static>>,limits:StoreLimits }
+    struct Instance {store:Store<HostSlot>,run:TypedFunc<(i32,i32),i32>,consumed:Global}
+    pub(super) struct GuestCode {instance:RefCell<Instance>}
+    fn engine()->Result<&'static Engine,String>{
+        static ENGINE:std::sync::OnceLock<Result<Engine,String>>=std::sync::OnceLock::new();
+        ENGINE.get_or_init(|| {
+            let mut config=Config::new();config.consume_fuel(true);
+            Engine::new(&config).map_err(|e|e.to_string())
+        }).as_ref().map_err(Clone::clone)
+    }
+    fn val_type(t:Scalar)->ValType {match t{Scalar::Integer=>ValType::I64,Scalar::Real=>ValType::F64,_=>ValType::I32}}
+    fn string_from(caller:&mut Caller<'_,HostSlot>,ptr:i32)->wasmtime::Result<Value>{
+        if ptr==0{return Ok(Value::Text(Rc::from("")));}
+        let offset=usize::try_from(ptr).map_err(|_|wasmtime::Error::msg("Invalid guest string pointer"))?;
+        let Some(Extern::Memory(memory))=caller.get_export("memory") else{return Err(wasmtime::Error::msg("Missing guest memory"));};
+        let bytes=memory.data(&*caller);
+        let len=bytes.get(offset.checked_sub(4).ok_or_else(||wasmtime::Error::msg("Invalid pointer"))?..offset)
+            .map(|a|u32::from_le_bytes(a.try_into().unwrap()) as usize).ok_or_else(||wasmtime::Error::msg("Invalid pointer"))?;
+        if len>8192||len%2!=0{return Err(wasmtime::Error::msg("Invalid guest string size"));}
+        let data=bytes.get(offset..offset.checked_add(len).ok_or_else(||wasmtime::Error::msg("Invalid string range"))?).ok_or_else(||wasmtime::Error::msg("Invalid string range"))?;
+        let words=data.chunks_exact(2).map(|v|u16::from_le_bytes([v[0],v[1]])).collect::<Vec<_>>();
+        let text=String::from_utf16(&words).map_err(|_|wasmtime::Error::msg("Invalid guest UTF-16"))?;
+        Ok(Value::Text(Rc::from(text)))
+    }
+    fn decode(caller:&mut Caller<'_,HostSlot>,t:Scalar,v:&Val)->wasmtime::Result<Value>{
+        let value=match (t,v){
+            (Scalar::Integer,Val::I64(n))=>Value::Small(*n),
+            (Scalar::Real,Val::F64(n))=>Value::Real(f64::from_bits(*n)),
+            (Scalar::Boolean,Val::I32(n))=>Value::Small(i64::from(*n!=0)),
+            (Scalar::String,Val::I32(ptr))=>string_from(caller,*ptr)?,
+            _=>return Err(wasmtime::Error::msg("Invalid V3 import value")),
+        };
+        if !value_type(t,&value){return Err(wasmtime::Error::msg("Invalid V3 value"));}
+        Ok(value)
+    }
+    fn encode(caller:&mut Caller<'_,HostSlot>,t:Scalar,value:Value)->wasmtime::Result<Val>{
+        if !value_type(t,&value){return Err(wasmtime::Error::msg("Wrong V3 API result type"));}
+        Ok(match (t,value){
+            (Scalar::Integer,Value::Small(n))=>Val::I64(n),
+            (Scalar::Boolean,Value::Small(n))=>Val::I32(n as i32),
+            (Scalar::Real,Value::Real(n))=>Val::F64(n.to_bits()),
+            (Scalar::String,Value::Text(s))=>{
+                let data=s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+                let Some(Extern::Func(new))=caller.get_export("__new") else {return Err(wasmtime::Error::msg("Missing guest allocator"));};
+                let ptr=new.typed::<(i32,i32),i32>(&*caller)?.call(&mut *caller,(data.len() as i32,2))?;
+                let Some(Extern::Memory(memory))=caller.get_export("memory") else{return Err(wasmtime::Error::msg("Missing guest memory"));};
+                memory.write(&mut *caller,ptr as usize,&data)?;
+                Val::I32(ptr)
+            }
+            _=>unreachable!(),
+        })
+    }
+    impl GuestCode {
+        pub fn new(bytes:&[u8],entry:&str,sigs:&[Signature])->Result<Self,String>{
+            let create=|| -> wasmtime::Result<Self>{
+                let engine=engine().map_err(wasmtime::Error::msg)?;
+                let module=Module::new(engine,bytes)?;
+                // Do not expose WASI, filesystem, clock, or ambient authority.
+                let mut linker=Linker::new(engine);
+                for (index,sig) in sigs.iter().cloned().enumerate(){
+                    let ty=FuncType::new(engine,sig.types.iter().copied().map(val_type),if sig.result==Scalar::Void{vec![]}else{vec![val_type(sig.result)]});
+                    let id=sig.id.clone();
+                    linker.func_new("gamewaffle",&id,ty,move |mut caller:Caller<'_,HostSlot>,args,results|{
+                        let values=args.iter().zip(&sig.types).map(|(v,t)|decode(&mut caller,*t,v)).collect::<wasmtime::Result<Vec<_>>>()?;
+                        let callback=caller.data().callback.ok_or_else(||wasmtime::Error::msg("No active engine call"))?;
+                        // SAFETY: installed only for the synchronous call below;
+                        // it is cleared before the borrowed host goes out of scope.
+                        let value=unsafe{(&mut *callback)(index,values)}.map_err(wasmtime::Error::msg)?;
+                        if sig.result!=Scalar::Void{results[0]=encode(&mut caller,sig.result,value.ok_or_else(||wasmtime::Error::msg("Missing API result"))?)?;}
+                        Ok(())
+                    })?;
+                }
+                linker.func_wrap("env","abort",|_:i32,_:i32,_:i32,_:i32|->wasmtime::Result<()>{Err(wasmtime::Error::msg("V3 guest trapped"))})?;
+                let mut store=Store::new(engine,HostSlot{callback:None,limits:StoreLimitsBuilder::new().memory_size(1024*1024).table_elements(4096).instances(1).build()});
+                store.limiter(|s|&mut s.limits);store.set_fuel(1_000_000)?;
+                let instance=linker.instantiate(&mut store,&module)?;
+                let run=instance.get_typed_func::<(i32,i32),i32>(&mut store,entry)?;
+                let consumed=instance.get_global(&mut store,"consumed").ok_or_else(||wasmtime::Error::msg("Missing budget counter"))?;
+                Ok(Self{instance:RefCell::new(Instance{store,run,consumed})})
+            };
+            create().map_err(|e|e.to_string())
+        }
+        pub fn run(&self,pc:i32,budget:i32,host:&mut HostCallback<'_>)->Result<(i32,i32),String>{
+            let mut instance=self.instance.try_borrow_mut().map_err(|_|"Reentrant V3 guest")?;
+            let Instance{store,run,consumed}= &mut *instance;
+            store.set_fuel(100_000+budget as u64*1000).map_err(|e|e.to_string())?;
+            consumed.set(&mut *store,Val::I32(0)).map_err(|e|e.to_string())?;
+            // SAFETY: the Wasmtime call is synchronous and all imported
+            // functions are under our control. Always clear callback on return.
+            let ptr=unsafe{std::mem::transmute::<*mut HostCallback<'_>,*mut HostCallback<'static>>(host as *mut _)};
+            store.data_mut().callback=Some(ptr);
+            let result=run.call(&mut *store,(pc,budget));
+            store.data_mut().callback=None;
+            let next=result.map_err(|e|e.to_string())?;
+            let used=consumed.get(&mut *store).i32().ok_or("Invalid budget counter")?;
+            Ok((next,used))
+        }
+    }
+}
+
+#[cfg(not(any(target_arch="wasm32",all(any(target_arch="x86_64",target_arch="aarch64"),any(target_os="linux",target_os="macos",target_os="windows")))))]
+mod backend {
+    use super::*;
+    pub(super) struct GuestCode;
+    impl GuestCode {
+        pub fn new(_: &[u8],_: &str,_: &[Signature])->Result<Self,String>{Err("V3 cartridges are not supported by this player".into())}
+        pub fn run(&self,_:i32,_:i32,_:&mut HostCallback<'_>)->Result<(i32,i32),String>{Err("V3 unavailable".into())}
+    }
+}

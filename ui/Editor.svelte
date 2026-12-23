@@ -47,6 +47,7 @@
   import {roomStyles,starterRoom} from '../src/room-styles.mjs';
   import { instanceNames, newInstanceName, spriteDragType } from '../src/instances.mjs';
 
+  let assemblyScript=$state(false);
   let project=$state(null), assets=$state([]), art=$state({}), tab=$state('room'), roomId=$state(''), spriteId=$state(''),
     scriptMode=$state('blocks'), scriptStatus=$state(''), tileId=$state(''), layerIndex=$state(0), assetKind=$state('sprite'), scriptDirty=$state(false),
     dirty=$state(false), busy=$state(false), error=$state(''), status=$state('Opening project…'), newId=$state(''),
@@ -368,7 +369,7 @@
         const names=instanceNames(map.entities);
         map.entities.forEach((entity,index)=>{entity.name=names[index];});
       }
-      projectPath=value.path;project=value.project;building=Boolean(value.building);
+      projectPath=value.path;project=value.project;building=Boolean(value.building);assemblyScript=Boolean(value.assemblyScript);
       currentProject=savedProject=JSON.stringify(value.project);
       roomId=project.start ?? Object.keys(project.rooms)[0];
       spriteId=Object.keys(project.sprites ?? {})[0] ?? '';
@@ -1611,6 +1612,15 @@
         <section class="card asseteditor" aria-label="Game settings">
           <div class="row heading"><h2>Game</h2><button type="button" onclick={openGameScript}><Blocks size={15}/>Open game script</button></div>
           <div class="project-options">
+            {#if assemblyScript}
+              <section aria-label="Script runtime">
+                <h3>Scripting</h3>
+                <label>Runtime <select value={project.scriptRuntime??'v2'} onchange={event=>set(project,'scriptRuntime',event.currentTarget.value)}>
+                  <option value="v2">V2 (compatible)</option>
+                  <option value="v3">V3 (AssemblyScript / WebAssembly)</option>
+                </select></label>
+              </section>
+            {/if}
             <section aria-label="Display settings">
               <h3>Display</h3>
               <div class="field-row">

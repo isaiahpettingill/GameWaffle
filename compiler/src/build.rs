@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 47;
+pub const RUNTIME_ABI: u32 = 48;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -212,6 +212,9 @@ fn build(
 ) -> Result<EditorBuild> {
     let manifest = store.read("project.json")?;
     let project: Value = serde_json::from_slice(&manifest)?;
+    if project["scriptRuntime"].as_str() == Some("v3") {
+        return Err("V3 projects must use the AssemblyScript compiler (npm run studio:browser or npm run cart)".into());
+    }
     let tolerate = previews.is_some();
     let audio = || compile_audio(&project["audio"], store, tolerate);
     #[cfg(not(target_arch = "wasm32"))]
