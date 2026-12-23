@@ -29,6 +29,10 @@ if (!process.argv.includes('--player-only')) {
   const starters=Object.fromEntries(roomStyles.map(([style])=>[style,starterProject('',style)]));
   await writeFile('web-built/site/starter-projects.json',JSON.stringify(starters));
   await cp('node_modules/blockly/media','web-built/site/blockly-media',{ recursive:true });
+  // The same browser compiler runs in the desktop WebView and service worker.
+  await build({configFile:false,base:'./',build:{target:'esnext',outDir:'web-built/site',emptyOutDir:false,
+    lib:{entry:'web-studio/v3-compiler.mjs',formats:['es'],fileName:()=> 'v3-compiler.js'},
+    rolldownOptions:{output:{codeSplitting:false}}}});
 }
 process.env.GAMEWAFFLE_STANDALONE = '1';
 await build();

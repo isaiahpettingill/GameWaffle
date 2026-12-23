@@ -32,15 +32,7 @@ if(process.argv.includes('--v3-compiler-only')){
   for(const name of ['assemblyscript','cbor-x','fflate','jpeg-js','json5','pngjs','qoa-format','@webgpu/glslang'])await dep(name);
   process.exit(0);
 }
-if(prebuilt){
-  await copyFile(process.execPath,join(target,'v3-tools',windows?'node.exe':'node'));
-  if(!windows)await chmod(join(target,'v3-tools/node'),0o755);
-}
 if(!prebuilt){
-  const {execFileSync}=await import('node:child_process');
-  execFileSync(process.execPath,['packaging/stage.mjs',join(target,'v3-tools'),'--v3-compiler-only'],{stdio:'inherit'});
-  await copyFile(process.execPath,join(target,'v3-tools',windows?'node.exe':'node'));
-  if(!windows)await chmod(join(target,'v3-tools/node'),0o755);
   for(const file of ['LICENSE','packaging/dependency-licenses','web-built/site','web-built/standalone']){
     await cp(file,join(target,file),{recursive:true});
   }

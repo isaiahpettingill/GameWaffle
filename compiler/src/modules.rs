@@ -46,8 +46,9 @@ fn load(
         if modules.contains_key(name) {
             continue;
         }
-        let path = format!("scripts/modules/{name}.ws");
-        let source = read_script(store,&path,None)?.ok_or_else(||format!("Cannot read {path}"))?;
+        let path = format!("scripts/modules/{name}.as");
+        let fallback=format!("scripts/modules/{name}.ws");
+        let source = read_script(store,&path,Some(&fallback))?.ok_or_else(||format!("Cannot read {path}"))?;
         let unit = source.debug_unit();
         if unit["events"]
             .as_object()

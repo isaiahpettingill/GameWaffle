@@ -279,7 +279,6 @@ impl GameDeclarations {
                 references: Some(&self.references),
             },
         )?;
-        #[cfg(target_arch="wasm32")]
         if self.v3 {
             let aliases: Object = self.aliases.iter().map(|(name, fields)| {
                 let fields: Object = fields.iter().map(|(key, alias)| {
@@ -332,7 +331,9 @@ fn legacy_v3_unit(unit: &Value) -> Result<Value> {
     let mut output=unit.clone();
     if let Some(routines)=output["routines"].as_object_mut() {
         for (name,routine) in routines.iter_mut() {
+            if reaches(name,name,&graph,&mut BTreeSet::new()) { return Err(format!("Recursion is not supported: {name}").into()); }
             if let Some(kind)=routine["returnType"].as_str() {
+                if routine["body"].is_array(){return Err(format!("Value function {name} must be a single-expression arrow").into());}
                 let value=match kind {
                     "integer"=>serde_json::json!(0), "real"=>serde_json::json!({"real":0}),
                     "boolean"=>serde_json::json!(false), "string"=>serde_json::json!(""),
@@ -340,8 +341,6 @@ fn legacy_v3_unit(unit: &Value) -> Result<Value> {
                 };
                 let fields=routine.as_object_mut().ok_or("Invalid routine")?;
                 fields.remove("body");fields.remove("returnType");fields.insert("result".into(),value);
-            }else if routine["body"].is_array()&&reaches(name,name,&graph,&mut BTreeSet::new()) {
-                routine["body"]=serde_json::json!([{"op":"return"}]);
             }
         }
     }
@@ -364,8 +363,9 @@ fn module_class(id:&str,unit:&Value)->Result<Option<Value>> {
 pub fn module_classes(store:&ProjectStore)->Result<Object> {
     let mut classes=Object::new();
     for path in store.list("")? {
-        let Some(id)=path.strip_prefix("scripts/modules/").and_then(|p|p.strip_suffix(".ws")).filter(|id|variable_name(id)) else {continue;};
-        let source=read_script(store,&path,None)?.ok_or("Missing module source")?;
+        let Some(id)=path.strip_prefix("scripts/modules/").and_then(|p|p.strip_suffix(".as").or_else(||p.strip_suffix(".ws"))).filter(|id|variable_name(id)) else {continue;};
+        let preferred=format!("scripts/modules/{id}.as");let fallback=format!("scripts/modules/{id}.ws");
+        let source=read_script(store,&preferred,Some(&fallback))?.ok_or("Missing module source")?;
         if let Some(fields)=module_class(id,&source.unit)?{classes.insert(id.into(),fields);}
     }
     Ok(classes)

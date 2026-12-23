@@ -16,7 +16,7 @@ use gamewaffle_compiler::{
     project::{Changes, Error, ProjectStore},
     script::parse_script_with_locations,
     seeds,
-    source::{read_script, read_tile_source, text_with_layout},
+    source::{assembly_metadata_document,decode_assembly,read_script, read_tile_source, text_with_layout},
 };
 use http::Method;
 use serde::Serialize;
@@ -530,10 +530,10 @@ impl Editor {
                 Reply::json(&json!({"ok":true,"manifestChanged":project_changed}))
             }
             (&Method::GET, "/api/modules") => {
-                let modules: Vec<_> = files(&self.store, "scripts/modules")?
+                let modules: std::collections::BTreeSet<_> = files(&self.store, "scripts/modules")?
                     .into_iter()
                     .filter_map(|path| {
-                        let id = path.strip_prefix("scripts/modules/")?.strip_suffix(".ws")?;
+                        let rest=path.strip_prefix("scripts/modules/")?;let id=rest.strip_suffix(".as").or_else(||rest.strip_suffix(".ws"))?;
                         valid_id(id).then(|| id.to_owned())
                     })
                     .collect();
@@ -840,8 +840,10 @@ impl Editor {
 
     fn project_changes(&self, project: &Value) -> Result<Changes> {
         let old = self.project()?;
+        let mut manifest=project.clone();
+        let v3=project["scriptRuntime"]=="v3";
         let mut changes = Changes::from([(MANIFEST.into(), Some(manifest_bytes(project)?))]);
-        let configure = read_script(&self.store, "scripts/modules/room_defaults.ws", None)?
+        let configure = read_script(&self.store, "scripts/modules/room_defaults.as", Some("scripts/modules/room_defaults.ws"))?
             .is_some_and(|source| {
                 source.unit["routines"]["configure"]["body"].is_array()
                     && source.unit["routines"]["configure"]["params"]
@@ -851,7 +853,8 @@ impl Editor {
         if let Some(rooms) = project["rooms"].as_object() {
             for (id, room) in rooms {
                 if old["rooms"].get(id).is_none() && room["script"].is_null() {
-                    let path = ScriptPath::Room(id).default_path();
+                    let mut path = ScriptPath::Room(id).default_path();
+                    if v3 {path=path.trim_end_matches(".ws").to_owned()+".as";manifest["rooms"][id]["script"]=path.clone().into();}
                     if !valid_id(id) {
                         return Err("Invalid room name".into());
                     }
@@ -867,7 +870,7 @@ impl Editor {
                             .unwrap()
                             .push(json!({"op":"call","name":"room_defaults.configure","args":[]}));
                     }
-                    changes.insert(path, Some(format_script(&unit)?.into_bytes()));
+                    changes.insert(path, Some(if v3{assembly_metadata_document(&unit,None)?}else{format_script(&unit)?}.into_bytes()));
                 }
             }
         }
@@ -880,13 +883,16 @@ impl Editor {
                     if !valid_id(id) {
                         return Err("Invalid tile name".into());
                     }
-                    let path = ScriptPath::Tile(id).default_path();
+                    let mut path = ScriptPath::Tile(id).default_path();
+                    if v3 {path=path.trim_end_matches(".ws").to_owned()+".as";manifest["tiles"][id]["script"]=path.clone().into();}
                     if read_optional(&self.store, &path)?.is_none() {
-                        changes.insert(path, Some(format_script(&seeds::tile(tile))?.into_bytes()));
+                        let unit=seeds::tile(tile);
+                        changes.insert(path, Some(if v3{assembly_metadata_document(&unit,None)?}else{format_script(&unit)?}.into_bytes()));
                     }
                 }
             }
         }
+        if v3{changes.insert(MANIFEST.into(),Some(manifest_bytes(&manifest)?));}
         Ok(changes)
     }
 
@@ -1129,7 +1135,8 @@ impl Editor {
             }
             entities.as_array_mut().ok_or("Choose a room with entity placements")?.push(placement);
         }
-        let path = if prefer_native_text(&preferred) {
+        let v3=project["scriptRuntime"]=="v3";
+        let path = if v3 {script.default_path().trim_end_matches(".ws").to_owned()+".as"} else if prefer_native_text(&preferred) {
             preferred
         } else {
             script.default_path()
@@ -1138,7 +1145,7 @@ impl Editor {
         let changes = Changes::from([
             (
                 path,
-                Some(text_with_layout(&format_script(&unit)?, layout.as_ref())?.into_bytes()),
+                Some(if v3{assembly_metadata_document(&unit,layout.as_ref())?}else{text_with_layout(&format_script(&unit)?, layout.as_ref())?}.into_bytes()),
             ),
             (MANIFEST.into(), Some(manifest_bytes(&project)?)),
         ]);
@@ -1312,36 +1319,28 @@ impl Editor {
                 {
                     return Err("Move game declarations into the Game script".into());
                 }
-                let formatted = format_script(&unit)?;
-                let text = unit["source"].as_str().unwrap_or(&formatted);
-                let parsed = gamewaffle_compiler::script::parse_script(text)?;
-                let has_blocks = unit.get("events").is_some() || unit.get("routines").is_some();
-                if unit["source"].is_string() && has_blocks && format_script(&parsed)? != formatted
-                {
-                    return Err("Text and blocks differ".into());
-                }
-                if matches!(script, ScriptPath::Module(_))
-                    && parsed["events"]
-                        .as_object()
-                        .is_some_and(|events| !events.is_empty())
-                {
-                    return Err("Modules can contain procedures and functions only".into());
-                }
-                let file = if prefer_native_text(&preferred) {
-                    preferred
-                } else {
-                    script.default_path()
-                };
-                let mut persisted = text_with_layout(text, unit.get("layout"))?;
-                if project["scriptRuntime"]=="v3" {
-                    if let Some(source)=unit["v3Source"].as_str().filter(|s|s.len()<=1_024_000) {
-                        if !persisted.is_empty()&&!persisted.ends_with('\n'){persisted.push('\n');}
-                        persisted.push_str("#@assemblyscript ");
-                        persisted.push_str(&serde_json::to_string(source)?);
-                        persisted.push('\n');
+                let (file,persisted,text)=if project["scriptRuntime"]=="v3"{
+                    let file=script.default_path().trim_end_matches(".ws").to_owned()+".as";
+                    let document=unit["assemblyDocument"].as_str().ok_or("V3 edits require an AssemblyScript document")?;
+                    let decoded=decode_assembly(&file,document.as_bytes())?;
+                    if matches!(script,ScriptPath::Module(_))&&decoded.unit["events"].as_object().is_some_and(|events|!events.is_empty()){
+                        return Err("Modules can contain procedures and functions only".into());
                     }
-                }
+                    (file,document.to_owned(),decoded.unit["v3Source"].as_str().unwrap_or_default().to_owned())
+                }else{
+                    let formatted=format_script(&unit)?;
+                    let text=unit["source"].as_str().unwrap_or(&formatted);
+                    let parsed=gamewaffle_compiler::script::parse_script(text)?;
+                    let has_blocks=unit.get("events").is_some()||unit.get("routines").is_some();
+                    if unit["source"].is_string()&&has_blocks&&format_script(&parsed)?!=formatted{return Err("Text and blocks differ".into());}
+                    if matches!(script,ScriptPath::Module(_))&&parsed["events"].as_object().is_some_and(|events|!events.is_empty()){return Err("Modules can contain procedures and functions only".into());}
+                    let file=if prefer_native_text(&preferred){preferred.clone()}else{script.default_path()};
+                    (file,text_with_layout(text,unit.get("layout"))?,text.to_owned())
+                };
                 let mut changes = Changes::from([(file.clone(), Some(persisted.into_bytes()))]);
+                if project["scriptRuntime"]=="v3" {
+                    if let Some(old)=stored.as_ref().map(|s|&s.path).filter(|old|old.as_str()!=file.as_str()) {changes.insert(old.clone(),None);}
+                }
                 let module = if let ScriptPath::Module(id) = script {
                     Some(id)
                 } else {
@@ -1437,6 +1436,7 @@ impl<'a> ScriptPath<'a> {
             return Ok((path.into(), None));
         }
         let path = self.default_path();
+        if matches!(self,Self::Module(_)) && project["scriptRuntime"]=="v3" {return Ok((path.trim_end_matches(".ws").to_owned()+".as",Some(path)));}
         let legacy = if matches!(self, Self::Game | Self::Room(..) | Self::Tile(..)) {
             Some(path.trim_end_matches(".ws").to_owned() + ".cbor")
         } else {

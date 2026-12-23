@@ -346,9 +346,9 @@ export async function readModuleClasses(root,store,read,changedModule){
   {
     const list=store?.list?await store.list('scripts/modules').catch(error=>{if(error.code==='ENOENT')return [];throw error;}):
       (await readdir(projectPath(root,'scripts/modules')).catch(error=>{if(error.code==='ENOENT')return [];throw error;})).map(name=>'scripts/modules/'+name);
-    if(changedModule)list.push('scripts/modules/'+changedModule+'.ws');
+    if(changedModule)list.push('scripts/modules/'+changedModule+'.as');
     for(const path of new Set(list)){
-      const id=/^scripts\/modules\/([A-Za-z_]\w*)\.ws$/.exec(path)?.[1];if(!id)continue;
+      const id=/^scripts\/modules\/([A-Za-z_]\w*)\.(?:ws|as)$/.exec(path)?.[1];if(!id)continue;
       const unit=(await loadModules({imports:[id]},read))[id],fields=moduleClass(id,unit);
       if(fields)classTypes[id]=fields;
     }

@@ -17,7 +17,7 @@ import {projectBasename,resourceName} from './resource-name.mjs';
 import {inheritGameDeclarations,initialGameScript,readGameScript,readGameScriptFile} from './game-script.mjs';
 import {initialTileScript,readTileScriptFile,tileStartsAnimated} from './tile-script.mjs';
 import {initialRoomScript,readRoomScriptFile,roomSettingKeys} from './room-script.mjs';
-import {decodeScriptSource,encodeScriptSource,entityScriptPath,readScriptFile,roomScriptPath,tileScriptPath} from './script-source.mjs';
+import {assemblyScriptPath,decodeScriptSource,encodeScriptSource,entityScriptPath,readScriptFile,roomScriptPath,tileScriptPath} from './script-source.mjs';
 import {updateRoomInit} from './room-exits.mjs';
 import {initialPropertyRows} from './init-properties.mjs';
 import { spawn } from 'node:child_process';
@@ -455,7 +455,8 @@ const server = createServer(async (req, res) => {
           const {sprite,x,y}=entity;
           const name=existing?instanceNames(room.entities)[index]:placement.name;
           if(typeof name!=='string'||!name.trim())throw Error('Name the player instance');
-          const {path:file,unit}=await readRoomScriptFile(id,room,store.read);
+          const {path:oldFile,unit}=await readRoomScriptFile(id,room,store.read);
+          const file=project.scriptRuntime==='v3'?assemblyScriptPath(oldFile):oldFile;
           const script=updateRoomInit(unit??initialRoomScript(room),[
             {op:'instance_property',instance:name,name:'player',value:slot},
             {op:'instance_property',instance:name,name:'spawn_when_connected',value:slot!==0},
@@ -479,36 +480,40 @@ const server = createServer(async (req, res) => {
           for(const [id,room] of Object.entries(project.rooms??{}))if(!Object.hasOwn(old.rooms,id)&&!room.script){
             if(!/^[A-Za-z0-9_-]{1,64}$/.test(id))throw Error('Invalid room name');
             const unit=initialRoomScript(room,project.roomDefaults);
-            const template=await store.read('scripts/modules/room_defaults.ws','utf8').catch(error=>{
-              if(error.code!=='ENOENT')throw error;
-              return null;
-            });
-            const configure=template!=null&&parseScript(template).routines?.configure;
+            const template=await readScriptFile(store.read,'scripts/modules/room_defaults.as','scripts/modules/room_defaults.ws');
+            const configure=template.unit?.routines?.configure;
             if(Array.isArray(configure?.body)&&!configure.params.length){
               unit.imports=['room_defaults'];
               unit.events.init.push({op:'call',name:'room_defaults.configure',args:[]});
             }
-            const path=roomScriptPath(id),source=encodeScriptSource(path,unit);
+            const path=project.scriptRuntime==='v3'?assemblyScriptPath(roomScriptPath(id)):roomScriptPath(id),source=encodeScriptSource(path,unit);
+            if(project.scriptRuntime==='v3')room.script=path;
             scripts.set('room:'+id,decodeScriptSource(path,source));files.push([path,source]);
           }
           for(const [id,tile] of Object.entries(project.tiles??{}))if(!Object.hasOwn(old.tiles??{},id)&&!tile.script&&tileStartsAnimated(tile)){
             if(!/^[A-Za-z0-9_-]{1,64}$/.test(id))throw Error('Invalid tile name');
-            const path=tileScriptPath(id),source=encodeScriptSource(path,initialTileScript(tile));
+            const path=project.scriptRuntime==='v3'?assemblyScriptPath(tileScriptPath(id)):tileScriptPath(id),source=encodeScriptSource(path,initialTileScript(tile));
+            if(project.scriptRuntime==='v3')tile.script=path;
             scripts.set('tile:'+id,decodeScriptSource(path,source));files.push([path,source]);
           }
+          files[0]=['project.json',JSON.stringify(project,null,2)+'\n'];
           await recompile(project,scripts,()=>store.save(files));
         });
         return send(res, 200, {ok:true,roomAuthoring:cartridge?.roomAuthoring??{}});
       }
       if(url.pathname==='/api/modules' && req.method==='GET'){
-        return send(res,200,(await store.list('scripts').catch(err=>{if(err.code==='ENOENT')return [];throw err;}))
-          .map(path=>path.match(/^scripts\/modules\/([A-Za-z_]\w*)\.ws$/)?.[1]).filter(Boolean).sort());
+        return send(res,200,[...new Set((await store.list('scripts').catch(err=>{if(err.code==='ENOENT')return [];throw err;}))
+          .map(path=>path.match(/^scripts\/modules\/([A-Za-z_]\w*)\.(?:ws|as)$/)?.[1]).filter(Boolean))].sort());
       }
       const mod=url.pathname.match(/^\/api\/module\/([A-Za-z_]\w{0,63})$/);
       if(mod){
-        const path='scripts/modules/'+mod[1]+'.ws';
+        const legacy='scripts/modules/'+mod[1]+'.ws',asPath=assemblyScriptPath(legacy);
+        const project=JSON.parse(await store.read('project.json','utf8'));
+        const path=project.scriptRuntime==='v3'?asPath:legacy;
         if(req.method==='GET'){
-          return send(res,200,decodeScriptSource(path,await store.read(path,'utf8')));
+          const {unit}=await readScriptFile(store.read,path,path===asPath?legacy:undefined);
+          if(!unit)throw Error('Unknown module '+mod[1]);
+          return send(res,200,unit);
         }
         if(req.method==='PUT'){
           const draft=await jsonBody(req);
@@ -519,11 +524,11 @@ const server = createServer(async (req, res) => {
             const project=JSON.parse(await store.read('project.json','utf8'));
             if(unit.collections&&project.scriptRuntime!=='v3')throw Error('Use V3 module classes');
             const migrated=explicitBehavior(project);
-            return history.save(path,source,()=>recompile(project,undefined,()=>store.save([
-              [path,source],...(migrated?[['project.json',JSON.stringify(project,null,2)+'\n']]:[]),
-            ]),override,mod[1]));
+            const files=[[path,source],...(migrated?[['project.json',JSON.stringify(project,null,2)+'\n']]:[])];
+            if(path!==legacy&&(await store.list('scripts/modules').catch(e=>{if(e.code==='ENOENT')return [];throw e;})).includes(legacy))files.push([legacy,null]);
+            return history.saveMany(files,()=>recompile(project,undefined,()=>store.save(files),override,mod[1]));
           });
-          return send(res,200,{ok:true,edit,source:unit.source});
+          return send(res,200,{ok:true,edit,source:unit.v3Source??unit.source});
         }
       }
       if(url.pathname==='/api/modules' && req.method==='POST'){
@@ -584,24 +589,27 @@ const server = createServer(async (req, res) => {
         if (req.method === 'PUT') {
           const script = await jsonBody(req);
           if((script.declarations||script.collections)&&!isGame)throw Error('Move game declarations into the Game script');
-          if(script.source!=null && formatScript(parseScript(script.source))!==formatScript(script))throw Error('Text and blocks differ');
+
           const saved=await change(async () => {
             const project = JSON.parse(await store.read('project.json','utf8'));
             if (!isGame&&!Object.hasOwn(project[collection]??{},id)) throw Error(isRoom?'Unknown room':isTile?'Unknown tile tag':'Unknown entity type');
             const migrated=explicitBehavior(project);
             const established=isGame?project.gameScript:project[collection][id].script;
-            const {path:file}=await scriptFile(project);
+            const {path:oldFile,unit:oldUnit}=await scriptFile(project);
+            const v3=project.scriptRuntime==='v3',file=v3?assemblyScriptPath(oldFile):oldFile;
+            if(!v3&&script.source!=null&&formatScript(parseScript(script.source))!==formatScript(script))throw Error('Text and blocks differ');
             if(isGame)project.gameScript=file;
-            else if(!isTile)project[collection][id].script = file;
+            else if(v3||!isTile)project[collection][id].script = file;
             const roomMigrated=isRoom&&roomSettingKeys.some(key=>Object.hasOwn(project.rooms[id],key));
             if(roomMigrated)for(const key of roomSettingKeys)delete project.rooms[id][key];
             const data=encodeScriptSource(file,script),unit=decodeScriptSource(file,data);
             if(isGame)for(const key of ['variables','flags','events','controls','menus','camera','minimap'])delete project[key];
             const scriptId=isGame?'game':isTile?'tile:'+id:isRoom?'room:'+id:id;
             const files=[[file,data]];
-            if(isGame||migrated||roomMigrated||!isTile&&!established)files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
+            if(v3&&oldFile!==file&&oldUnit&&(await store.list('scripts')).includes(oldFile))files.push([oldFile,null]);
+            if(v3||isGame||migrated||roomMigrated||!isTile&&!established)files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
             const edit=await history.saveMany(files,()=>recompile(project,new Map([[scriptId,unit]]),()=>store.save(files)));
-            return {edit,path:file,source:unit.source};
+            return {edit,path:file,source:unit.v3Source??unit.source};
           });
           return send(res, 200, {ok:true,...saved,roomAuthoring:cartridge?.roomAuthoring??{}});
         }

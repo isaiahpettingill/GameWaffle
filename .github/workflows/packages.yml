@@ -132,8 +132,7 @@ jobs:
         with: {name: package-Android-Studio, path: GameWaffle-Android-Studio.tar.gz, compression-level: 0, retention-days: 7}
       - if: github.event_name != 'pull_request'
         run: |
-          node packaging/stage.mjs v3-tools --v3-compiler-only
-          tar -czf desktop-assets.tgz LICENSE packaging/dependency-licenses web-built/site web-built/standalone v3-tools
+          tar -czf desktop-assets.tgz LICENSE packaging/dependency-licenses web-built/site web-built/standalone
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with: {name: desktop-assets, path: desktop-assets.tgz, compression-level: 0, retention-days: 1}

@@ -1,7 +1,7 @@
 // Restricted AssemblyScript text surface over the existing Blockly AST.
 // Class declarations are only emitted/accepted for an existing module file.
 import ts from 'typescript';
-import {formatScript} from '../wafflescript.mjs';
+import {normalizeV3Routines,validateV3Routines} from './routines.mjs';
 import {commands,identifier,queries,scalar,scopeType,receiverParams,isInstanceMethod} from './api.mjs';
 const q=JSON.stringify;
 const typeFrom=Object.fromEntries(Object.entries(scalar).map(([a,b])=>[b,a]));
@@ -17,6 +17,7 @@ const queryByName=Object.fromEntries(Object.keys(queries).map(name=>[queryName(n
 export const v3Locations=new WeakMap();
 const methodTypes=['integer','real','boolean','string'];
 export function formatV3(unit,moduleName=''){
+  unit=normalizeV3Routines(unit);
   let instance=false;
   const self={param:receiverParams[1]};
   const isSelf=v=>instance&&v?.param===self.param;
@@ -82,7 +83,12 @@ export function formatV3(unit,moduleName=''){
     }
     return pad+line+'\n';
   }).join('');
-  const lines=['import * as gw from "gamewaffle";'];
+  const config={};
+  for(const key of ['declarations','types','detached'])if(unit[key]!=null)config[key]=unit[key];
+  if(!moduleName&&unit.collections!=null)config.collections=unit.collections;
+  const initial=Object.fromEntries(Object.entries(unit.events??{}).map(([event,rows])=>[event,rows.filter(b=>b.op==='init_properties')]).filter(([,rows])=>rows.length));
+  if(Object.keys(initial).length)config.initial=initial;
+  const lines=['import * as gw from "gamewaffle";','// @gw-config '+q(config)];
   for(const name of unit.imports??[])lines.push('import { '+nameCheck(name)+' } from "./'+name+'";');
   for(const [name,value] of Object.entries(unit.constants??{}))lines.push('const '+nameCheck(name)+' = '+expression(value)+';');
   if(moduleName){
@@ -93,39 +99,32 @@ export function formatV3(unit,moduleName=''){
   for(const [name,r] of Object.entries(unit.routines??{})){
     instance=Boolean(moduleName&&isInstanceMethod(r));
     const args=r.params.map((p,i)=>nameCheck(p)+': '+scalar[r.paramTypes?.[i]??'integer']).slice(instance?2:0).join(', ');
-    // Functions require a scalar return type; a contextual cast, when needed,
-    // can be supplied in text. Blockly historically infers return types.
-    const infer=v=>{
-      if(v?.param){const idx=r.params.indexOf(v.param);return r.paramTypes?.[idx]??'integer';}
-      if(instance&&v?.call==='inventory.get'&&v.args[0]===moduleName&&isSelf(v.args[1])){
-        let type=moduleName;for(const field of v.args[2].split('.'))type=unit.collections?.types?.[type]?.[field]?.type;return type;
-      }
-      if(v?.calc&&['add','subtract','multiply','remainder','min','max','negate','abs'].includes(v.calc))return infer(v.left)==='real'||infer(v.right)==='real'?'real':'integer';
-      return inferLiteral(v);
-    };
-    const returnType=r.returnType?scalar[r.returnType]:r.body?'void':scalar[infer(r.result)]??'i64';
-    const lead=moduleName?(instance?'  ':'  static '):'function ';
-    lines.push(lead+nameCheck(name)+'('+args+'): '+returnType+' {\n'+(r.body?body(r.body,moduleName?2:1):'  '.repeat(moduleName?2:1)+'return '+expression(r.result)+';\n')+'  '.repeat(moduleName?1:0)+'}');
+    if(r.body){
+      const lead=moduleName?(instance?'  ':'  static '):'function ';
+      lines.push(lead+nameCheck(name)+'('+args+'): void {\n'+body(r.body,moduleName?2:1)+'  '.repeat(moduleName?1:0)+'}');
+    }else{
+      const lead=moduleName?(instance?'  ':'  static '):'const ';
+      lines.push(lead+nameCheck(name)+' = ('+args+')'+(r.returnType?': '+scalar[r.returnType]:'')+' => '+expression(r.result)+';');
+    }
   }
   instance=false;
   if(moduleName)lines.push('}');
   else for(const [event,rows] of Object.entries(unit.events??{}))lines.push('export function '+eventName(event)+'(): void {\n'+body(rows,1)+'}');
   return lines.join('\n\n')+'\n';
 }
-function inferLiteral(v){
-  if(typeof v==='boolean')return 'boolean';if(typeof v==='string')return 'string';if(v?.real!==undefined)return 'real';
-  if(v?.get!=null)return scopeType(v.scope);if(v?.actor)return queries['actor.'+v.actor]?.type;
-  if(v?.call)return queries[v.call]?.type;
-  if(['equal','not_equal','less','less_equal','greater','greater_equal','and','or','not'].includes(v?.calc))return 'boolean';
-  return 'integer';
-}
-
 export function parseV3(source,{moduleName='',original={}}={}){
   if(typeof source!=='string'||source.length>256_000)throw Error('V3 script is too large');
   const file=ts.createSourceFile('script.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   if(file.parseDiagnostics.length){const d=file.parseDiagnostics[0];throw Object.assign(Error(ts.flattenDiagnosticMessageText(d.messageText,'\n')),{from:d.start,to:d.start+d.length});}
   const fail=(node,message)=>{throw Object.assign(Error(message),{from:node.getStart(file),to:node.end});};
-  const unit={...original,events:{},routines:{},constants:{},imports:[]};delete unit.source;
+  const unit={events:{},routines:{},constants:{},imports:[]};
+  const match=/^\s*\/\/ @gw-config (.*)$/m.exec(source);
+  let config;
+  if(match){try{config=JSON.parse(match[1]);}catch{fail(file,'Invalid GameWaffle configuration');}
+    if(!config||typeof config!=='object'||Array.isArray(config))fail(file,'Invalid GameWaffle configuration');
+  }else config={...original,initial:Object.fromEntries(Object.entries(original.events??{}).map(([event,rows])=>[event,rows.filter(b=>b.op==='init_properties')]))};
+  for(const key of ['declarations','types','collections','detached'])if(config[key]!=null)unit[key]=config[key];
+
   let params=new Set(),instance=false;
   const self=()=>({param:receiverParams[1]});
   const inventory=()=>({param:receiverParams[0]});
@@ -273,24 +272,20 @@ export function parseV3(source,{moduleName='',original={}}={}){
     }
     return fail(node,'Use Blockly-compatible instructions; persistent values belong to the state API');
   }
-  function routine(node,name,isInstance=false){
+  function routine(node,name,isInstance=false,arrow=false){
     instance=isInstance;
-    if(!node.body||!node.type||node.typeParameters?.length)fail(node,'Specify a scalar or void return type');
+    if(!node.body||(!arrow&&!node.type)||node.typeParameters?.length)fail(node,'Specify a scalar or void return type');
     const names=node.parameters.map(p=>{if(!ts.isIdentifier(p.name)||!methodTypes.includes(typeFrom[p.type?.getText(file)])||p.initializer||p.dotDotDotToken)fail(p,'Use a named scalar parameter');return p.name.text;});
     if(new Set(names).size!==names.length)fail(node,'Duplicate parameter');
     const paramTypes=node.parameters.map(p=>typeFrom[p.type.getText(file)]);
     if(instance){if(names.some(n=>receiverParams.includes(n)))fail(node,'Receiver arguments are reserved');names.unshift(...receiverParams);paramTypes.unshift('string','integer');}
     params=new Set(names);
-    const resultType=node.type.getText(file);
-    if(resultType==='void')unit.routines[name]={params:names,paramTypes,body:body(node.body)};
-    else if(typeFrom[resultType]){
-      const rows=body(node.body);
-      // Preserve the compact legacy expression form on a round trip, but new
-      // value functions always retain their declared signature.
-      if(original.routines?.[name]?.result!==undefined&&rows.length===1&&rows[0].op==='return'&&JSON.stringify(rows[0].value)===JSON.stringify(original.routines[name].result))
-        unit.routines[name]={params:names,paramTypes,result:rows[0].value};
-      else unit.routines[name]={params:names,paramTypes,returnType:typeFrom[resultType],body:rows};
-    }else fail(node,'Specify a scalar return type');
+    const resultType=node.type?.getText(file);
+    if(arrow){
+      if(ts.isBlock(node.body)||resultType&&!typeFrom[resultType])fail(node,'Value functions must be single-expression arrows');
+      unit.routines[name]={params:names,paramTypes,...(resultType?{returnType:typeFrom[resultType]}:{}),result:expression(node.body)};
+    }else if(resultType==='void')unit.routines[name]={params:names,paramTypes,body:body(node.body)};
+    else fail(node,'Use a single-expression arrow for a value function');
     params=new Set();instance=false;
   }
   let foundClass=false;
@@ -307,6 +302,10 @@ export function parseV3(source,{moduleName='',original={}}={}){
       const fields=Object.create(null);
       for(const m of node.members){
         if(ts.isPropertyDeclaration(m)){
+          if(m.initializer&&ts.isArrowFunction(m.initializer)){
+            if(!ts.isIdentifier(m.name)||m.type||m.modifiers?.some(m=>m.kind!==ts.SyntaxKind.StaticKeyword)||Object.hasOwn(unit.routines,m.name.text))fail(m,'Use a unique named arrow function');
+            routine(m.initializer,m.name.text,!m.modifiers?.some(m=>m.kind===ts.SyntaxKind.StaticKeyword),true);continue;
+          }
           if(!ts.isIdentifier(m.name)||!m.type||m.modifiers?.length||m.questionToken||m.exclamationToken)fail(m,'Use a named instance field with a declared scalar or module type');
           const raw=m.type.getText(file),type=typeFrom[raw]??raw;
           if(!identifier(type)||Object.hasOwn(fields,m.name.text))fail(m,'Invalid or duplicate instance field');
@@ -334,24 +333,23 @@ export function parseV3(source,{moduleName='',original={}}={}){
         unit.events[event]=body(node.body);
       }else routine(node,name);
     }else if(ts.isVariableStatement(node)&&(node.declarationList.flags&ts.NodeFlags.Const)){
-      for(const d of node.declarationList.declarations){if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'Use a named constant');const v=expression(d.initializer);if(v===null||typeof v==='object'&&!Object.hasOwn(v,'real'))fail(d,'Use a scalar literal');unit.constants[d.name.text]=v;}
+      for(const d of node.declarationList.declarations){if(!ts.isIdentifier(d.name)||!d.initializer)fail(d,'Use a named constant');if(ts.isArrowFunction(d.initializer)){if(moduleName||Object.hasOwn(unit.routines,d.name.text))fail(d,'Use a unique arrow function');routine(d.initializer,d.name.text,false,true);continue;}const v=expression(d.initializer);if(v===null||typeof v==='object'&&!Object.hasOwn(v,'real'))fail(d,'Use a scalar literal');unit.constants[d.name.text]=v;}
     }else fail(node,'Only imports, constants, event functions and Studio module classes are allowed');
   }
   if(moduleName&&!foundClass)fail(file,'The Studio module requires its class');
   // Initial properties are not execution code. Preserve them while round-tripping.
-  for(const [event,rows] of Object.entries(original.events??{})){
-    const initial=rows.filter(b=>b.op==='init_properties');
+  for(const [event,initial] of Object.entries(config.initial??{})){
     if(initial.length)unit.events[event]=[...initial,...(unit.events[event]??[])];
   }
-  return unit;
+  validateV3Routines(unit);return unit;
 }
 
 export {recursiveRoutines} from './routines.mjs';
 
-// The saved source is editor metadata until the project format switches to AS.
+// Preserve author formatting when it still represents the current block tree.
 export function v3SourceFor(unit,moduleName=''){
   if(typeof unit.v3Source==='string'){
-    try{const parsed=parseV3(unit.v3Source,{moduleName,original:unit});if(formatScript(parsed)===formatScript(unit))return unit.v3Source;}catch{}
+    try{const parsed=parseV3(unit.v3Source,{moduleName,original:unit});if(formatV3(parsed,moduleName)===formatV3(unit,moduleName))return unit.v3Source;}catch{}
   }
   return formatV3(unit,moduleName);
 }

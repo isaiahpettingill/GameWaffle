@@ -22,7 +22,6 @@ impl Source {
     pub fn debug_unit(&self) -> Value {
         #[allow(unused_mut)]
         let mut unit = self.unit.clone();
-        #[cfg(target_arch="wasm32")]
         {
             unit["sourcePath"] = self.path.clone().into();
             if let Some(text) = &self.text { unit["source"] = text.clone().into(); }
@@ -106,8 +105,34 @@ pub fn read_tile_source(
     Ok(first)
 }
 
+pub fn decode_assembly(path:&str, bytes:&[u8])->Result<Source>{
+    let input=std::str::from_utf8(bytes)?;
+    let mut source=String::new();
+    let mut cache=None;
+    let mut layout=None;
+    for line in input.split_inclusive('\n'){
+        if let Some(data)=line.strip_prefix("// @gw-cache "){
+            if cache.is_some(){return Err("Duplicate AssemblyScript block cache".into());}
+            cache=Some(serde_json::from_str::<Value>(data.trim_end())?);
+        }else if let Some(data)=line.strip_prefix("// @gw-layout "){
+            layout=Some(serde_json::from_str::<Value>(data.trim_end())?);
+        }else{source.push_str(line);}
+    }
+    let cache=cache.ok_or("Missing AssemblyScript block cache; import or resave the source in Studio")?;
+    let fingerprint=source.as_bytes().iter().fold(2166136261u32,|h,b|(h^u32::from(*b)).wrapping_mul(16777619));
+    if cache["version"]!=1 || cache["fingerprint"].as_str()!=Some(format!("{fingerprint:08x}").as_str()){
+        return Err("AssemblyScript block cache is stale; import or resave the source in Studio".into());
+    }
+    let mut unit=cache["tree"].clone();
+    if !unit.is_object(){return Err("Invalid AssemblyScript block cache".into());}
+    unit["v3Source"]=source.clone().into();
+    unit["sourcePath"]=path.into();
+    Ok(Source{path:path.into(),unit,text:None,layout})
+}
+
 fn decode(path: &str, bytes: &[u8]) -> Result<Source> {
     let ext = Path::new(path).extension().and_then(|ext| ext.to_str());
+    if ext==Some("as"){return decode_assembly(path,bytes);}
     let (mut unit, text, layout) = if ext == Some("ws") {
         let text = std::str::from_utf8(bytes)?;
         let mut layout = None;
@@ -220,4 +245,64 @@ mod tests {
         assert!(source.text.is_some());
         assert!(source.unit["events"]["tick"].is_array());
     }
+}
+
+/// Write an engine-generated metadata edit without introducing legacy script
+/// storage. Existing AS executable text stays unchanged; new seeds contain
+/// only initial properties and optional parameterless room-default calls.
+pub fn assembly_metadata_document(unit:&Value,layout:Option<&Value>)->Result<String>{
+    let mut config=serde_json::Map::new();
+    for key in ["declarations","types","detached","collections"]{
+        if let Some(value)=unit.get(key){config.insert(key.into(),value.clone());}
+    }
+    let mut initial=serde_json::Map::new();
+    if let Some(events)=unit["events"].as_object(){
+        for (name,rows) in events{
+            let rows:Vec<_>=rows.as_array().into_iter().flatten().filter(|row|row["op"]=="init_properties").cloned().collect();
+            if !rows.is_empty(){initial.insert(name.clone(),Value::Array(rows));}
+        }
+    }
+    if !initial.is_empty(){config.insert("initial".into(),Value::Object(initial));}
+    let comment=format!("// @gw-config {}\n",serde_json::to_string(&config)?);
+    let mut source=String::new();
+    if let Some(previous)=unit["v3Source"].as_str(){
+        let mut replaced=false;
+        for line in previous.split_inclusive('\n'){
+            if line.trim_start().starts_with("// @gw-config "){
+                if !replaced{source.push_str(&comment);replaced=true;}
+            }else{source.push_str(line);}
+        }
+        if !source.ends_with('\n'){source.push('\n');}
+        if !replaced{source.push_str(&comment);}
+    }else{
+        if unit["routines"].as_object().is_some_and(|r|!r.is_empty()) || unit["constants"].as_object().is_some_and(|r|!r.is_empty()){
+            return Err("Open and resave this script in the V3 editor before changing its metadata".into());
+        }
+        source.push_str("import * as gw from \"gamewaffle\";\n");
+        source.push_str(&comment);
+        for name in unit["imports"].as_array().into_iter().flatten(){
+            let name=name.as_str().ok_or("Invalid module name")?;
+            if !crate::expression::variable_name(name){return Err("Invalid module name".into());}
+            source.push_str(&format!("import {{ {name} }} from \"./{name}\";\n"));
+        }
+        if let Some(events)=unit["events"].as_object(){
+            for (name,rows) in events{
+                let name=name.replace('_',"_u_").replace('.',"_d_");
+                source.push_str(&format!("export function on_{name}(): void {{\n"));
+                for row in rows.as_array().into_iter().flatten(){
+                    if row["op"]=="init_properties"{continue;}
+                    if row["op"]=="call"&&row["name"]=="room_defaults.configure"&&row["args"].as_array().is_some_and(Vec::is_empty){
+                        source.push_str("  room_defaults.configure();\n");
+                    }else{return Err("Open and resave this script in the V3 editor before changing its metadata".into());}
+                }
+                source.push_str("}\n");
+            }
+        }
+    }
+    let fingerprint=source.as_bytes().iter().fold(2166136261u32,|h,b|(h^u32::from(*b)).wrapping_mul(16777619));
+    let mut tree=unit.clone();
+    if let Some(tree)=tree.as_object_mut(){for key in ["source","sourcePath","v3Source","layout"]{tree.shift_remove(key);}}
+    source.push_str(&format!("// @gw-cache {}\n",serde_json::json!({"version":1,"fingerprint":format!("{fingerprint:08x}"),"tree":tree})));
+    if let Some(layout)=layout{source.push_str(&format!("// @gw-layout {}\n",serde_json::to_string(layout)?));}
+    Ok(source)
 }

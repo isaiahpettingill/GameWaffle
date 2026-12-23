@@ -28,7 +28,7 @@ fn main() -> Result<(), String> {
     assert_eq!(restored.scripted_global("range_total"),"8");
     assert_ne!(restored.scripted_global("iterator_id"),"0");
     assert_eq!(restored.scripted_global("instance_result"),"17");
-    assert_eq!(restored.scripted_global("recursive_result"),"720");
+    assert_eq!(restored.scripted_global("recursive_result"),"102");
     assert_eq!(engine.save_game()?,restored.save_game()?);
     println!("Native V3 cartridge execution and save/restore passed");
     Ok(())

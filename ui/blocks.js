@@ -738,7 +738,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     onImports(imports);
   }
   workspace.registerToolboxCategoryCallback('WAFFLE_ROUTINES',()=>{
-    const list=[block('proc'),data.v3?{...block('fn'),extraState:{parameters:[],returnType:'integer'},next:{block:{type:'waffle_return_value',inputs:{value:slot(0)}}}}:block('fn',null,{result:0}),block('use'),...(data.v3?[block('return_value',null,{value:0})]:[])];
+    const list=[block('proc'),data.v3?{...block('fn',null,{result:0}),extraState:{parameters:[],returnType:'integer'}}:block('fn',null,{result:0}),block('use')];
     for(const [isFunction,kind] of [[false,'waffle_call'],[true,'waffle_function_call']]){
       const name=data.routineNames(isFunction)[0];
       if(name)list.push({kind:'block',...routineCall(kind,name)});
@@ -1079,7 +1079,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       for(const [name,r] of Object.entries(script.routines??{})){
         const next=r.body && encodeStack(r.body);
         const signature={fields:{name},extraState:{parameters:routineParameters(r),...(r.returnType?{returnType:r.returnType}:{})}};
-        add('routine:'+name,r.returnType?{type:'waffle_fn',...signature,...(next?{next:{block:next}}:{})}:r.body?{type:'waffle_proc',...signature,...(next?{next:{block:next}}:{})}:
+        add('routine:'+name,r.body?{type:'waffle_proc',...signature,...(next?{next:{block:next}}:{})}:
           {type:'waffle_fn',...signature,inputs:{result:encodeValue(r.result)}});
       }
       for(const block of savedBlocks)upgradeBlock(block);
@@ -1287,8 +1287,8 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       if(['waffle_proc','waffle_fn'].includes(hat.type)){
         if(Object.hasOwn(routines,name))throw Error('Duplicate routine '+name);
         const signature=routineSignature(hat.parameters);
-        routines[name]=hat.returnType?{...signature,returnType:hat.getFieldValue('returnType'),body:decodeStack(hat.getNextBlock())}:hat.type==='waffle_proc'?{...signature,body:decodeStack(hat.getNextBlock())}:
-          {...signature,result:readValue(hat.getInputTargetBlock('result'))};
+        routines[name]=hat.type==='waffle_proc'?{...signature,body:decodeStack(hat.getNextBlock())}:
+          {...signature,...(hat.returnType?{returnType:hat.getFieldValue('returnType')}:{ }),result:readValue(hat.getInputTargetBlock('result'))};
         layout['routine:'+name]=[position.x,position.y];continue;
       }
       if(!activeRoot(hat)){
@@ -1308,7 +1308,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     const savedConstants=defined.constants;
     const collections=(data.gameScript||data.module&&data.v3)?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
     const hasCollections=collections&&(Object.keys(collections.types).length||Object.keys(collections.arrays).length||Object.keys(collections.inventories).length||collections.game||collections.players);
-    if(data.v3){const recursive=new Set(recursiveRoutines({routines}));for(const hat of declarations())hat.setWarningText(recursive.has(hat.getFieldValue('name'))?'Recursive function: call depth is limited to 128.':null,'recursion');}
+    if(data.v3){const recursive=new Set(recursiveRoutines({routines}));for(const hat of declarations())hat.setWarningText(recursive.has(hat.getFieldValue('name'))?'Recursion is not supported.':null,'recursion');}
     return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
   }
   function editRoutine(id,name,parameters){

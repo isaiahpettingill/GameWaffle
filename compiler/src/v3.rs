@@ -23,7 +23,7 @@ fn compiler_root()->Result<std::path::PathBuf>{
 }
 
 #[cfg(not(target_arch="wasm32"))]
-pub fn available()->bool {compiler_root().is_ok()}
+pub fn available()->bool {std::env::var_os("GAMEWAFFLE_V3_WEBVIEW").is_some() || compiler_root().is_ok()}
 #[cfg(target_arch="wasm32")]
 pub fn available()->bool {true}
 
@@ -31,6 +31,34 @@ pub fn available()->bool {true}
 pub fn attach(store:&ProjectStore,sprites:&mut BTreeMap<String,Sprite>)->Result<()>{
     use std::{process::Command,fs};
     use crate::project::create_archive;
+    if let Some(exe)=std::env::var_os("GAMEWAFFLE_V3_WEBVIEW"){
+        let temp=tempfile::tempdir()?;
+        let input=temp.path().join("jobs.json");
+        let output=temp.path().join("results.json");
+        let mut jobs=BTreeMap::new();
+        for (id,sprite) in sprites.iter(){
+            let mut events=BTreeMap::new();
+            for (event,program) in &sprite.program {
+                events.insert(event.clone(),program.v3_job.clone().ok_or_else(||format!("Missing V3 job {id}/{event}"))?);
+            }
+            if !events.is_empty(){jobs.insert(id.clone(),events);}
+        }
+        if jobs.is_empty(){return Ok(());}
+        fs::write(&input,serde_json::to_vec(&jobs)?)?;
+        let result=Command::new(exe).arg("--v3-compile").arg(&input).arg(&output).output()?;
+        if !result.status.success(){
+            let detail=fs::read_to_string(&output).unwrap_or_else(|_|String::from_utf8_lossy(&result.stderr).into_owned());
+            return Err(format!("AssemblyScript build failed: {detail}").into());
+        }
+        let mut guests:BTreeMap<String,BTreeMap<String,Vec<u8>>>=serde_json::from_slice(&fs::read(output)?)?;
+        for (id,sprite) in sprites {
+            for (event,program) in &mut sprite.program{
+                let bytes=guests.get_mut(id).and_then(|events|events.remove(event)).ok_or_else(||format!("Missing compiled guest {id}/{event}"))?;
+                program.v3=Some(ciborium::from_reader(bytes.as_slice())?);
+            }
+        }
+        return Ok(());
+    }
     let root=compiler_root()?;
     let temp=tempfile::tempdir()?;
     let archive=temp.path().join("draft.waffleproj");

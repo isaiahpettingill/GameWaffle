@@ -13,15 +13,8 @@ const Item=parseV3(`export class Item {
     gw.wait(2);
     this.value += amount;
   }
-  read(): i64 {
-    let value = this.value;
-    if (value < 0) { return 0; }
-    return value;
-  }
-  factorial(n: i64): i64 {
-    if (n <= 1) { return 1; }
-    return n * this.factorial(n - 1);
-  }
+  read = (): i64 => this.value;
+  scale = (n: i64): i64 => this.value * n;
 }`,{moduleName:'Item'});
 assert.deepEqual(parseV3(formatV3(Item,'Item'),{moduleName:'Item'}).routines,Item.routines);
 Item.source='\n\n'+formatScript(Item);
@@ -57,7 +50,7 @@ const unit={imports:['Item'],routines:{finish:{params:['message','speed'],paramT
   {op:'set',scope:'global',name:'method_wait',value:1},
   {op:'call',name:'Item.add',args:['bag',2,7]},
   {op:'set',scope:'global',name:'instance_result',value:{call:'Item.read',args:['bag',1]}},
-  {op:'set',scope:'global',name:'recursive_result',value:{call:'Item.factorial',args:['bag',1,6]}},
+  {op:'set',scope:'global',name:'recursive_result',value:{call:'Item.scale',args:['bag',1,6]}},
 ],tick:[
   {op:'if',condition:{calc:'equal',left:{scope:'global',get:'method_wait'},right:1},body:[
     {op:'inventory_remove',inventory:'bag',index:1},

@@ -8,9 +8,9 @@ compiler. HTML exports, desktop players and the Android player share the V3 cart
 
 ## Authoring
 
-Blockly's typed tree is still the canonical source. The existing toolboxes,
+AssemblyScript (.as) is the V3 source format. Blockly layout and a verified tree cache are stored in source comments. The existing toolboxes,
 drag-in functions and constructs, script surfaces and module creation remain
-available. The **V3 AS** text tab round-trips to the same tree. A class in that
+available. The **AssemblyScript** text tab round-trips to the same tree. A class in that
 restricted text syntax must match a module created in Studio. Standalone
 classes, arbitrary imports, pointers and recursion are not allowed. The module
 class can declare scalar or owned record fields; Blockly exposes the matching
@@ -41,9 +41,7 @@ export class Item {
     gw.wait(2);
     this.value += amount;
   }
-  read(): i64 {
-    return this.value;
-  }
+  read = (): i64 => this.value;
 }
 ```
 
@@ -96,31 +94,32 @@ executes it, suspends an event, and restores the continuation from an engine sav
 
 ## Limitations
 
-Native Studio sends the validated project draft to the same AssemblyScript
-compiler as the Node-hosted Studio. Desktop packaging stages a dedicated Node
-compiler tool directory; the player itself does not need Node. The standalone
-browser Studio includes a service-worker AssemblyScript compiler. It validates
-the draft in Rust, compiles missing event guests in the browser, and retries
-the transaction with the guest artifacts before committing the draft. No
-Node server is needed. The compiler is a separate module of the service worker; the player does
-not include it.
+Packaged desktop Studio uses an isolated platform WebView compiler process.
+The browser Studio compiles in its service worker. Neither requires a Node
+compiler process. Developer command-line compilation still supports Node.
+The runtime on desktop remains Wasmtime and on Android remains Wasmi.
+The developer Android/Termux Studio package still uses its Node host.
 
-V3 remains an experimental restricted language. Class instances are engine-owned
-records, not arbitrary AssemblyScript references. Instance procedures support
-the same control flow as other procedures. Value functions have typed return
-values, stack locals, multiple statements, branches and loops. They can call
-other synchronous routines and recurse (including mutually recursive routines).
-The editor warns about recursion; depth is limited to 128 and synchronous code
-has a bounded instruction budget. Functions must return on every path and
-cannot wait. Recursive procedures must also be synchronous. Commands that
-require asset discovery or special resumable constructs stay in events or
-non-recursive procedures. A class
+Convert V2 projects without overwriting them:
+
+```sh
+npm run migrate:v3 -- old.waffleproj new.waffleproj
+```
+
+The converter accepts a project directory or archive, moves object definitions
+to modules, preserves assets and reports unsupported scripts instead of
+writing an incomplete result. Review and playtest converted projects.
+
+V3 remains a restricted language. Class instances are engine-owned records.
+Void procedures can suspend. Value functions use single-expression arrows,
+never suspend, and cannot recurse. Direct and indirect recursion is rejected.
+A class
 receiver is a top-level inventory object, not an arbitrary heap reference.
 Shader chains accept up to 512 dynamic values, bounded by the existing shader
 uniform limits. The schema audit compiles executable command/reporter cases,
 but is not an exhaustive behavioral equivalence proof for every argument or
 asset. Compile-time property blocks remain in the existing engine compiler.
-Source mapping is to authored AssemblyScript, not optimized WASM instructions. The legacy WaffleScript file still serves as an intermediate storage format.
+Source mapping is to authored AssemblyScript, not optimized WASM instructions. Legacy WaffleScript is read for V2 compatibility and migration.
 Unsupported blocks fail compilation. The authoring subset
 has i64, f64, boolean and string, with wrapping integer arithmetic. It does
 not expose the full AssemblyScript language. Treat V3 cartridges as

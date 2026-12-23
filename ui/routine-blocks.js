@@ -132,9 +132,8 @@ export function registerRoutineBlocks(registry){
       this.loadExtraState=state=>{
         if(isFunction&&state.returnType){
           this.returnType=state.returnType;
-          this.removeInput('result',true);
           this.getInput('heading').appendField('returns').appendField(new Blockly.FieldDropdown(Object.keys(typedDefaults).map(t=>[t,t])),'returnType');
-          this.setFieldValue(state.returnType,'returnType');this.setNextStatement(true,'waffle');
+          this.setFieldValue(state.returnType,'returnType');
         }
         this.updateSignature(state.parameters??[]);
       };

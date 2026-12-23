@@ -1,8 +1,9 @@
 // Lower Blockly's typed event model into resumable AssemblyScript functions.
 // Every suspension point has an explicit PC. No guest heap or call stack is
 // part of the save format; only the host-owned typed slots are persistent.
+import {validateV3Routines} from './routines.mjs';
 import { commands, queries, scalar, scopeType, receiverParams, isInstanceMethod } from './api.mjs';
-import {v3SourceFor,parseV3,v3Locations,recursiveRoutines} from './source.mjs';
+import {v3SourceFor,parseV3,v3Locations} from './source.mjs';
 import {physicsArgumentDefault} from '../physics-units.mjs';
 import {scriptType} from '../script-types.mjs';
 import {compileScript} from '../script.mjs';
@@ -36,6 +37,7 @@ function sourceLabels(unit,owner,labels){
 }
 export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=false,eventFilter}={}){
   const imports=new Map(), functions=[], events={}, active=new Set(), types=new Map(), valueFunctions=new Map();
+  for(const u of [unit,...Object.values(modules)])validateV3Routines(u);
   const labels=new WeakMap();
   sourceLabels(unit,owner,labels);
   for(const [id,module] of Object.entries(modules))sourceLabels(module,'module:'+id,labels);
@@ -120,92 +122,19 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
           });
           return invoke('command.'+b.op,args,'void',bridgeCommand(b,args)).code+'; ';
   }
-  function valueCall(call,procedure=false){
+  function valueCall(call){
+    if(active.has(call.r))throw Error('Recursion is not supported');
     let compiled=valueFunctions.get(call.r);
     if(!compiled){
       const name='routine_'+serial++,parameters=call.args.map((a,i)=>literal(a.type,'p'+i));
       const handle=call.cls?literal('integer','receiver'):undefined;
       const setup=call.cls?'let receiver: i64 = '+invoke('instance.bind',[parameters[0],parameters[1],text(call.cls)],'integer').code+'; ':'';
-      const declared=procedure?'void':call.r.returnType;
-      if(!declared&&active.has(call.r))throw Error('Recursive functions require an explicit scalar return type');
-      if(declared&&declared!=='void'&&!scalar[declared])throw Error('Expected a scalar return type');
-      if(declared){compiled={name,type:declared};valueFunctions.set(call.r,compiled);}
-      const result=inRoutine({...call,args:parameters,handle},r=>{
-        if(declared){
-          const rows=r.body??[{op:'return',value:r.result}];
-          if(declared!=='void'&&!alwaysReturns(rows))throw Error('Value function must return a value on every path');
-          return {type:declared,code:syncBody(rows,declared)+(declared==='void'?'callDepth--;':'unreachable();')};
-        }
-        const result=expression(r.result);
-        return {type:result.type,code:'return '+result.code+';'};
-      });
+      const result=inRoutine({...call,args:parameters,handle},r=>convert(expression(r.result),r.returnType));
+      if(!scalar[result.type])throw Error('Expected a scalar return type');
       compiled={name,type:result.type};valueFunctions.set(call.r,compiled);
-      functions.push('function '+name+'('+parameters.map(p=>p.code+': '+scalar[p.type]).join(', ')+'): '+(scalar[result.type]??'void')+' { '+(declared?'if (++callDepth > 128 || --functionFuel < 0) unreachable(); ':'')+setup+result.code+' }');
+      functions.push('function '+name+'('+parameters.map(p=>p.code+': '+scalar[p.type]).join(', ')+'): '+scalar[result.type]+' { '+setup+'return '+result.code+'; }');
     }
     return literal(compiled.type,compiled.name+'('+call.args.map(a=>a.code).join(', ')+')');
-  }
-  function alwaysReturns(rows){
-    return rows.some(b=>b.op==='return'&&Object.hasOwn(b,'value')||
-      b.op==='if'&&alwaysReturns(b.body??[])&&alwaysReturns(b.otherwise??[])||
-      b.op==='match'&&b.arms.some(a=>a.patterns===null)&&b.arms.every(a=>alwaysReturns(a.body??[])));
-  }
-  // Synchronous value functions use real WASM stack locals. They cannot wait:
-  // the engine only serializes resumable event frames, not WASM stacks.
-  function syncBody(rows,resultType,loop=false){
-    const outer=bind,locals=new Set();bind=new Map(bind);let code='';
-    try{
-      for(const b of rows){
-        code+='if (--functionFuel < 0) unreachable(); ';
-        if(b.op==='return'){
-          if(resultType==='void'){if(Object.hasOwn(b,'value'))throw Error('Procedure cannot return a value');code+='callDepth--; return; ';continue;}
-          if(!Object.hasOwn(b,'value'))throw Error('Return a value from this function');
-          const result=convert(expression(b.value),resultType),slot='result_'+serial++;
-          code+='let '+slot+': '+scalar[resultType]+' = '+result.code+'; callDepth--; return '+slot+'; ';
-        }else if(b.op==='let'){
-          if(locals.has(b.name))throw Error('Duplicate local '+b.name);
-          locals.add(b.name);const v=expression(b.value),slot='local_'+serial++;
-          code+='let '+slot+': '+scalar[v.type]+' = '+v.code+'; ';bind.set(b.name,literal(v.type,slot));
-        }else if(b.op==='if'){
-          code+='if ('+convert(expression(b.condition),'boolean').code+') { '+syncBody(b.body,resultType,loop)+' } else { '+syncBody(b.otherwise??[],resultType,loop)+' } ';
-        }else if(b.op==='while'){
-          code+='while ('+convert(expression(b.condition),'boolean').code+') { if (--functionFuel < 0) unreachable(); '+syncBody(b.body,resultType,true)+' } ';
-        }else if(b.op==='repeat'){
-          const n='repeat_'+serial++;
-          code+='for (let '+n+' = '+convert(expression(b.times),'integer').code+'; '+n+' > 0; '+n+'--) { if (--functionFuel < 0) unreachable(); '+syncBody(b.body,resultType,true)+' } ';
-        }else if(b.op==='for_range'){
-          const i='range_'+serial++,last=i+'_end',step=i+'_step';
-          const first=convert(expression(b.first??1),'integer').code,end=convert(expression(b.last??10),'integer').code,inc=convert(expression(b.step??1),'integer').code;
-          const previous=bind;bind=new Map(bind).set(b.name,literal('integer',i));
-          const body=syncBody(b.body,resultType,true);bind=previous;
-          code+='let '+last+' = '+end+', '+step+' = '+inc+'; for (let '+i+' = '+first+'; '+step+' != 0 && ('+step+' > 0 ? '+i+' <= '+last+' : '+i+' >= '+last+'); '+i+' += '+step+') { if (--functionFuel < 0) unreachable(); '+body+' } ';
-        }else if(b.op==='match'){
-          const subject=expression(b.subject),slot='match_'+serial++;
-          code+='let '+slot+': '+scalar[subject.type]+' = '+subject.code+'; ';
-          for(const [i,arm] of b.arms.entries()){
-            if(arm.patterns===null){code+=(i?'else ':'')+'{ '+syncBody(arm.body,resultType,loop)+' } ';continue;}
-            const test=arm.patterns.map(p=>slot+' == '+convert(expression(p),subject.type).code).join(' || ');
-            code+=(i?'else ':'')+'if ('+test+') { '+syncBody(arm.body,resultType,loop)+' } ';
-          }
-        }else if(b.op==='break'||b.op==='continue'){
-          if(!loop)throw Error(b.op+' must be in a loop');code+=b.op+'; ';
-        }else if(b.op==='set'||b.op==='change'){
-          const v=b.op==='set'?expression(b.value):expression({calc:'add',left:{get:b.name,scope:b.scope},right:b.value});
-          code+=stateSet(b.scope,b.name,v);
-        }else if(b.op==='inventory_set'&&receiver&&b.inventory===receiver.cls&&b.index?.param===receiverParams[1]){
-          const type=propertyType(registry?.collections??validateCollections({types:script.collections.types,inventories:{[receiver.cls]:[receiver.cls]}}),receiver.cls,b.property);
-          code+=invoke('instance.set',[receiver.inventory,receiver.handle,text(receiver.cls),text(b.property),convert(expression(b.value),type)]).code+'; ';
-        }else if(b.op==='call'){
-          const call=routine(b.name,b.args.map(expression));
-          if(!call.r.body||call.r.returnType)throw Error('Expected a procedure');
-          code+=valueCall(call,true).code+'; ';
-        }else if(b.op==='wait'||b.op==='wait_seconds')throw Error('A synchronous value function or recursive procedure cannot suspend');
-        else if(commands[b.op]&&!['spawn','fire_projectile','draw_hud_sprite','draw_background_sprite','draw_text','set_hud_font','set_room_background_image','set_room_shader'].includes(b.op)){
-          code+=commandCode(b);
-        }else throw Error('Unsupported synchronous block '+b.op+'; use a resumable event or procedure');
-
-      }
-      return code;
-    }finally{bind=outer;}
   }
   function expression(v){
     if(typeof v==='string')return text(v);
@@ -444,9 +373,6 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
         }else if(b.op==='call'){
           const call=routine(b.name,b.args.map(expression));
           if(!call.r.body||call.r.returnType)throw Error('Expected a procedure');
-          if(recursiveRoutines(call.target).includes(call.name)){
-            next=add(valueCall(call,true).code+'; '+go(next));continue;
-          }
           if(active.has(call.r))throw Error('Recursive resumable procedure is not supported');
           const slots=call.args.map(a=>({name:'param_'+serial++,type:a.type}));
           const returnTo=next;
@@ -473,14 +399,14 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
     if(entry===-1)continue;
     const name='event_'+Object.keys(events).length;
     events[event]={export:name,entry,states:cases.length,debug};
-    functions.push('export function '+name+'(pc: i32, budget: i32): i32 {\n  callDepth = 0; functionFuel = 10000;\n  while (budget-- > 0 && pc >= 0) {\n    consumed++;\n    switch (pc) {\n'+cases.map((code,i)=>'      case '+i+': { '+code+' }').join('\n')+'\n      default: unreachable();\n    }\n  }\n  return pc;\n}');
+    functions.push('export function '+name+'(pc: i32, budget: i32): i32 {\n  while (budget-- > 0 && pc >= 0) {\n    consumed++;\n    switch (pc) {\n'+cases.map((code,i)=>'      case '+i+': { '+code+' }').join('\n')+'\n      default: unreachable();\n    }\n  }\n  return pc;\n}');
   }
-  for(const [name,r] of Object.entries(unit.routines??{}))if(r.returnType||r.body&&recursiveRoutines(unit).includes(name)){
+  for(const [name,r] of Object.entries(unit.routines??{}))if(!r.body){
     const args=r.params.map((_,i)=>expression(defaultValue(r.paramTypes?.[i]??'integer')));
-    valueCall(routine(name,args),!r.returnType);
+    valueCall(routine(name,args));
   }
   const declarations=[...imports.values()].map(({id,types,result})=>'@external("gamewaffle", "'+id+'") declare function '+id+'('+types.map((t,i)=>'p'+i+': '+scalar[t]).join(', ')+'): '+(scalar[result]??'void')+';');
-  return {source:[...declarations,'export let consumed: i32 = 0;','let callDepth: i32 = 0; let functionFuel: i32 = 10000;',...functions].join('\n\n'),manifest:{version:3,owner,events,warnings:recursiveRoutines(unit).map(name=>'Recursive function '+name+' (call depth limited to 128)'),imports:[...imports.values()]}};
+  return {source:[...declarations,'export let consumed: i32 = 0;',...functions].join('\n\n'),manifest:{version:3,owner,events,imports:[...imports.values()]}};
 }
 
 export async function compileV3(unit,options){

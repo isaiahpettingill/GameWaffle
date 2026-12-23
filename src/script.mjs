@@ -1,4 +1,4 @@
-import {recursiveRoutines} from './v3/routines.mjs';
+import {validateV3Routines} from './v3/routines.mjs';
 import { actorReadings, Blocks, Events, controlTransfers, inputEvent, receivedEvent, timerEvent, controllerEvent, Opcodes, messageInputs, entityQueries, entityQueryFor, cloneScopes, entityGroups, nextContactQuery, reporters, commandScopeError, collectionCommands, collectionQueries, roomTrackCommands, valueInput } from './schema.mjs';
 import {inventoryTypes,propertyAliases,propertyType,scalarTypes,validateCollections} from './collections.mjs';
 import {validResourceText} from './resource-tables.mjs';
@@ -101,9 +101,9 @@ const buttons = ['up','down','left','right','a','b','x','menu'];
 // V3 value functions execute in WASM. The legacy compiler only needs their
 // signature to build metadata/straight-line adapters; it must not inline them.
 export function legacyV3Unit(unit){
-  const recursive=new Set(recursiveRoutines(unit));
+  validateV3Routines(unit);
   return {...unit,routines:Object.fromEntries(Object.entries(unit.routines??{}).map(([name,r])=>{
-    if(!r.returnType)return [name,recursive.has(name)&&r.body?{...r,body:[{op:'return'}]}:r];
+    if(!r.returnType)return [name,r];
     if(!Object.hasOwn(defaults,r.returnType))throw Error('Invalid value function return type');
     const {body,returnType,...signature}=r;
     return [name,{...signature,result:defaults[returnType]}];

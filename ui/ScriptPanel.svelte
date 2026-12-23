@@ -3,8 +3,10 @@
   import {draftFile} from './recovery.js';
   import { onMount,tick } from 'svelte';
   import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
-  import {mountText,validateText} from './text-editor.js';
-  import {v3SourceFor,parseV3} from '../src/v3/source.mjs';
+  import {mountText,validateText,validateUnit} from './text-editor.js';
+  import {assemblyDocument} from '../src/script-source.mjs';
+  import {normalizeV3Routines} from '../src/v3/routines.mjs';
+  import {v3SourceFor,parseV3,formatV3} from '../src/v3/source.mjs';
   import Modal from './Modal.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
@@ -54,7 +56,7 @@
   export function reportSaveError(){
     if(!error)return '';
     errorNotice?.focus();
-    return `${selected?selected+'.ws':title}: ${error}`;
+    return `${selected?selected+(references.v3?'.as':'.ws'):title}: ${error}`;
   }
   $effect(()=>{status=recovered?'Recovered script draft':saving?'Saving script…':dirty?'Unsaved script':'';});
   onMount(()=>{
@@ -70,7 +72,7 @@
     const unit=parseV3(source,{moduleName:selected,original});
     // The existing semantic validator remains authoritative for Blocks and the
     // shared project save format.
-    await validateText(formatScript(unit),selected,registry());
+    await validateUnit(unit,selected,registry(),source);
     unit.v3Source=source;
     return unit;
   }
@@ -89,9 +91,9 @@
       if(pendingSave)await pendingSave;
       const unit=mode==='blocks'?blockEditor.save():await validateCurrent(textEditor.source());
       if(mode!=='blocks')unit.layout=original?.layout;
-      if(mode==='blocks'&&original?.source&&formatScript(original)===formatScript(unit)){unit.source=original.source;unit.v3Source=original.v3Source;}
+      if(mode==='blocks'&&original){if(references.v3)unit.v3Source=original.v3Source;else if(original.source&&formatScript(original)===formatScript(unit))unit.source=original.source;}
       const source=next==='blocks'?null:sourceFor(unit,next);
-      original={...unit,source:mode==='text'?textEditor.source():unit.source??formatScript(unit)};
+      original=references.v3?unit:{...unit,source:mode==='text'?textEditor.source():unit.source??formatScript(unit)};
       textEditor?.dispose();textEditor=null;
       mode=next;
       if(next==='blocks')blockEditor.load(unit);
@@ -119,11 +121,13 @@
       if(previous?.mode==='text' && previous.source===(data.source??formatScript(data))){
         await draft.write(null);previous=null;
       }
+      if(references.v3){data=normalizeV3Routines(data);if(mode==='text')mode='v3';}
       original=data;textEditor?.dispose();textEditor=null;
       blockEditor.setRoomContext((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected));
       blockEditor.load(data);
       recovered=!!previous;dirty=recovered;
       mode=previous?.mode??mode;
+      if(references.v3&&mode==='text')mode='v3';
       if(mode!=='blocks'){
         let source;
         try{source=previous?.source??sourceFor(data,mode);}catch(err){mode='blocks';error=err.message;}
@@ -159,13 +163,17 @@
     try{
       source=mode!=='blocks'?textEditor.source():null;
       const data=source!==null?await validateCurrent(source):blockEditor.save();
-      if(source!==null){data.layout=original?.layout;data.source=mode==='v3'?formatScript(data):source;}
-      else if(original?.source && formatScript(original)===formatScript(data)){data.source=original.source;data.v3Source=original.v3Source;}
+      if(source!==null)data.layout=original?.layout;
+      if(references.v3){
+        if(source===null)data.v3Source=original?.v3Source;
+        data.assemblyDocument=assemblyDocument(selected?'scripts/modules/'+selected+'.as':'scripts/editor.as',data);
+      }else if(source!==null)data.source=source;
+      else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
       if(!await onBeforeSave())return false;
       const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
       if(!result.ok)throw Error((await result.json()).error);
       const saved=await result.json();
-      onFileEdit(saved.edit,'script edit in '+(selected||sprite));original={...data,source:saved.source};
+      onFileEdit(saved.edit,'script edit in '+(selected||sprite));original=references.v3?{...data,v3Source:saved.source??data.v3Source}:{...data,source:saved.source};
       await onSave(sprite,isRoom,isGame,data,isTile,saved.roomAuthoring,saved.path,selected);
       error='';
       if(generation===editNumber){dirty=false;recovered=false;await draft.write(null);}
@@ -277,7 +285,7 @@
         {:else}
           <FileCode size={16} aria-hidden="true"/>
         {/if}
-        <select aria-label="Script file" title={selected?selected+'.ws':title} value={currentFile}
+        <select aria-label="Script file" title={selected?selected+(references.v3?'.as':'.ws'):title} value={currentFile}
           disabled={!ready||busy} onchange={event=>chooseFile(event.currentTarget)}>
           <option value="game">Game script</option>
           {#if roomScripts.length}<optgroup label="Room scripts">
@@ -290,7 +298,7 @@
             {#each tileScripts as {id,title}}<option value={'tile:'+id}>{title}</option>{/each}
           </optgroup>{/if}
           {#if modules.length}<optgroup label="Modules">
-            {#each modules as name}<option value={'module:'+name}>{name}.ws</option>{/each}
+            {#each modules as name}<option value={'module:'+name}>{name}{references.v3?'.as':'.ws'}</option>{/each}
           </optgroup>{/if}
         </select>
       </div>
@@ -304,8 +312,7 @@
       <div class="edit-tools">
         <div class="view-switch" role="group" aria-label="Script view">
           <button aria-pressed={mode==='blocks'} disabled={!ready||busy} onclick={()=>switchMode('blocks')}>Blocks</button>
-          <button aria-pressed={mode==='text'} disabled={!ready||busy} onclick={()=>switchMode('text')}>Text</button>
-          <button aria-pressed={mode==='v3'} disabled={!ready||busy} title="AssemblyScript authoring; select V3 in Game settings to execute WASM" onclick={()=>switchMode('v3')}>V3 AS</button>
+          {#if references.v3}<button aria-pressed={mode==='v3'} disabled={!ready||busy} onclick={()=>switchMode('v3')}>AssemblyScript</button>{:else}<button aria-pressed={mode==='text'} disabled={!ready||busy} onclick={()=>switchMode('text')}>Text</button>{/if}
         </div>
         {#if mode==='blocks'}
           <button class="icon-button" aria-label="Fit blocks" title="Fit blocks" disabled={!ready||busy} onclick={()=>blockEditor.fit()}><Maximize/></button>

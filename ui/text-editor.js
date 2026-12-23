@@ -58,8 +58,8 @@ const mochaEditor=EditorView.theme({
   '.cm-lintRange-error':{textDecoration:'underline wavy #f38ba8',backgroundImage:'none'},
 },{dark:true});
 
-export async function validateText(source,moduleName,registry){
-  const unit=parseScript(source);
+export async function validateText(source,moduleName,registry){return validateUnit(parseScript(source),moduleName,registry,source);}
+export async function validateUnit(unit,moduleName,registry,source=''){
   if(moduleName && Object.keys(unit.events).length){
     const from=source.search(/^\s*on\s/m);
     throw Object.assign(Error('Modules can contain procedures and functions only'),{from:Math.max(0,from)});
@@ -104,7 +104,7 @@ export function mountText(parent,source,changed,moduleName,registry,options={}){
       try{const unit=await (options.validate??validateText)(doc.toString(),moduleName,registry());
         if(options.v3)return recursiveRoutines(unit).map(name=>{
           const at=doc.toString().indexOf(name+'('),from=Math.max(0,at);
-          return {from,to:Math.min(doc.length,from+name.length),severity:'warning',message:'Recursive function '+name+': call depth is limited to 128.'};
+          return {from,to:Math.min(doc.length,from+name.length),severity:'warning',message:'Recursion is not supported: '+name};
         });
         return [];}catch(err){
         const from=Math.min(doc.length,err.from??0);

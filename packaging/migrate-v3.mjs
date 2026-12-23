@@ -1,0 +1,10 @@
+import {writeFile} from 'node:fs/promises';
+import {zipSync} from 'fflate';
+import {projectStore} from '../src/project-store.mjs';
+import {convertV2} from '../src/v3/migrate.mjs';
+const [input,output]=process.argv.slice(2);
+if(!input||!output?.endsWith('.waffleproj'))throw Error('Usage: npm run migrate:v3 -- <V2 directory or archive> <new V3 .waffleproj>');
+const files=await convertV2(await projectStore(input));
+const archive=zipSync(Object.fromEntries(files),{level:4});
+await writeFile(output,archive,{flag:'wx'});
+console.log('Created '+output+'; original project was not modified.');

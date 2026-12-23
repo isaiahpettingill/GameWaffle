@@ -13,3 +13,20 @@ export function recursiveRoutines(unit){
  });
 }
 
+
+export function validateV3Routines(unit){
+ const recursive=recursiveRoutines(unit);
+ if(recursive.length)throw Error('Recursion is not supported: '+recursive.join(', '));
+ for(const [name,r] of Object.entries(unit.routines??{})){
+   if(r.returnType&&r.body)throw Error('Value function '+name+' must be a single-expression arrow');
+ }
+}
+// Upgrade the brief V3 transitional representation. Never discard a body.
+export function normalizeV3Routines(unit){
+ const routines=Object.fromEntries(Object.entries(unit.routines??{}).map(([name,r])=>{
+   if(!r.returnType||!r.body)return [name,r];
+   if(r.body.length!==1||r.body[0].op!=='return'||!Object.hasOwn(r.body[0],'value'))throw Error('Rewrite '+name+' as a single-expression arrow or void procedure');
+   const {body,...signature}=r;return [name,{...signature,result:body[0].value}];
+ }));
+ const result={...unit,routines};validateV3Routines(result);return result;
+}

@@ -52,7 +52,6 @@ pub struct Program {
     pub reals: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub v3: Option<ciborium::value::Value>,
-    #[cfg(target_arch="wasm32")]
     #[serde(skip)]
     pub v3_job: Option<Value>,
     #[serde(skip)]

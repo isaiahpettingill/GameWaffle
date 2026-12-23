@@ -6,6 +6,7 @@ import {join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {BrowserProject,initSync,v3_pending,v3_provide,v3_clear} from '../web-built/editor/engine/studio.js';
 import {Runtime,initSync as initRuntime} from '../web-built/runtime/runtime.js';
+import {assemblyDocument} from '../src/script-source.mjs';
 import {decodeSave} from '../src/save.mjs';
 
 const fixture=new URL('./fixtures/v3-studio/',import.meta.url);
@@ -43,9 +44,10 @@ const runtime=Runtime.from_cartridge(cart);
 assert.equal(decodeSave(runtime.save_game()).globals.score,'3');
 assert.equal(decodeSave(runtime.save_game()).globals.range_total,'6');
 assert.equal(decodeSave(runtime.save_game()).globals.instance_result,'7');
-assert.equal(decodeSave(runtime.save_game()).globals.recursive_result,'120');
+assert.equal(decodeSave(runtime.save_game()).globals.recursive_result,'35');
 // Edits must be compiled from the actual draft, not the old project.
-const payload=new TextEncoder().encode(JSON.stringify({events:{init:[{op:'set',scope:'global',name:'score',value:42}]}}));
+const draft={events:{init:[{op:'set',scope:'global',name:'score',value:42}]}};
+const payload=new TextEncoder().encode(JSON.stringify({...draft,assemblyDocument:assemblyDocument('scripts/game.as',draft)}));
 const [changed,,reply]=await run(()=>project.request('PUT','/api/game-script','{}',payload));
 assert.equal(changed,200,new TextDecoder().decode(reply));
 const [ok,,newCart]=project.request('GET','/game.waffle','{}',new Uint8Array());

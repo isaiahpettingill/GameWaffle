@@ -12,10 +12,10 @@ export function fileHistory(store){
   const same=(a,b)=>a===null?b===null:b!==null&&a.equals(b);
   async function saveMany(changes,commit,empty){
     const files=await Promise.all([...changes].map(async([path,value])=>({
-      path,before:(await read(path))??empty?.get(path)??null,after:Buffer.from(value),
+      path,before:(await read(path))??empty?.get(path)??null,after:value===null?null:Buffer.from(value),
     })));
     await commit();
-    const id=randomUUID(),size=files.reduce((total,{before,after})=>total+(before?.length??0)+after.length,0);
+    const id=randomUUID(),size=files.reduce((total,{before,after})=>total+(before?.length??0)+(after?.length??0),0);
     entries.set(id,{files,size});bytes+=size;
     while(entries.size>50||bytes>96*1024*1024){const key=entries.keys().next().value;bytes-=entries.get(key).size;entries.delete(key);}
     return id;
