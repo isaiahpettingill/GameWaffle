@@ -117,7 +117,7 @@
     return id;
   }
   let shaderDefinitions=$state.raw({});
-  let gameScript=$state.raw(null), gameCode=$state(false), codeTile=$state(''), codeSpriteId=$state('');
+  let moduleTypes=$state.raw({}), gameScript=$state.raw(null), gameCode=$state(false), codeTile=$state(''), codeSpriteId=$state('');
   let modules=$state([]),codeModule=$state('');
   const codeSprite=$derived(project?.sprites?.[codeSpriteId]);
   const activeTileCode=$derived(!gameCode&&Boolean(codeTile));
@@ -143,7 +143,7 @@
     shaders:shaderDefinitions,
     backgrounds:backgroundFiles,
     backgroundsLabels:Object.fromEntries(backgroundFiles.map(file=>[file,file.split('/').at(-1)])),
-    collections:gameScript?.collections,
+    v3:project?.scriptRuntime==='v3',moduleTypes,collections:{...gameScript?.collections,types:{...gameScript?.collections?.types,...moduleTypes}},
     propertyAliases:propertyAliases(gameGlobals,gameFlags,project?.items),
     events:Object.keys(gameEvents),eventsLabels:gameEvents,gameConstants:gameScript?.constants??{},
     fonts:['builtin',...Object.keys(project?.bitfonts??{})],
@@ -385,7 +385,7 @@
       const [details,draftValue]=await Promise.all([detailsRequest,recovered]);
       recovery=draftValue;
       if(recovery===savedProject){recovery=null;await draft.write(null);}
-      gameScript=details.gameScript;shaderDefinitions=details.shaderDefinitions??{};roomBackgrounds=details.roomBackgrounds??{};
+      gameScript=details.gameScript;moduleTypes=details.moduleTypes??{};shaderDefinitions=details.shaderDefinitions??{};roomBackgrounds=details.roomBackgrounds??{};
       roomAuthoring=details.roomAuthoring??{};assets=details.assets??[];art=details.art??{};revision=details.revision;
       assetWarnings=details.assetWarnings??[];
       const wasBuilding=building;
@@ -433,7 +433,7 @@
       if(state.revision!==revision){
         const current=await request('./api/project');
         if(busy)return;
-        if(revision===-1)gameScript=current.gameScript;
+        if(revision===-1){gameScript=current.gameScript;moduleTypes=current.moduleTypes??{};}
         if(JSON.stringify(assets)!==JSON.stringify(current.assets))assets=current.assets;
         if(JSON.stringify(art)!==JSON.stringify(current.art)){
           const previousArt=art;
@@ -532,7 +532,7 @@
         if(restored.manifestChanged){
           savedProject=JSON.stringify(latest.project);
           applyProject(savedProject,false);
-          gameScript=latest.gameScript;
+          gameScript=latest.gameScript;moduleTypes=latest.moduleTypes??{};
           roomBackgrounds=latest.roomBackgrounds??{};
         }
         roomAuthoring=latest.roomAuthoring;
@@ -930,7 +930,8 @@
     })().finally(()=>projectWrite=null);
     return projectWrite;
   }
-  function saveScript(id,isRoom,isGame,data,isTile,authoring,path){
+  function saveScript(id,isRoom,isGame,data,isTile,authoring,path,module){
+    if(module){const next={...moduleTypes};delete next[module];if(data.collections?.types?.[module])next[module]=data.collections.types[module];moduleTypes=next;return;}
     if(authoring)roomAuthoring=authoring;
     if(isTile){status='Script saved';return;}
     if(isRoom){

@@ -12,9 +12,27 @@ Blockly's typed tree is still the canonical source. The existing toolboxes,
 drag-in functions and constructs, script surfaces and module creation remain
 available. The **V3 AS** text tab round-trips to the same tree. A class in that
 restricted text syntax must match a module created in Studio. Standalone
-classes, arbitrary imports, pointers, recursion and heap fields are not allowed.
-The module class currently represents a namespace of static routines, not a
-general-purpose object model.
+classes, arbitrary imports, pointers and recursion are not allowed. The module
+class can declare scalar or owned record fields; Blockly exposes the matching
+object declaration and property blocks. Game inventories can own instances of
+these classes. Defaults, nested records and updates use the same engine-owned
+collection API as other records. Static routines remain the module's callable
+API: there is no arbitrary guest heap, inheritance or implicit `this`.
+
+For example, create an Item module and define its class:
+
+```ts
+export class Item {
+  value: i64 = 3;
+  label: string = "ready";
+}
+```
+
+In the Game script, declare an inventory with Item as its allowed type; use the
+existing Inventory append, get and set blocks to create and edit instances.
+Stack locals, enum payloads, match arms, range loops, entity loops and contact
+loops compile to resumable WASM control flow. Shader chains use the same Rust
+shader commands through straight-line bridges.
 
 The shared command and reporter schema lives in src/schema.mjs. The compiler
 generates resumable AssemblyScript event functions and compiles them to WASM
@@ -32,7 +50,7 @@ the existing compiler calls the same Rust handlers as V2.
   not require JIT executable memory.
 * All persistent scalar game state lives in the existing Rust variable tables.
   Module static keys use the same namespace as V2. Each suspended invocation
-  saves its continuation PC, wake tick and typed procedure parameters and loop counters with the engine
+  saves its continuation PC, wake tick and typed procedure parameters, lexical locals, enum payloads and iterator counters with the engine
   save. Guest heaps and stacks are not saved.
 * The engine retains its existing event scheduler, physics, actor lifecycle,
   rendering and audio. V2 cartridges and the shared engine-command bridge
@@ -57,12 +75,17 @@ executes it, suspends an event, and restores the continuation from an engine sav
 Native Studio sends the validated project draft to the same AssemblyScript
 compiler as the Node-hosted Studio. Desktop packaging stages a dedicated Node
 compiler tool directory; the player itself does not need Node. The standalone
-offline web Studio compiler still rejects V3 projects. Use the Node-hosted or
-native Studio for V3 authoring and export.
+browser Studio includes a service-worker AssemblyScript compiler. It validates
+the draft in Rust, compiles missing event guests in the browser, and retries
+the transaction with the guest artifacts before committing the draft. No
+Node server is needed. The compiler bundle is lazy-loaded; the player does
+not include it.
 
-V3 is not yet a complete replacement for V2 script coverage. Module instance fields, some advanced record/collection operations, reporters
-and complex constructs, debugger source mapping, and other advanced features
-need integration. Unsupported blocks fail compilation. The authoring subset
+V3 remains an experimental restricted language. Class instances are owned
+records, not arbitrary AssemblyScript references. Shader chains currently
+accept up to 16 dynamic parameter values per chain. V3 debugger source mapping
+and exhaustive block/API parity still need verification. Unsupported blocks
+fail compilation. The authoring subset
 has i64, f64, boolean and string, with wrapping integer arithmetic. It does
 not expose the full AssemblyScript language. Treat V3 cartridges as
 experimental; the new guest/host boundary has not had a security audit.

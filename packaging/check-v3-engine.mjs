@@ -15,6 +15,16 @@ const unit={routines:{finish:{params:['message','speed'],paramTypes:['string','r
     {op:'wait',ticks:2}
   ]},
   {op:'call',name:'finish',args:['Ready',{real:1.25}]},
+  {op:'let',name:'base',value:2},
+  {op:'for_range',name:'i',first:3,last:1,step:-1,body:[
+    {op:'match',subject:{param:'i'},arms:[
+      {patterns:[2],body:[{op:'continue'}]},
+      {patterns:null,body:[{op:'change',scope:'global',name:'range_total',value:{calc:'add',left:{param:'base'},right:{param:'i'}}}]}
+    ]}
+  ]},
+  {op:'for_entity',by:'of_type',match:'hero',clones:'all',body:[
+    {op:'set',scope:'global',name:'iterator_id',value:{selectedEntity:true}}
+  ]},
 ]}};
 const program=compileScript(unit).events;
 const artifact=await compileV3(unit,{engineBridge:true});

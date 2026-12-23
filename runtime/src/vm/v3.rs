@@ -58,7 +58,8 @@ impl Guest {
             if bridge.is_none() && !matches!(signature.name.as_str(),
                 "state.get.local"|"state.get.global"|"state.get.static"|"state.get.flag"|
                 "state.set.local"|"state.set.global"|"state.set.static"|"state.set.flag"|
-                "frame.get"|"frame.set"|"sleep"|"math.divide"|"math.integer_divide") {
+                "frame.get"|"frame.set"|"sleep"|"math.divide"|"math.integer_divide"|
+                "iterator.contact"|"iterator.limit"|"iterator.room"|"iterator.entity"|"iterator.selected") {
                 return Err(format!("Unsupported V3 engine API: {}",signature.name));
             }
             imports.push(Import{signature,bridge});
@@ -126,6 +127,38 @@ fn host(machine:&mut Machine,cx:&mut Context<'_>,sig:&Signature,args:&[Value])->
         let ticks=args.first().ok_or("Missing V3 wait duration")?.bounded_tick_count()?;
         machine.wake=cx.runtime.tick.saturating_add(ticks);
         return Ok(None);
+    }
+    if name.starts_with("iterator.") {
+        let room=i64::from(cx.runtime.room_entry);
+        let number=|i:usize|match args.get(i){Some(Value::Small(n))=>Ok(*n),_=>Err("Invalid V3 iterator argument")};
+        let value=match name{
+            "iterator.contact"=>i64::from(cx.runtime.next_touching_entity(cx.id,u32::try_from(number(0)?).unwrap_or(0))),
+            "iterator.limit"=>i64::from(cx.runtime.next.saturating_sub(1)),
+            "iterator.room"=>room,
+            "iterator.selected"=>if number(1)?==room{number(0)?}else{0},
+            "iterator.entity"=>{
+                use std::ops::Bound::{Excluded,Included};
+                let selector=number(0)?;
+                if !matches!(selector,0..=6|9){return Err("Invalid V3 entity selector");}
+                let previous=u32::try_from(number(1)?).map_err(|_|"Invalid V3 entity cursor")?;
+                let limit=u32::try_from(number(2)?).map_err(|_|"Invalid V3 entity limit")?;
+                if number(3)?!=room||previous>=limit{0}else{
+                    let key=args.get(4).ok_or("Missing V3 entity key")?;
+                    let label=match key{Value::Text(name)=>name.as_ref(),_=>""};
+                    let runtime=&cx.runtime;
+                    runtime.entity_ids.range((Excluded(previous),Included(limit)))
+                        .map(|id|&runtime.actors[id])
+                        .find(|actor|{
+                            if selector==9{return actor.player.is_some_and(|slot|runtime.connected_players&(1<<slot)!=0);}
+                            if selector==6{return actor.clone_source==Some(entity_id(key));}
+                            let matches=match selector%3{1=>actor.clone_source.is_none(),2=>actor.clone_source.is_some(),_=>true};
+                            matches&&if selector<3{actor.sprite.as_deref()==Some(label)}else{runtime.has_component(actor,label)}
+                        }).map_or(0,|actor|i64::from(actor.id))
+                }
+            },
+            _=>return Err("Unknown V3 iterator"),
+        };
+        return Ok(Some(Value::Small(value)));
     }
     if name=="frame.get"||name=="frame.set" {
         let slot=name_value(args.first())?;

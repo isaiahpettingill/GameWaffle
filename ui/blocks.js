@@ -279,7 +279,8 @@ Blockly.Blocks.waffle_constant={init(){
   this.jsonInit({...spec,args0:[menu('name',()=>data.constantNames??[],'Add a constant')]});
 }};
 function collectionChoices(block,data,key,id){
-  const schema=data.collectionDefinitions??data.collections??{};
+  const local=data.collectionDefinitions;
+  const schema=local?{...data.collections,...(data.module?{}:local),types:{...data.collections?.types,...local.types}}:data.collections??{};
   const inventories=schema.inventories??{};
   const inventory=block.getFieldValue('inventory')||Object.keys(inventories)[0]||(schema.game?'game':'players');
   if(key==='inventory'){
@@ -320,7 +321,7 @@ for(const [name,[message0,operands]] of Object.entries(collectionReporters)){
       args0:operands.map(key=>key==='index'?{type:'input_value',name:key,check:'WaffleValue'}:collectionField(this,data,key,name))});
   }};
 }
-const declarationTypes=data=>Object.keys((data.collectionDefinitions??data.collections)?.types??{});
+const declarationTypes=data=>Object.keys({...data.collections?.types,...data.collectionDefinitions?.types});
 Blockly.Blocks.waffle_object_property={init(){
   const data=registry(this);
   this.jsonInit({type:'waffle_object_property',message0:'Property %1 · %2 · default %3',style:'collections',
@@ -539,7 +540,7 @@ const commands = (style,scope,pixelUnits) => (groups[style].commands??[])
       :colorInput(id,key)?colorSlot(value):(type==='number'?numericSlot:slot)(optional&&id!=='set_room_exit'?null:physicsArgumentDefault(id,key,value,pixelUnits))])),
 }));
 const category = (style,contents) => ({kind:'category',name:groups[style].name,colour:groups[style].color,contents});
-const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=false) => {
+const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=false,moduleClassName='') => {
   const scope=isModule?null:{roomScript:isRoom,gameScript:isGame,tileScript:isTile};
   const init=hat=>({...block(hat),next:{block:{type:'waffle_init_properties'}}});
   const choices={
@@ -583,7 +584,7 @@ const toolbox = (isRoom,isGame=false,isTile=false,isModule=false,pixelUnits=fals
     shaders:isRoom||isModule?[block('apply_shaders'),...(!isGame?[block('apply_background_shaders')]:[]),block('shader_pass')]:[],
     text:[...(isGame?[block('define_menu'),block('menu_option')]:[]),
       ...(isRoom?[block('room_reading',{actor:'answer'})]:[]),block('localized',{key:''}),block('string')],
-    collections:[block('type_decl'),block('variant'),...(isGame?[block('object_decl'),block('object_property',null,{default:null}),block('inventory_decl'),
+    collections:[block('type_decl'),block('variant'),...(moduleClassName?[block('object_decl',{name:moduleClassName}),block('object_property',null,{default:null})]:[]),...(isGame?[block('object_decl'),block('object_property',null,{default:null}),block('inventory_decl'),
       block('inventory_type'),block('array_decl'),block('properties_decl')]:[]),
       ...Object.entries(collectionReporters).map(([name,[,keys]])=>({
         kind:'block',type:collectionReporterType(name),inputs:keys.includes('index')?{index:slot(1)}:{},
@@ -836,7 +837,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
   const blockToolbox=workspace.getToolbox();
   const roots=new Set([eventBlock,worldHat,roomHat,tileHat,timerHat,inputHat,receivedHat,'waffle_tick','waffle_fall','waffle_init','waffle_game_startup','waffle_use','waffle_proc','waffle_fn']);
   const activeRoot=block=>declaresConstant(block)||block.type==='waffle_type_decl'||block.type==='waffle_clone_start'&&!data.roomScript&&!data.tileScript||
-    data.gameScript&&(block.type==='waffle_declare'||block.type===legacyResourceDeclaration||collectionRoots.has(block.type)||configRoots.has(block.type)||block.type===controllerHat)||roots.has(block.type)&&(block.type!==receivedHat||block.getFieldValue('event'));
+    data.module&&data.v3&&block.type==='waffle_object_decl'||data.gameScript&&(block.type==='waffle_declare'||block.type===legacyResourceDeclaration||collectionRoots.has(block.type)||configRoots.has(block.type)||block.type===controllerHat)||roots.has(block.type)&&(block.type!==receivedHat||block.getFieldValue('event'));
   let projectKeys=keys;
   const resourceNames=blocks=>blocks.filter(block=>block.type===legacyResourceDeclaration)
     .map(block=>block.getFieldValue('name')).filter(variableName);
@@ -876,7 +877,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     data.tileScript=tileScript;
     data.module=module;
     blockToolbox.clearSelection();
-    workspace.updateToolbox({kind:'categoryToolbox',contents:toolbox(roomScript,gameScript,tileScript,module,data.pixelUnits)});
+    workspace.updateToolbox({kind:'categoryToolbox',contents:toolbox(roomScript,gameScript,tileScript,module,data.pixelUnits,module&&data.v3?data.moduleName:'')});
     reportToolbox();
   }
   workspace.addChangeListener(event=>{
@@ -905,7 +906,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           if(name!==base)created.setFieldValue(name,'name');
         }
       }
-      if(data.gameScript){
+      if(data.gameScript||data.module&&data.v3){
         try{data.collectionDefinitions=readCollectionDeclarations(workspace.getTopBlocks(false));}catch{}
         const roots=workspace.getTopBlocks(false);
         refreshGameConfiguration(readGameConfiguration(roots));
@@ -1038,12 +1039,14 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
         if(!position)place.push(key);
         savedBlocks.push({...data,id:key,...(position?{x:position[0],y:position[1]}:{})});
       };
-      if(data.gameScript){
+      if(data.gameScript||data.module&&data.v3){
         for(const [name,fields] of Object.entries(script.collections?.types??{})){
           const properties=declarationStack(Object.entries(fields).map(([name,field])=>({type:'waffle_object_property',
             fields:{name,kind:field.type},inputs:{default:encodeValue(field.default??null)}})));
           add('object:'+name,{type:'waffle_object_decl',fields:{name},inputs:properties?{properties:{block:properties}}:{}});
         }
+      }
+      if(data.gameScript){
         for(const [name,types] of Object.entries(script.collections?.inventories??{})){
           const allowed=declarationStack(types.map(kind=>({type:'waffle_inventory_type',fields:{kind}})));
           add('inventory:'+name,{type:'waffle_inventory_decl',fields:{name},inputs:allowed?{allowed:{block:allowed}}:{}});
@@ -1251,7 +1254,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     const defined=Object.fromEntries(['globals','flags','events','constants','resources'].map(kind=>[kind,Object.create(null)]));
     for (const hat of workspace.getTopBlocks(true)) {
       const name=hat.getFieldValue('name'),position=hat.getRelativeToSurfaceXY();
-      if(data.gameScript&&collectionRoots.has(hat.type)){
+      if((data.gameScript||data.module&&data.v3)&&collectionRoots.has(hat.type)){
         const key=hat.type==='waffle_properties_decl'?'properties:'+hat.getFieldValue('owner'):hat.type.slice(7,-5)+':'+name;
         layout[key]=[position.x,position.y];continue;
       }
@@ -1300,7 +1303,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     const declarations=data.gameScript?{globals:defined.globals,flags:defined.flags,events:defined.events,resources:defined.resources,
       ...readGameConfiguration(workspace.getTopBlocks(false),true)}:null;
     const savedConstants=defined.constants;
-    const collections=data.gameScript?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
+    const collections=(data.gameScript||data.module&&data.v3)?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
     const hasCollections=collections&&(Object.keys(collections.types).length||Object.keys(collections.arrays).length||Object.keys(collections.inventories).length||collections.game||collections.players);
     return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
   }

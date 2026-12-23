@@ -28,7 +28,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
-import { compileProject, importPlaytestPlayer, previewTiles, previewRoomArt, inspectBitfont, discoverAssets, describeArt, projectPath } from './compiler.mjs';
+import { compileProject, readModuleClasses, importPlaytestPlayer, previewTiles, previewRoomArt, inspectBitfont, discoverAssets, describeArt, projectPath } from './compiler.mjs';
 import { encodeCbor, decodeCbor } from './cartridge.mjs';
 import { initialScript,buttons,Opcodes } from './schema.mjs';
 import { exportStandalone } from './web-export.mjs';
@@ -410,7 +410,7 @@ const server = createServer(async (req, res) => {
         const [gameScript,assets,art]=await Promise.all([
           readGameScript(project,store.read),discoverAssets(root,store),describeArt(root,store,project.assetInfo)
         ]);
-        return send(res, 200, {path:root,project, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
+        return send(res, 200, {path:root,project, moduleTypes:project.scriptRuntime==='v3'?await readModuleClasses(root,store,store.read):{}, gameScript:gameScript&&{declarations:gameScript.declarations,constants:gameScript.constants,collections:gameScript.collections},
           shaderDefinitions:cartridge?.shaderDefinitions??{}, roomBackgrounds:cartridge?.roomPreviewBackgrounds??{}, roomAuthoring:cartridge?.roomAuthoring??{}, assets, art, revision, previewKey, building});
       }
       const roomCopy=url.pathname.match(/^\/api\/room-copy\/([a-zA-Z0-9_-]+)$/);
@@ -517,6 +517,7 @@ const server = createServer(async (req, res) => {
           const edit=await change(async()=>{
             const override={...store,read:(file,encoding)=>file===path?Promise.resolve(encoding?source:Buffer.from(source)):store.read(file,encoding)};
             const project=JSON.parse(await store.read('project.json','utf8'));
+            if(unit.collections&&project.scriptRuntime!=='v3')throw Error('Use V3 module classes');
             const migrated=explicitBehavior(project);
             return history.save(path,source,()=>recompile(project,undefined,()=>store.save([
               [path,source],...(migrated?[['project.json',JSON.stringify(project,null,2)+'\n']]:[]),

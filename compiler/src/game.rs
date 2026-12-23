@@ -20,6 +20,7 @@ const BUTTONS: [&str; 8] = ["up", "down", "left", "right", "a", "b", "x", "menu"
 
 pub struct GameDeclarations {
     pub source: Option<Source>,
+    v3: bool,
     pub name: String,
     pub save_id: String,
     pub pixel_units: bool,
@@ -68,10 +69,17 @@ impl GameDeclarations {
         let declarations = unit
             .map(|unit| &unit["declarations"])
             .unwrap_or(&Value::Null);
-        let schema = Schema::validate(
-            unit.map(|unit| &unit["collections"])
-                .unwrap_or(&Value::Null),
-        )?;
+        let mut collection_input = unit.map(|unit| unit["collections"].clone()).unwrap_or(Value::Null);
+        if project["scriptRuntime"] == "v3" {
+            let classes=module_classes(store)?;
+            for (name,fields) in classes {
+                if collection_input["types"].get(&name).is_some() {
+                    return Err(format!("Object type already declared by module {name}").into());
+                }
+                collection_input["types"][name]=fields;
+            }
+        }
+        let schema = Schema::validate(&collection_input)?;
         let legacy_globals = object(&project["variables"], "game variable")?;
         let flags = merge(
             object(&project["flags"], "flag")?,
@@ -157,6 +165,7 @@ impl GameDeclarations {
         let mut unavailable_shaders = BTreeMap::new();
         let mut declarations = Self {
             source: None,
+            v3: project["scriptRuntime"] == "v3",
             name: project["name"].as_str().unwrap_or("GameWaffle game").into(),
             save_id: project["saveId"]
                 .as_str()
@@ -206,7 +215,7 @@ impl GameDeclarations {
     pub fn validate_module(&self, id: &str, store: &ProjectStore) -> Result<()> {
         let modules = load_modules(&serde_json::json!({"imports":[id]}), store)?;
         let unit = &modules[id];
-        if !unit["collections"].is_null()
+        if (!unit["collections"].is_null() && !self.v3)
             || unit["declarations"].as_object().is_some_and(|groups| {
                 groups
                     .values()
@@ -215,6 +224,7 @@ impl GameDeclarations {
         {
             return Err("Move game declarations into the Game script".into());
         }
+        if self.v3 { module_class(id,unit)?; }
         self.compile_with_scope(unit, &modules, None, &format!("module:{id}"))?;
         Ok(())
     }
@@ -236,7 +246,8 @@ impl GameDeclarations {
         scope: Option<Scope>,
         static_owner: &str,
     ) -> Result<CompiledScript> {
-        Ok(compile_for_project(
+        #[allow(unused_mut)]
+        let mut compiled = compile_for_project(
             unit,
             modules,
             ScriptRegistry {
@@ -250,8 +261,58 @@ impl GameDeclarations {
                 unavailable_shaders: Some(&self.unavailable_shaders),
                 references: Some(&self.references),
             },
-        )?)
+        )?;
+        #[cfg(target_arch="wasm32")]
+        if self.v3 {
+            let aliases: Object = self.aliases.iter().map(|(name, fields)| {
+                let fields: Object = fields.iter().map(|(key, alias)| {
+                    let mut value = serde_json::json!({"name":alias.name,"type":alias.kind});
+                    if let Some(scope) = alias.scope { value["scope"] = scope.into(); }
+                    (key.clone(),value)
+                }).collect();
+                (name.clone(),Value::Object(fields))
+            }).collect();
+            let mut collections = serde_json::json!({"types":self.schema.types,"inventories":self.schema.inventories,"arrays":self.schema.arrays});
+            if let Some(game) = &self.schema.game { collections["game"] = game.clone().into(); }
+            if let Some(players) = &self.schema.players { collections["players"] = players.clone().into(); }
+            let shaders: Object = self.shaders.iter().map(|(key, shader)| (key.clone(),Value::Object(shader.descriptor.clone()))).collect();
+            let registry = serde_json::json!({
+                "v3":true,"pixelUnits":self.pixel_units,"staticOwner":static_owner,"constants":self.constants,
+                "collections":collections,"propertyAliases":aliases,"shaders":shaders,
+                "gameScript":scope==Some(Scope::Game),"roomScript":matches!(scope,Some(Scope::Game|Scope::Room)),
+                "tileScript":scope==Some(Scope::Tile),"moduleScript":scope.is_none()
+            });
+            for (event, program) in &mut compiled.events {
+                let mut source=unit.clone();
+                source["events"]=serde_json::json!({(event):unit["events"][event]});
+                program.v3_job=Some(serde_json::json!({"unit":source,"modules":modules,"registry":registry,"owner":static_owner,"event":event}));
+            }
+        }
+        Ok(compiled)
     }
+}
+
+/// A class declaration belongs to exactly one module. The record graph is
+/// validated as a whole with the game's inventory declarations.
+fn module_class(id:&str,unit:&Value)->Result<Option<Value>> {
+    let c=&unit["collections"];
+    if c.is_null(){return Ok(None);}
+    if c["types"].as_object().is_some_and(|types|types.keys().any(|name|name!=id))
+        || ["inventories","arrays"].iter().any(|key|c[key].as_object().is_some_and(|m|!m.is_empty()))
+        || !c["game"].is_null() || !c["players"].is_null(){
+        return Err(format!("A V3 module can only declare its own class: {id}").into());
+    }
+    Ok(c["types"].get(id).cloned())
+}
+
+pub fn module_classes(store:&ProjectStore)->Result<Object> {
+    let mut classes=Object::new();
+    for path in store.list("")? {
+        let Some(id)=path.strip_prefix("scripts/modules/").and_then(|p|p.strip_suffix(".ws")).filter(|id|variable_name(id)) else {continue;};
+        let source=read_script(store,&path,None)?.ok_or("Missing module source")?;
+        if let Some(fields)=module_class(id,&source.unit)?{classes.insert(id.into(),fields);}
+    }
+    Ok(classes)
 }
 
 pub struct Localization {

@@ -75,3 +75,21 @@ export function propertyType(schema,inventory,path){
   if(found.size!==1)throw Error(`Choose a property with one type in ${inventory}: ${path}`);
   return [...found][0];
 }
+
+// The one owned record type in a V3 module is its class. Inventories remain
+// explicit game declarations; all instances are owned by the engine's save state.
+export function moduleClass(name,unit){
+  const c=unit.collections;
+  if(!c)return undefined;
+  if(Object.keys(c.types??{}).some(id=>id!==name)||Object.keys(c.inventories??{}).length||
+    Object.keys(c.arrays??{}).length||c.game||c.players)throw Error('A V3 module can only declare its own class: '+name);
+  return c.types?.[name];
+}
+export function withModuleClasses(collections,classTypes){
+  const types={...collections?.types};
+  for(const [id,fields] of Object.entries(classTypes??{})){
+    if(Object.hasOwn(types,id))throw Error('Object type is already declared by module '+id);
+    types[id]=fields;
+  }
+  return {...collections,types};
+}

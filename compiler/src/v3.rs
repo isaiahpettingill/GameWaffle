@@ -1,7 +1,7 @@
 //! Native Studio and the Node-hosted Studio share one AssemblyScript compiler.
 //! The subprocess receives the current validated draft, never the stale
 //! on-disk project, and returns only WASM event artifacts.
-use crate::{assets::Sprite, project::{Error,ProjectStore,create_archive}};
+use crate::{assets::Sprite, project::{Error,ProjectStore}};
 use std::collections::BTreeMap;
 use ciborium::value::Value;
 type Result<T> = std::result::Result<T,Error>;
@@ -25,11 +25,12 @@ fn compiler_root()->Result<std::path::PathBuf>{
 #[cfg(not(target_arch="wasm32"))]
 pub fn available()->bool {compiler_root().is_ok()}
 #[cfg(target_arch="wasm32")]
-pub fn available()->bool {false}
+pub fn available()->bool {true}
 
 #[cfg(not(target_arch="wasm32"))]
 pub fn attach(store:&ProjectStore,sprites:&mut BTreeMap<String,Sprite>)->Result<()>{
     use std::{process::Command,fs};
+    use crate::project::create_archive;
     let root=compiler_root()?;
     let temp=tempfile::tempdir()?;
     let archive=temp.path().join("draft.waffleproj");
@@ -61,7 +62,49 @@ pub fn attach(store:&ProjectStore,sprites:&mut BTreeMap<String,Sprite>)->Result<
     }
     Ok(())
 }
+// Browser Studio compiles asynchronously in its service worker. The Rust
+// compiler validates the draft first, then requests only missing event artifacts.
+// No draft is committed until the complete, validated cartridge is available.
 #[cfg(target_arch="wasm32")]
-pub fn attach(_: &ProjectStore,_:&mut BTreeMap<String,Sprite>)->Result<()>{
-    Err("Use the Node-hosted Studio to compile V3 projects; the offline web compiler is not supported yet".into())
+mod browser {
+    use super::*;
+    use std::cell::RefCell;
+    use sha2::{Digest,Sha256};
+    use serde_json::Value as Json;
+    thread_local! {
+        static PENDING: RefCell<BTreeMap<String,Json>> = RefCell::new(BTreeMap::new());
+        static CACHE: RefCell<BTreeMap<String,Value>> = RefCell::new(BTreeMap::new());
+    }
+    pub fn pending()->String {
+        PENDING.with(|jobs| serde_json::to_string(&std::mem::take(&mut *jobs.borrow_mut())).expect("serialize V3 jobs"))
+    }
+    pub fn provide(key:&str, bytes:&[u8])->Result<()> {
+        let value= ciborium::from_reader(bytes)?;
+        CACHE.with(|cache| cache.borrow_mut().insert(key.to_owned(), value));
+        Ok(())
+    }
+    pub fn clear(){
+        PENDING.with(|jobs| jobs.borrow_mut().clear());
+        CACHE.with(|cache| cache.borrow_mut().clear());
+    }
+    pub fn attach(_: &ProjectStore,sprites:&mut BTreeMap<String,Sprite>)->Result<()>{
+        let mut missing=false;
+        for (id,sprite) in sprites {
+            for (event,program) in &mut sprite.program {
+                let job=program.v3_job.as_ref().ok_or_else(||format!("Missing V3 compile input: {id}/{event}"))?;
+                let key=format!("{:x}",Sha256::digest(serde_json::to_vec(job)?));
+                if let Some(value)=CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+                    program.v3=Some(value);
+                } else {
+                    PENDING.with(|pending| pending.borrow_mut().insert(key,job.clone()));
+                    missing=true;
+                }
+            }
+        }
+        if missing { return Err("AssemblyScript compilation pending".into()); }
+        CACHE.with(|cache|{if cache.borrow().len()>512 {cache.borrow_mut().clear();}});
+        Ok(())
+    }
 }
+#[cfg(target_arch="wasm32")]
+pub use browser::{attach,pending,provide,clear};

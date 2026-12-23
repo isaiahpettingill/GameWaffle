@@ -1,4 +1,4 @@
-import init,{BrowserProject,read_project_archive,web_aot} from './engine/studio.js';
+import init,{BrowserProject,read_project_archive,web_aot,v3_pending,v3_provide,v3_clear} from './engine/studio.js';
 import * as storage from './database.js';
 
 const scope=new URL(self.registration.scope);
@@ -68,6 +68,27 @@ async function readBytes(request,limit=maxUpload){
   return bytes;
 }
 
+// Serialise the synchronous Rust transaction and its async compiler preflight.
+let compilation=Promise.resolve();
+function compileDraft(run){
+  const next=compilation.then(async()=>{
+    for(let attempt=0;attempt<8;attempt++){
+      let result,error;
+      try{result=run();}catch(e){error=e;}
+      const jobs=Object.entries(JSON.parse(v3_pending()));
+      if(!jobs.length){
+        if(error)throw error;
+        return result;
+      }
+      result?.free?.();
+      const {compileJob}=await import('./v3-compiler.js');
+      for(const [key,job] of jobs)v3_provide(key,await compileJob(job));
+    }
+    throw Error('AssemblyScript compiler did not finish the draft');
+  });
+  compilation=next.catch(()=>{v3_clear();});
+  return next;
+}
 function send(project,method,path,query={},body=new Uint8Array()){
   const [status,mime,bytes]=project.request(method,path,JSON.stringify(query),body);
   return {status,mime,bytes};
@@ -142,7 +163,7 @@ async function open(id){
   }
   await engine();
   const {project,files}=await storage.load(id);
-  const session=new BrowserProject(files,'browser/'+id,project.seed,project.revision);
+  const session=await compileDraft(()=>new BrowserProject(files,'browser/'+id,project.seed,project.revision));
   remember(id,session);
   return session;
 }
@@ -189,7 +210,7 @@ async function projectRequest(id,request,path,url,client){
   const query=Object.fromEntries(url.searchParams);
   const maxBody=['/api/assets','/api/import'].includes(path)?65*1024*1024:32*1024*1024;
   const body=method==='GET'||method==='HEAD'?undefined:await readBytes(request,maxBody);
-  const reply=send(project,method==='HEAD'?'GET':method,path==='/export.html'?'/game.waffle':path,query,body);
+  const reply=await compileDraft(()=>send(project,method==='HEAD'?'GET':method,path==='/export.html'?'/game.waffle':path,query,body));
   const revision=project.revision();
   if(revision!==prior){
     try{

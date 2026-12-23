@@ -124,7 +124,7 @@ function validateScriptDefinition(script,modules,routines,registry) {
     if(reason)throw Error('Constant '+JSON.stringify(name)+': '+reason);
     if(!constantType(value))throw Error('Constant '+JSON.stringify(name)+' requires a literal value');
   }
-  if(registry&&!registry.gameScript&&(script.collections||Object.values(script.declarations??{}).some(group=>Object.keys(group).length)))
+  if(registry&&!registry.gameScript&&((script.collections&&!(registry.v3&&registry.moduleScript))||Object.values(script.declarations??{}).some(group=>Object.keys(group).length)))
     throw Error('Use the Game script for global declarations, including resources');
   for(const [name,value] of Object.entries(script.declarations?.resources??{})){
     if(!variableName(name)||!validResourceText(value))throw Error('Invalid text resource '+name);

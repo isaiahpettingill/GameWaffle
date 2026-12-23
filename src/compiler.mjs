@@ -17,7 +17,7 @@ import {readRoomScriptFile} from './room-script.mjs';
 import {readScriptFile} from './script-source.mjs';
 import {encounterChoices,encounterTables,planRoomStyles,rotateRoom,stitchScroll} from './room-styles.mjs';
 import {roomPortals} from './room-portals.mjs';
-import {propertyAliases,validateCollections} from './collections.mjs';
+import {propertyAliases,validateCollections,moduleClass,withModuleClasses} from './collections.mjs';
 import {pack} from './pack.mjs';
 import {defaultFont,readBitfont} from './font.mjs';
 import { initialScript, buttons, effects, platformGravity, roomBorder } from './schema.mjs';
@@ -341,6 +341,20 @@ function respawnRule(config,flags) {
   return {mode:config.mode,ticks,flag:config.flag??null,when:config.when??true};
 }
 
+export async function readModuleClasses(root,store,read,changedModule){
+  const classTypes=Object.create(null);
+  {
+    const list=store?.list?await store.list('scripts/modules').catch(error=>{if(error.code==='ENOENT')return [];throw error;}):
+      (await readdir(projectPath(root,'scripts/modules')).catch(error=>{if(error.code==='ENOENT')return [];throw error;})).map(name=>'scripts/modules/'+name);
+    if(changedModule)list.push('scripts/modules/'+changedModule+'.ws');
+    for(const path of new Set(list)){
+      const id=/^scripts\/modules\/([A-Za-z_]\w*)\.ws$/.exec(path)?.[1];if(!id)continue;
+      const unit=(await loadModules({imports:[id]},read))[id],fields=moduleClass(id,unit);
+      if(fields)classTypes[id]=fields;
+    }
+  }
+  return classTypes;
+}
 export async function compileProject(root, { project: draft, scripts = new Map(), store, changedModule } = {}) {
   if (!store && root.endsWith('.waffleproj')) store=await (await import('./project-store.mjs')).projectStore(root);
   const read = store?.read ?? ((name,encoding)=>readFile(projectPath(root,name),encoding));
@@ -370,7 +384,8 @@ export async function compileProject(root, { project: draft, scripts = new Map()
   const gravityScale=pixelUnits?pixelsPerMeter:1;
   const gameUnit=scripts.get('game')??await readGameScript(project,read);
   const declarations=gameUnit?.declarations;
-  const collections=validateCollections(gameUnit?.collections);
+  const classTypes=project.scriptRuntime==='v3'?await readModuleClasses(root,store,read,changedModule):{};
+  const collections=validateCollections(withModuleClasses(gameUnit?.collections,classTypes));
   const flagValues={...project.flags,...declarations?.flags};
   const initialGlobals=Object.fromEntries(Object.entries(declarations?.globals??{}).map(([name,value])=>{
     const type=constantType(value);
@@ -412,7 +427,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       allShaders[id]={...definition,title:shader.title??id};
     }catch(error){throw Error('Shader '+(shader.title??id)+': '+error.message);}
   }
-  const registry={pixelUnits,rooms:project.rooms,shaders:allShaders,tiles:project.tiles??{},fonts:{...project.bitfonts,builtin:true},controls,menus,events,sounds:project.audio??{},roomScript:false,
+  const registry={v3:project.scriptRuntime==='v3',pixelUnits,rooms:project.rooms,shaders:allShaders,tiles:project.tiles??{},fonts:{...project.bitfonts,builtin:true},controls,menus,events,sounds:project.audio??{},roomScript:false,
     sprites:project.sprites??{},flags:flagValues,constants:gameUnit?.constants,collections,items:project.items??{},
     propertyAliases:propertyAliases({...project.variables,...declarations?.globals},flagValues,project.items),text:localization.tables[localization.locale]??{}};
   if(changedModule){

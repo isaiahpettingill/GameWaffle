@@ -2,9 +2,10 @@
 // Every suspension point has an explicit PC. No guest heap or call stack is
 // part of the save format; only the host-owned typed slots are persistent.
 import { commands, queries, scalar, scopeType } from './api.mjs';
+import {scriptType} from '../script-types.mjs';
 import {compileScript} from '../script.mjs';
 import {propertyType,validateCollections} from '../collections.mjs';
-import {Blocks, valueInput, messageInputs} from '../schema.mjs';
+import {Blocks, valueInput, messageInputs, entityGroups, cloneScopes} from '../schema.mjs';
 const binary={add:'+',subtract:'-',multiply:'*',divide:'/',integer_divide:'/',remainder:'%',equal:'==',not_equal:'!=',less:'<',less_equal:'<=',greater:'>',greater_equal:'>=',and:'&&',or:'||',bit_and:'&',bit_or:'|',bit_xor:'^',shift_left:'<<',shift_right:'>>'};
 const quote=JSON.stringify;
 const localScope = scope=>scope==='local'||scope.startsWith('local_');
@@ -12,8 +13,8 @@ const isNumeric = type=>type==='integer'||type==='real';
 const defaultValue = type=>type==='string'?'':type==='boolean'?false:type==='real'?{real:0}:0;
 
 export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=false}={}){
-  const imports=new Map(), functions=[], events={}, active=new Set();
-  let script=unit, scriptOwner=owner, serial=0, bind=new Map();
+  const imports=new Map(), functions=[], events={}, active=new Set(), types=new Map();
+  let script=unit, scriptOwner=owner, serial=0, bind=new Map(), selectedEntity, contactEntity;
   function external(name,types,result='void',bridge){
     if(types.some(t=>!scalar[t])||(result!=='void'&&!scalar[result]))throw Error('Unsupported API signature: '+name);
     const key=JSON.stringify([name,types,result,bridge]);
@@ -68,9 +69,9 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
     return {r,target,id:parts.length===2?'module:'+parts[0]:scriptOwner,args:args.map((v,i)=>convert(v,r.paramTypes?.[i]??'integer'))};
   }
   function inRoutine(call,fn){
-    const previous=[script,scriptOwner,bind];
-    active.add(call.r);script=call.target;scriptOwner=call.id;bind=new Map(call.r.params.map((name,i)=>[name,call.args[i]]));
-    try{return fn(call.r);}finally{[script,scriptOwner,bind]=previous;active.delete(call.r);}
+    const previous=[script,scriptOwner,bind,selectedEntity,contactEntity];
+    active.add(call.r);script=call.target;scriptOwner=call.id;bind=new Map(call.r.params.map((name,i)=>[name,call.args[i]]));selectedEntity=contactEntity=undefined;
+    try{return fn(call.r);}finally{[script,scriptOwner,bind,selectedEntity,contactEntity]=previous;active.delete(call.r);}
   }
   function expression(v){
     if(typeof v==='string')return text(v);
@@ -78,8 +79,26 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
     if(typeof v==='number'&&Number.isSafeInteger(v))return literal('integer','i64('+v+')');
     if(v&&typeof v==='object'&&Number.isFinite(v.real))return literal('real','f64('+v.real+')');
     if(!v||typeof v!=='object')throw Error('Unsupported V3 expression');
+    if(v.contact===true||v.selectedEntity===true){
+      const entity=v.contact?contactEntity:selectedEntity;
+      if(!entity)throw Error('Entity reference must be inside its iterator');
+      return entity;
+    }
     if(v.get!=null)return stateGet(v.scope,v.get);
-    if(v.param)return bind.get(v.param)??(()=>{throw Error('Unknown parameter '+v.param)})();
+    if(v.param){
+      const binding=bind.get(v.param);
+      if(!binding||binding.enum)throw Error('Expected scalar binding '+v.param);
+      return binding;
+    }
+    if(v.variant){
+      const {type,entry}=scriptType(script,types,v);
+      if(type.kind!=='bitflags'||v.args.length)throw Error('Use an enum in let or match');
+      return expression(2**entry.tag);
+    }
+    if(v.item!=null)return invoke('item.count',[text(v.item)],'integer',bridgeValue(v,'integer'));
+    if(v.call?.startsWith('math.')&&!script.imports?.includes('math')&&!queries[v.call]){
+      return expression({calc:v.call.slice(5),left:v.args[0],right:v.args[1]});
+    }
     if(v.constant!=null){const constant=script.constants?.[v.constant]??registry?.constants?.[v.constant];if(constant===undefined)throw Error('Unknown constant '+v.constant);return expression(constant);}
     if(v.actor){const q=queries['actor.'+v.actor];if(!q)throw Error('Unknown actor reading');return invoke('actor.'+v.actor,[],q.type,bridgeValue(v,q.type));}
     for(const k of ['button','action','pressed','released'])if(v[k])return invoke(k,[text(v[k])],'boolean',bridgeValue(v,'boolean'));
@@ -116,12 +135,20 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
       if(v.calc==='copy')return a;
       if(v.calc==='abs')return literal(a.type,'abs('+a.code+')');
       if(['floor','ceil','round','trunc'].includes(v.calc))return literal('integer','i64(Math.'+v.calc+'('+convert(a,'real').code+'))');
-      if(['sqrt','sin','cos','tan','asin','acos','atan','log','exp'].includes(v.calc))return literal('real','Math.'+v.calc+'('+convert(a,'real').code+')');
+      if(['sqrt','sin','cos','tan','asin','acos','atan','log','exp'].includes(v.calc)){
+        let value=convert(a,'real').code;
+        if(['sin','cos','tan'].includes(v.calc))value='('+value+' * (Math.PI / 180.0))';
+        let code='Math.'+v.calc+'('+value+')';
+        if(['asin','acos','atan'].includes(v.calc))code='('+code+' * (180.0 / Math.PI))';
+        return literal('real',code);
+      }
       if(['min','max','pow','atan2'].includes(v.calc)){
         let b=expression(v.right);
         if(['pow','atan2'].includes(v.calc)||a.type==='real'||b.type==='real'){a=convert(a,'real');b=convert(b,'real');}
         if(a.type!==b.type||!isNumeric(a.type))throw Error('Expected numeric operands');
-        return literal(a.type,(['min','max'].includes(v.calc)?v.calc:'Math.'+v.calc)+'('+a.code+', '+b.code+')');
+        let code=(['min','max'].includes(v.calc)?v.calc:'Math.'+v.calc)+'('+a.code+', '+b.code+')';
+        if(v.calc==='atan2')code='('+code+' * (180.0 / Math.PI))';
+        return literal(a.type,code);
       }
       const op=binary[v.calc];
       if(!op)throw Error('Unsupported V3 math '+v.calc);
@@ -139,24 +166,117 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
     const cases=[];
     const add=code=>{if(cases.length>=4096)throw Error('V3 event exceeds 4096 states');cases.push(code);return cases.length-1;};
     const go=n=>'pc = '+n+'; break;';
+    // Lexical slots are allocated before building the reverse control-flow graph.
+    // Every expression sees only bindings introduced before it in this scope.
+    function capture(value){
+      const existing=value?.param&&bind.get(value.param);
+      if(existing?.enum)return {binding:existing,code:''};
+      const variant=value?.variant&&scriptType(script,types,value);
+      if(variant?.type.kind==='enum'){
+        const {type,entry}=variant;
+        if(value.args.length!==entry.fields.length)throw Error('Incorrect enum payload size');
+        const slot='enum_'+serial++,fields=entry.fields.map((t,i)=>({name:slot+'_'+i,value:convert(expression(value.args[i]),t)}));
+        return {binding:{enum:type,tag:tempGet(slot),fields:Array.from({length:type.width-1},(_,i)=>slot+'_'+i)},code:tempSet(slot,expression(entry.tag))+fields.map(f=>tempSet(f.name,f.value)).join('')};
+      }
+      const v=expression(value),slot='let_'+serial++;
+      return {binding:tempGet(slot,v.type),code:tempSet(slot,v)};
+    }
     function sequence(rows,next,loop,returnTo=-1){
+      const outer=bind, contexts=[], locals=new Set();
+      bind=new Map(outer);
+      try{
+      for(const b of rows){
+        const context={bindings:bind};
+        contexts.push(context);
+        if(b.op==='let'){
+          if(locals.has(b.name)||b.name==='_')throw Error('Duplicate local '+b.name);
+          locals.add(b.name);
+          context.capture=capture(b.value);
+          bind=new Map(bind).set(b.name,context.capture.binding);
+        }
+      }
       for(let i=rows.length-1;i>=0;i--){
         const b=rows[i];
+        bind=contexts[i].bindings;
+        if(b.op==='let'){
+          next=add(contexts[i].capture.code+go(next));continue;
+        }
         if(b.op==='init_properties'){continue;} // Engine metadata, not a guest event.
         if(b.op==='if'){
           const yes=sequence(b.body,next,loop,returnTo),no=sequence(b.otherwise??[],next,loop,returnTo);
-          next=add('pc = '+convert(expression(b.condition),'boolean').code+' ? '+yes+' : '+no+'; break;');
+          next=add('pc = '+convert(expression(b.condition??false),'boolean').code+' ? '+yes+' : '+no+'; break;');
         }else if(b.op==='while'){
           const test=add('');
           const body=sequence(b.body,test,{exit:next,again:test},returnTo);
-          cases[test]='pc = '+convert(expression(b.condition),'boolean').code+' ? '+body+' : '+next+'; break;';
+          cases[test]='pc = '+convert(expression(b.condition??false),'boolean').code+' ? '+body+' : '+next+'; break;';
           next=test;
+        }else if(b.op==='for_contact'||b.op==='for_entity'){
+          const slot='entity_'+serial++,cursor=tempGet(slot),isContact=b.op==='for_contact',test=add('');
+          let initialize=tempSet(slot,expression(0)),advance;
+          const previous=isContact?contactEntity:selectedEntity;
+          if(isContact){
+            advance=invoke('iterator.contact',[cursor],'integer');
+            contactEntity=cursor;
+          }else{
+            const group=entityGroups.indexOf(b.by),scope=cloneScopes.indexOf(b.clones??'all');
+            const selector=b.by==='players'?9:group===2?6:group*3+scope;
+            if(selector<0||selector>9||b.by!=='players'&&group<0)throw Error('Invalid entity selector');
+            const key=b.by==='players'?expression(0):convert(expression(b.match),group===2?'integer':'string');
+            initialize+=tempSet(slot+'_key',key)+tempSet(slot+'_limit',invoke('iterator.limit',[],'integer'))+tempSet(slot+'_room',invoke('iterator.room',[],'integer'));
+            const room=tempGet(slot+'_room');
+            advance=invoke('iterator.entity',[expression(selector),cursor,tempGet(slot+'_limit'),room,tempGet(slot+'_key',key.type)],'integer');
+            selectedEntity=invoke('iterator.selected',[cursor,room],'integer');
+          }
+          const body=sequence(b.body??[],test,{exit:next,again:test},returnTo);
+          if(isContact)contactEntity=previous;else selectedEntity=previous;
+          cases[test]=tempSet(slot,advance)+'pc = '+cursor.code+' != 0 ? '+body+' : '+next+'; break;';
+          next=add(initialize+go(test));
+        }else if(b.op==='for_range'){
+          const slot='range_'+serial++,counter=tempGet(slot),last=tempGet(slot+'_end'),step=tempGet(slot+'_step');
+          const init=tempSet(slot,convert(expression(b.first??1),'integer'))+tempSet(slot+'_end',convert(expression(b.last??10),'integer'))+tempSet(slot+'_step',convert(expression(b.step??1),'integer'));
+          const test=add(''),inc=add('');
+          const parent=bind;bind=new Map(bind).set(b.name,counter);
+          const body=sequence(b.body??[],inc,{exit:next,again:inc},returnTo);
+          bind=parent;
+          cases[test]='pc = ('+step.code+' != 0 && ('+step.code+' > 0 ? '+counter.code+' <= '+last.code+' : '+counter.code+' >= '+last.code+')) ? '+body+' : '+next+'; break;';
+          cases[inc]=tempSet(slot,literal('integer',counter.code+' + '+step.code))+go(test);
+          next=add(init+go(test));
+        }else if(b.op==='match'){
+          const {binding:subject,code}=capture(b.subject),end=next,parent=bind;
+          for(let j=b.arms.length-1;j>=0;j--){
+            const arm=b.arms[j];
+            if(arm.patterns===null){
+              if(j!==b.arms.length-1)throw Error('Wildcard must come last');
+              next=sequence(arm.body,end,loop,returnTo);continue;
+            }
+            const tests=[];
+            bind=new Map(parent);
+            for(const pattern of arm.patterns){
+              if(subject.enum){
+                const {type,entry}=scriptType(script,types,pattern);
+                if(type!==subject.enum||pattern.args.length!==entry.fields.length)throw Error('Invalid enum pattern');
+                for(const [k,arg] of pattern.args.entries())if(arg.param!=='_'){
+                  if(arm.patterns.length!==1||!arg.param)throw Error('Use a single pattern for payload bindings');
+                  bind.set(arg.param,tempGet(subject.fields[k]??'unused_payload',entry.fields[k]));
+                }
+                tests.push(subject.tag.code+' == '+entry.tag);
+              }else{
+                const v=expression(pattern);
+                if(v.type!==subject.type)throw Error('Match patterns must have the same type');
+                tests.push(subject.code+' == '+v.code);
+              }
+            }
+            const body=sequence(arm.body,end,loop,returnTo);
+            bind=parent;
+            next=add('pc = ('+tests.join(' || ')+') ? '+body+' : '+next+'; break;');
+          }
+          next=add(code+go(next));
         }else if(b.op==='repeat'){
           const slot='repeat_'+serial++,test=add(''),dec=add('');
           const body=sequence(b.body,dec,{exit:next,again:dec},returnTo);
           cases[test]='pc = '+tempGet(slot).code+' > 0 ? '+body+' : '+next+'; break;';
           cases[dec]=tempSet(slot,literal('integer',tempGet(slot).code+' - 1'))+go(test);
-          next=add(tempSet(slot,convert(expression(b.times),'integer'))+go(test));
+          next=add(tempSet(slot,convert(expression(b.times??1),'integer'))+go(test));
         }else if(b.op==='break'||b.op==='continue'){
           if(!loop)throw Error(b.op+' must be in a loop');
           next=add(go(b.op==='break'?loop.exit:loop.again));
@@ -176,6 +296,15 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
           const returnTo=next;
           next=inRoutine({...call,args:slots.map(s=>tempGet(s.name,s.type))},r=>sequence(r.body,returnTo,undefined,returnTo));
           if(slots.length)next=add(slots.map((s,i)=>tempSet(s.name,call.args[i])).join(' ')+go(next));
+        }else if(b.op==='apply_shaders'||b.op==='apply_background_shaders'){
+          const args=[],leaf={...b,passes:b.passes.map(pass=>({...pass,parameters:Object.fromEntries(Object.entries(pass.parameters??{}).map(([name,lanes])=>[name,lanes.map(v=>{
+            if(typeof v==='number'||v?.real!==undefined)return v;
+            const a=expression(v),i=args.push(a)-1;
+            return argument(i,a.type);
+          })]))}))};
+          if(args.length>16)throw Error('Use up to 16 dynamic values per shader chain');
+          const bridge=engineBridge?compileScript({events:{tick:[leaf]}},{},undefined,registry).events.tick:undefined;
+          next=add(invoke('command.'+b.op,args,'void',bridge).code+'; '+go(next));
         }else {
           const spec=commands[b.op];
           if(!spec)throw Error('Unsupported V3 block '+b.op);
@@ -184,6 +313,7 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
         }
       }
       return next;
+      }finally{bind=outer;}
     }
     const entry=sequence(rows??[],-1,null);
     if(entry===-1)continue;

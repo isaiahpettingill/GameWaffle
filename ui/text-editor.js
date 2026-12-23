@@ -1,4 +1,4 @@
-import {propertyAliases,validateCollections} from '../src/collections.mjs';
+import {propertyAliases,validateCollections,moduleClass,withModuleClasses} from '../src/collections.mjs';
 import {EditorState} from '@codemirror/state';
 import {EditorView,keymap,lineNumbers,highlightActiveLine,highlightActiveLineGutter,drawSelection} from '@codemirror/view';
 import {history,historyKeymap,defaultKeymap,indentWithTab} from '@codemirror/commands';
@@ -71,10 +71,16 @@ export async function validateText(source,moduleName,registry){
     let references=registry;
     if(registry?.gameScript){
       const {locale,tables}=resourceTables(registry.localization,unit.declarations?.resources);
-      references={...registry,collections:validateCollections(unit.collections),
+      references={...registry,collections:validateCollections(withModuleClasses(unit.collections,registry.moduleTypes)),
         propertyAliases:propertyAliases(unit.declarations?.globals,unit.declarations?.flags,registry.items),
         controls:{...registry.controls,...unit.declarations?.controls},menus:{...registry.menus,...unit.declarations?.menus},
         events:{...registry.events,...unit.declarations?.events},flags:{...registry.flags,...unit.declarations?.flags},text:tables[locale]??{}};
+    }
+    if(moduleName&&unit.collections){
+      if(!registry?.v3)throw Error('Use V3 module classes');
+      const fields=moduleClass(moduleName,unit),types={...registry.collections.types};
+      delete types[moduleName];if(fields)types[moduleName]=fields;
+      references={...registry,collections:validateCollections({...registry.collections,types})};
     }
     compileScript(unit,modules,undefined,moduleName?{...references,moduleScript:true,staticOwner:'module:'+moduleName}:references);
   }catch(err){Object.assign(err,locations.get(err.node));throw err;}

@@ -21,7 +21,7 @@ assert.match(moduleSource,/export class Scoring/);
 assert.deepEqual(parseV3(moduleSource,{moduleName:'Scoring'}).routines.score.result,module.routines.score.result);
 assert.throws(()=>parseV3(moduleSource),/Create a module/);
 assert.throws(()=>parseV3('export class Different {}',{moduleName:'Scoring'}),/Create a module/);
-assert.throws(()=>parseV3('export class Scoring { field: i64; }',{moduleName:'Scoring'}),/static functions/);
+assert.deepEqual(parseV3('export class Scoring { field: i64; }',{moduleName:'Scoring'}).collections.types.Scoring.field,{type:'integer'});
 assert.throws(()=>parseV3('export function on_tick(): void { new Foo(); }'),/Blockly-compatible/);
 assert.throws(()=>lowerV3({events:{tick:[{op:'unknown'}]}}),/Unsupported V3 block/);
 const artifact=await compileV3(roundTrip,{modules:{Scoring:module}});
@@ -65,3 +65,36 @@ assert.equal(pr.state.get(JSON.stringify(['global',0,'label','string'])),'saved'
 assert.equal(pr.state.get(JSON.stringify(['global',0,'after','integer'])),1n);
 assert.equal(pr.state.has(JSON.stringify(['global',0,'bad','integer'])),false);
 console.log('Typed suspended procedure check passed.');
+
+// Bindings and match payloads are frame-owned, including across suspension.
+const advanced={types:{Result:{kind:'enum',members:{Ok:['integer'],Empty:[]}}},events:{tick:[
+  {op:'let',name:'base',value:7},
+  {op:'let',name:'result',value:{variant:['Result','Ok'],args:[{param:'base'}]}},
+  {op:'match',subject:{param:'result'},arms:[
+    {patterns:[{variant:['Result','Empty'],args:[]}],body:[{op:'set',scope:'global',name:'bad',value:1}]},
+    {patterns:[{variant:['Result','Ok'],args:[{param:'n'}]}],body:[
+      {op:'for_range',name:'i',first:3,last:1,step:-1,body:[
+        {op:'wait',ticks:1},
+        {op:'change',scope:'global',name:'sum',value:{calc:'add',left:{param:'n'},right:{param:'i'}}}
+      ]}
+    ]},
+    {patterns:null,body:[]}
+  ]}
+]}};
+assert.deepEqual(parseV3(formatV3(advanced),{original:advanced}).events,advanced.events);
+const advancedArtifact=await compileV3(advanced);
+const makeAdvanced=()=>{const r=new V3Runtime({invoke(){throw Error('Unexpected host call');}});r.register('advanced',advancedArtifact);return r;};
+const ar=makeAdvanced();ar.start('advanced',1,'tick');ar.resume(0);
+const ar2=makeAdvanced();ar2.restore(ar.save());for(let i=1;i<=4;i++)ar2.resume(i);
+assert.equal(ar2.frames.size,0);
+assert.equal(ar2.state.get(JSON.stringify(['global',0,'sum','integer'])),27n);
+assert.equal(ar2.state.has(JSON.stringify(['global',0,'bad','integer'])),false);
+console.log('V3 lexical binding, enum payload, match, descending range, and resume checks passed.');
+
+const moduleFields={collections:{types:{Scoring:{value:{type:'integer',default:4},ratio:{type:'real',default:{real:1.5}},label:{type:'string',default:'ready'}}},inventories:{},arrays:{}}};
+assert.deepEqual(JSON.parse(JSON.stringify(parseV3(formatV3(moduleFields,'Scoring'),{moduleName:'Scoring'}).collections)),moduleFields.collections);
+const iterators={events:{tick:[{op:'for_entity',by:'players',body:[{op:'set',scope:'global',name:'player',value:{selectedEntity:true}}]},
+  {op:'for_contact',body:[{op:'set',scope:'global',name:'touch',value:{contact:true}}]}]}};
+assert.deepEqual(parseV3(formatV3(iterators)).events,iterators.events);
+assert(WebAssembly.validate((await compileV3(iterators)).wasm));
+console.log('Module field and entity iterator source/compile checks passed.');

@@ -106,3 +106,12 @@ fn file(name: &str, data: Option<&[u8]>) -> Array {
     entry.push(&data.map_or(JsValue::NULL, |data| Uint8Array::from(data).into()));
     entry
 }
+
+#[wasm_bindgen]
+pub fn v3_pending() -> String { gamewaffle_compiler::v3::pending() }
+#[wasm_bindgen]
+pub fn v3_provide(key: &str, bytes: &[u8]) -> Result<(),JsValue> {
+    gamewaffle_compiler::v3::provide(key,bytes).map_err(error)
+}
+#[wasm_bindgen]
+pub fn v3_clear() { gamewaffle_compiler::v3::clear() }

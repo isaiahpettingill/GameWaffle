@@ -632,6 +632,9 @@ impl Editor {
             }
             Value::Object(out)
         });
+        let module_types=if project["scriptRuntime"]=="v3" {
+            gamewaffle_compiler::game::module_classes(&self.store)?
+        } else {Object::new()};
         let assets: Vec<_> = files(&self.store, "assets")?
             .into_iter()
             .filter(|path| {
@@ -672,7 +675,7 @@ impl Editor {
             Some((file.clone(),description))
         }).collect();
         Ok(
-            json!({"path":self.display_path,"project":project,"gameScript":script,
+            json!({"path":self.display_path,"project":project,"gameScript":script,"moduleTypes":module_types,
             "revision":self.revision,"previewKey":self.build.preview_key,"roomAuthoring":self.build.room_authoring,"building":self.is_building(),
             "assetWarnings":self.build.warnings,
             "roomBackgrounds":backgrounds,"shaderDefinitions":self.build.shader_definitions,"assets":assets,"art":art}),
@@ -1304,7 +1307,8 @@ impl Editor {
             Method::PUT => {
                 let unit: Value = serde_json::from_slice(data)?;
                 if !matches!(script, ScriptPath::Game)
-                    && (unit.get("declarations").is_some() || unit.get("collections").is_some())
+                    && (unit.get("declarations").is_some() || unit.get("collections").is_some()
+                        && !(matches!(script,ScriptPath::Module(_)) && project["scriptRuntime"]=="v3"))
                 {
                     return Err("Move game declarations into the Game script".into());
                 }

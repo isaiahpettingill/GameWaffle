@@ -18,7 +18,7 @@
   let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, modules=[], moduleName: selected='', onNewModule, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField,onRenameField } = $props();
   const baseFile=$derived(isGame?'game':(isTile?'tile:':isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
-  const registry=()=>({localization,staticOwner:baseFile,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,moduleScript:Boolean(selected),gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
+  const registry=()=>({localization,v3:references.v3,moduleTypes:references.moduleTypes,staticOwner:baseFile,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,moduleScript:Boolean(selected),gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
   let timer,pendingSave,editNumber=0,saving=$state(false);
   let draft,recovered=$state(false);
   function changed(){
@@ -49,7 +49,7 @@
       if(current===importsRequest&&response.ok)blockEditor?.setRoutineModules(modules);
     }catch{}
   }
-  $effect(()=>{blockEditor?.updateRegistry(sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules});});
+  $effect(()=>{blockEditor?.updateRegistry(sprites,items,actions,animations,textKeys,menus,{...references,moduleName:selected,moduleNames:modules});});
   let error=$state(''), errorNotice=$state(), ready=$state(false), busy=$state(false);
   export function reportSaveError(){
     if(!error)return '';
@@ -58,7 +58,7 @@
   }
   $effect(()=>{status=recovered?'Recovered script draft':saving?'Saving script…':dirty?'Unsaved script':'';});
   onMount(()=>{
-    blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules},(compact,index)=>{
+    blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,{...references,moduleName:selected,moduleNames:modules},(compact,index)=>{
       compactToolbox=compact;selectedCategory=index;
     },definition=>routineEditor=definition,routineModules,isRoom||isGame,isGame?undefined:onNewEvent,
     onNewField,isGame,isTile,onRenameField,editTextField);
@@ -165,7 +165,7 @@
       if(!result.ok)throw Error((await result.json()).error);
       const saved=await result.json();
       onFileEdit(saved.edit,'script edit in '+(selected||sprite));original={...data,source:saved.source};
-      if(!selected)await onSave(sprite,isRoom,isGame,data,isTile,saved.roomAuthoring,saved.path);
+      await onSave(sprite,isRoom,isGame,data,isTile,saved.roomAuthoring,saved.path,selected);
       error='';
       if(generation===editNumber){dirty=false;recovered=false;await draft.write(null);}
       return true;

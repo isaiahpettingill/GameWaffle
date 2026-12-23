@@ -21,6 +21,10 @@ export function formatV3(unit,moduleName=''){
     if(v.real!==undefined)return 'f64('+v.real+')';
     if(v.get!=null)return 'gw.get_'+v.scope+'('+q(v.get)+')';
     if(v.param)return nameCheck(v.param);
+    if(v.variant)return 'gw.variant('+[...v.variant.map(q),...v.args.map(expression)].join(', ')+')';
+    if(v.contact===true)return 'gw.contact_entity()';
+    if(v.selectedEntity===true)return 'gw.selected_entity()';
+    if(v.item!=null)return 'gw.item('+q(v.item)+')';
     if(v.constant!=null)return nameCheck(v.constant);
     if(v.actor)return 'gw.actor_'+nameCheck(v.actor)+'()';
     for(const k of ['button','action','pressed','released','text'])if(v[k]!=null)return 'gw.'+k+'('+q(v[k])+')';
@@ -42,8 +46,20 @@ export function formatV3(unit,moduleName=''){
       case 'set': line='gw.set_'+b.scope+'('+q(b.name)+', '+e(b.value)+');';break;
       case 'change': line='gw.change_'+b.scope+'('+q(b.name)+', '+e(b.value)+');';break;
       case 'if': line='if ('+e(b.condition)+') '+block(b.body)+(b.otherwise?' else '+block(b.otherwise):'');break;
+      case 'let':line='let '+nameCheck(b.name)+' = '+e(b.value)+';';break;
+      case 'for_contact':line='for (const contact of gw.contacts()) '+block(b.body);break;
+      case 'for_entity':line='for (const entity of gw.entities('+[q(b.by),...(b.by==='players'?[]:[e(b.match),q(b.clones??'all')])].join(', ')+')) '+block(b.body);break;
+      case 'for_range':line='for (const '+nameCheck(b.name)+' of gw.range('+[b.first??1,b.last??10,b.step??1].map(e).join(', ')+')) '+block(b.body);break;
+      case 'match':{
+        const arms=b.arms.map(arm=>{
+          const patterns=arm.patterns===null?[null]:arm.patterns;
+          return patterns.map(pattern=>pad+'  '+(pattern===null?'default:':'case '+(pattern.variant?'gw.variant('+[...pattern.variant.map(q),...pattern.args.map(arg=>'gw.bind('+q(arg.param)+')')].join(', ')+')':e(pattern))+':')).join('\n')+' {\n'+body(arm.body,level+2)+pad+'    break;\n'+pad+'  }';
+        });
+        line='switch ('+e(b.subject)+') {\n'+arms.join('\n')+'\n'+pad+'}';break;
+      }
       case 'while': line='while ('+e(b.condition)+') '+block(b.body);break;
       case 'repeat': {const id='repeat_'+count++;line='for (let '+id+': i64 = '+e(b.times)+'; '+id+' > 0; '+id+'--) '+block(b.body);break;}
+      case 'apply_shaders':case 'apply_background_shaders':line='gw.'+b.op+'('+b.passes.map(pass=>'gw.shader('+[q(pass.shader),...Object.entries(pass.parameters??{}).map(([name,values])=>'gw.parameter('+[q(name),...values.map(e)].join(', ')+')')].join(', ')+')').join(', ')+');';break;
       case 'wait':line='gw.wait('+e(b.ticks)+');';break;
       case 'wait_seconds':line='gw.wait_seconds('+e(b.seconds)+');';break;
       case 'return':case 'break':case 'continue':line=b.op+';';break;
@@ -58,7 +74,11 @@ export function formatV3(unit,moduleName=''){
   const lines=['import * as gw from "gamewaffle";'];
   for(const name of unit.imports??[])lines.push('import { '+nameCheck(name)+' } from "./'+name+'";');
   for(const [name,value] of Object.entries(unit.constants??{}))lines.push('const '+nameCheck(name)+' = '+expression(value)+';');
-  if(moduleName)lines.push('export class '+nameCheck(moduleName)+' {');
+  if(moduleName){
+    lines.push('export class '+nameCheck(moduleName)+' {');
+    for(const [name,field] of Object.entries(unit.collections?.types?.[moduleName]??{}))
+      lines.push('  '+nameCheck(name)+': '+(scalar[field.type]??nameCheck(field.type))+(Object.hasOwn(field,'default')?' = '+expression(field.default):'')+';');
+  }
   for(const [name,r] of Object.entries(unit.routines??{})){
     const args=r.params.map((p,i)=>nameCheck(p)+': '+scalar[r.paramTypes?.[i]??'integer']).join(', ');
     // Functions require a scalar return type; a contextual cast, when needed,
@@ -118,6 +138,11 @@ export function parseV3(source,{moduleName='',original={}}={}){
         if(key.startsWith('get_')&&scopes.includes(key.slice(4))&&a.length===1)return {scope:key.slice(4),get:string(node.arguments[0])};
         if(key.startsWith('actor_')&&queries['actor.'+key.slice(6)]&&!a.length)return {actor:key.slice(6)};
         if(['button','action','pressed','released','text'].includes(key)&&a.length===1)return {[key]:string(node.arguments[0])};
+        if(key==='variant'&&a.length>=2)return {variant:[string(node.arguments[0]),string(node.arguments[1])],args:a.slice(2)};
+        if(key==='bind'&&a.length===1)return {param:string(node.arguments[0])};
+        if(key==='contact_entity'&&!a.length)return {contact:true};
+        if(key==='selected_entity'&&!a.length)return {selectedEntity:true};
+        if(key==='item'&&a.length===1)return {item:string(node.arguments[0])};
         if(queryByName[key])return {call:queryByName[key],args:a};
         if(['integer_divide','min','max','pow','atan2'].includes(key)&&a.length===2)return {calc:key,left:a[0],right:a[1]};
         if(['abs','to_real','to_integer','floor','ceil','round','trunc','sqrt','sin','cos','tan','asin','acos','atan','log','exp','copy'].includes(key)&&a.length===1)return {calc:key,left:a[0]};
@@ -127,10 +152,50 @@ export function parseV3(source,{moduleName='',original={}}={}){
     }
     return fail(node,'Use literals, state fields, operators, or named functions');
   }
-  const body=node=>ts.isBlock(node)?node.statements.map(statement):[statement(node)];
+  const scoped=(nodes,extra=[])=>{
+    const outer=params;params=new Set([...outer,...extra]);
+    try{return Array.from(nodes,statement);}finally{params=outer;}
+  };
+  const body=node=>scoped(ts.isBlock(node)?node.statements:[node]);
   function statement(node){
     if(ts.isIfStatement(node))return {op:'if',condition:expression(node.expression),body:body(node.thenStatement),...(node.elseStatement?{otherwise:body(node.elseStatement)}:{})};
     if(ts.isWhileStatement(node))return {op:'while',condition:expression(node.expression),body:body(node.statement)};
+    if(ts.isVariableStatement(node)){
+      const list=node.declarationList,d=list.declarations[0];
+      if(!(list.flags&ts.NodeFlags.Let)||list.declarations.length!==1||!ts.isIdentifier(d.name)||!d.initializer||d.type)fail(node,'Use an inferred let binding');
+      const value=expression(d.initializer);params.add(d.name.text);
+      return {op:'let',name:d.name.text,value};
+    }
+    if(ts.isForOfStatement(node)){
+      const d=node.initializer?.declarations?.[0],call=node.expression;
+      if(!d||node.initializer.declarations.length!==1||!ts.isIdentifier(d.name)||!ts.isCallExpression(call))fail(node,'Use a GameWaffle iterator');
+      const iterator=callee(call.expression);
+      if(iterator==='gw.contacts'&&!call.arguments.length)return {op:'for_contact',body:body(node.statement)};
+      if(iterator==='gw.entities'&&[1,3].includes(call.arguments.length)){
+        const by=string(call.arguments[0]);
+        return {op:'for_entity',by,...(by==='players'?{}:{match:expression(call.arguments[1]),clones:string(call.arguments[2])}),body:body(node.statement)};
+      }
+      if(iterator!=='gw.range'||call.arguments.length!==3)fail(node,'Use for (const name of gw.range(first, last, step))');
+      const [first,last,step]=args(call);
+      return {op:'for_range',name:d.name.text,first,last,step,body:scoped(ts.isBlock(node.statement)?node.statement.statements:[node.statement],[d.name.text])};
+    }
+    if(ts.isSwitchStatement(node)){
+      const arms=[];let patterns=[];
+      for(const clause of node.caseBlock.clauses){
+        if(ts.isDefaultClause(clause)){
+          if(patterns.length)fail(clause,'Place wildcard after the last match arm');
+          patterns=null;
+        }else patterns.push(expression(clause.expression));
+        if(!clause.statements.length)continue;
+        const wrapper=clause.statements[0];
+        if(clause.statements.length!==1||!ts.isBlock(wrapper)||!ts.isBreakStatement(wrapper.statements.at(-1)))fail(clause,'Use a braced match arm ending in break');
+        const names=(patterns??[]).flatMap(p=>p?.variant?p.args.map(a=>a.param).filter(n=>n!=='_'):[]);
+        arms.push({patterns,body:scoped(wrapper.statements.slice(0,-1),names)});
+        patterns=[];
+      }
+      if(patterns?.length||!arms.length)fail(node,'Incomplete match arm');
+      return {op:'match',subject:expression(node.expression),arms};
+    }
     if(ts.isForStatement(node)){
       const d=node.initializer?.declarations?.[0],c=node.condition,i=node.incrementor;
       if(!d||node.initializer.declarations.length!==1||!ts.isIdentifier(d.name)||!d.initializer||!c||!ts.isBinaryExpression(c)||c.left.getText(file)!==d.name.text||c.operatorToken.kind!==ts.SyntaxKind.GreaterThanToken||c.right.getText(file)!=='0'||!i||!ts.isPostfixUnaryExpression(i)||i.operator!==ts.SyntaxKind.MinusMinusToken||i.operand.getText(file)!==d.name.text)return fail(node,'Use the Blockly repeat loop form');
@@ -140,7 +205,19 @@ export function parseV3(source,{moduleName='',original={}}={}){
     if(ts.isBreakStatement(node)&&!node.label)return {op:'break'};
     if(ts.isContinueStatement(node)&&!node.label)return {op:'continue'};
     if(ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)){
-      const call=node.expression,name=callee(call.expression),a=args(call);
+      const call=node.expression,name=callee(call.expression);
+      if(['gw.apply_shaders','gw.apply_background_shaders'].includes(name)){
+        const passes=call.arguments.map(pass=>{
+          if(!ts.isCallExpression(pass)||callee(pass.expression)!=='gw.shader'||!pass.arguments.length)fail(pass,'Use a shader pass');
+          const parameters=Object.fromEntries(pass.arguments.slice(1).map(param=>{
+            if(!ts.isCallExpression(param)||callee(param.expression)!=='gw.parameter'||param.arguments.length<2)fail(param,'Use a shader parameter');
+            return [string(param.arguments[0]),param.arguments.slice(1).map(expression)];
+          }));
+          return {shader:string(pass.arguments[0]),parameters};
+        });
+        return {op:name.slice(3),passes};
+      }
+      const a=args(call);
       if(!name.startsWith('gw.'))return {op:'call',name,args:a};
       const key=name.slice(3);
       for(const op of ['set','change'])if(key.startsWith(op+'_')&&scopes.includes(key.slice(op.length+1))&&a.length===2)return {op,scope:key.slice(op.length+1),name:string(call.arguments[0]),value:a[1]};
@@ -175,10 +252,25 @@ export function parseV3(source,{moduleName='',original={}}={}){
     if(ts.isClassDeclaration(node)){
       if(!moduleName||foundClass||node.name?.text!==moduleName||node.heritageClauses?.length||node.typeParameters?.length)fail(node,'Create a module in Studio before defining its single class');
       foundClass=true;
+      const fields=Object.create(null);
       for(const m of node.members){
+        if(ts.isPropertyDeclaration(m)){
+          if(!ts.isIdentifier(m.name)||!m.type||m.modifiers?.length||m.questionToken||m.exclamationToken)fail(m,'Use a named instance field with a declared scalar or module type');
+          const raw=m.type.getText(file),type=typeFrom[raw]??raw;
+          if(!identifier(type)||Object.hasOwn(fields,m.name.text))fail(m,'Invalid or duplicate instance field');
+          const field={type};
+          if(m.initializer){
+            const value=expression(m.initializer);
+            if(!typeFrom[raw]||value===null||typeof value==='object'&&!Object.hasOwn(value,'real'))fail(m,'Use a scalar literal default');
+            field.default=value;
+          }
+          fields[m.name.text]=field;continue;
+        }
         if(!ts.isMethodDeclaration(m)||!ts.isIdentifier(m.name)||!m.modifiers?.some(m=>m.kind===ts.SyntaxKind.StaticKeyword))fail(m,'Module classes contain static functions and procedures; use typed state fields for persistent data');
         routine(m,m.name.text);
       }
+      if(Object.keys(fields).length)unit.collections={types:{[moduleName]:fields},inventories:{},arrays:{}};
+      else delete unit.collections;
     }else if(ts.isFunctionDeclaration(node)){
       if(moduleName)fail(node,'Put routines inside the module class');
       const name=node.name?.text;
