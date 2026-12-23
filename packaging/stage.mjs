@@ -5,21 +5,13 @@ await mkdir(target,{recursive:true});
 const prebuilt=process.argv.includes('--desktop-only');
 const android=process.argv.includes('--android-editor');
 if(android){
-  for(const file of ['src','package.json','LICENSE','packaging/dependency-licenses','packaging/studio.mjs','packaging/gamewaffle.svg','web-built/runtime','web-built/asset-codec','web-built/site','web-built/standalone']){
+  // Android Studio uses the same static, offline-capable browser editor.
+  // The local server only serves files; the browser compiles and runs WASM.
+  for(const file of ['LICENSE','packaging/dependency-licenses','packaging/serve-studio.py','web-built/editor']){
     await cp(file,join(target,file),{recursive:true});
   }
-  const packages=['ws','pngjs','qoa-format','fflate','cbor-x','json5','@webgpu/glslang','jpeg-js','assemblyscript'];
-  const seen=new Set();
-  async function dependency(name){
-    if(seen.has(name))return;
-    seen.add(name);
-    const path=join('node_modules',name);
-    await cp(path,join(target,path),{recursive:true});
-    for(const dep of Object.keys(JSON.parse(await readFile(join(path,'package.json'))).dependencies??{}))await dependency(dep);
-  }
-  for(const name of packages)await dependency(name);
+  process.exit(0);
 }
-if(android)process.exit(0);
 if(process.argv.includes('--v3-compiler-only')){
   for(const file of ['src','package.json','web-built/asset-codec'])await cp(file,join(target,file),{recursive:true});
   const seen=new Set();

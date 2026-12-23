@@ -332,10 +332,10 @@ To build the static site, run `npm run build:web-editor` with the usual Rust, No
 
 ## Edit on Android
 
-Extract `GameWaffle-Android-Studio.tar.gz` in Termux. Install Node.js 24 or later. Run the following command from the extracted directory. Studio opens in the local browser. Use **Project**, **Editor**, and **Settings** to switch panels on a narrow screen.
+Extract `GameWaffle-Android-Studio.tar.gz` in Termux. Install Python in Termux (`pkg install python`). Run the following command from the extracted directory and open http://localhost:8765 in the browser. The server only serves static files. Studio compiles scripts in the browser and keeps projects in IndexedDB. Import V2/V3 project archives and download backups from the Projects screen. Use **Project**, **Editor**, and **Settings** to switch panels on a narrow screen.
 
 ```sh
-node packaging/studio.mjs
+python packaging/serve-studio.py
 ```
 
 ## Paint tiles and move entities

@@ -98,7 +98,7 @@ Packaged desktop Studio uses an isolated platform WebView compiler process.
 The browser Studio compiles in its service worker. Neither requires a Node
 compiler process. Developer command-line compilation still supports Node.
 The runtime on desktop remains Wasmtime and on Android remains Wasmi.
-The developer Android/Termux Studio package still uses its Node host.
+The Android/Termux Studio package serves the browser editor from a small Python static server. It does not require Node.
 
 Convert V2 projects without overwriting them:
 
