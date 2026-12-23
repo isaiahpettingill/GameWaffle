@@ -143,7 +143,7 @@
     shaders:shaderDefinitions,
     backgrounds:backgroundFiles,
     backgroundsLabels:Object.fromEntries(backgroundFiles.map(file=>[file,file.split('/').at(-1)])),
-    v3:project?.scriptRuntime==='v3',moduleTypes,collections:{...gameScript?.collections,types:{...gameScript?.collections?.types,...moduleTypes}},
+    v3:project?.scriptRuntime==='v3',moduleTypes,collections:{...gameScript?.collections,types:{...gameScript?.collections?.types,...moduleTypes},inventories:{...gameScript?.collections?.inventories,...Object.fromEntries(Object.keys(moduleTypes).map(id=>[id,[id]]))}},
     propertyAliases:propertyAliases(gameGlobals,gameFlags,project?.items),
     events:Object.keys(gameEvents),eventsLabels:gameEvents,gameConstants:gameScript?.constants??{},
     fonts:['builtin',...Object.keys(project?.bitfonts??{})],

@@ -443,10 +443,10 @@ export async function compileProject(root, { project: draft, scripts = new Map()
       // Compile each event independently so a module has a single entry and
       // a small compilation/instantiation cost.
       for(const [event,encoded] of Object.entries(script.events)){
-        const artifact=await compileV3({...unit,events:{[event]:unit.events[event]}},{modules,owner:refs?.staticOwner,registry:refs,engineBridge:true});
+        const artifact=await compileV3(unit,{modules,owner:refs?.staticOwner,registry:refs,engineBridge:true,eventFilter:event});
         const entry=artifact.manifest.events[event];
         if(!entry)throw Error("V3 event has no executable blocks: "+event);
-        encoded.v3={wasm:artifact.wasm,entry:entry.entry,states:entry.states,export:entry.export,imports:artifact.manifest.imports};
+        encoded.v3={wasm:artifact.wasm,entry:entry.entry,states:entry.states,export:entry.export,debug:entry.debug,imports:artifact.manifest.imports};
       }
     }
     return script;

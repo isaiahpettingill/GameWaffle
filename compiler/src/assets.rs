@@ -427,7 +427,7 @@ impl<'a> Assets<'a> {
             );
         }
         let script = if let Some(file) = authored["script"].as_str() {
-            read_script(self.store, file, None)?.map(|script| script.unit)
+            read_script(self.store, file, None)?.map(|script| script.debug_unit())
         } else {
             None
         };
@@ -574,7 +574,7 @@ impl<'a> Assets<'a> {
             path.is_none().then_some(&fallback),
         )?;
         let script = source
-            .map(|source| self.game.compile(&source.unit, self.store, Scope::Tile, &format!("tile:{id}")))
+            .map(|source| self.game.compile(&source.debug_unit(), self.store, Scope::Tile, &format!("tile:{id}")))
             .transpose()?;
         let initial = script.as_ref().map(|script| &script.initial);
         let physics = if clips.inert {

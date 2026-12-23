@@ -280,7 +280,7 @@ Blockly.Blocks.waffle_constant={init(){
 }};
 function collectionChoices(block,data,key,id){
   const local=data.collectionDefinitions;
-  const schema=local?{...data.collections,...(data.module?{}:local),types:{...data.collections?.types,...local.types}}:data.collections??{};
+  const schema=local?{...data.collections,...(data.module?{}:local),types:{...data.collections?.types,...local.types},inventories:{...data.collections?.inventories,...local.inventories}}:data.collections??{};
   const inventories=schema.inventories??{};
   const inventory=block.getFieldValue('inventory')||Object.keys(inventories)[0]||(schema.game?'game':'players');
   if(key==='inventory'){

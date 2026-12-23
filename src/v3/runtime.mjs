@@ -109,6 +109,7 @@ export class V3Runtime {
           frame.wake=Math.min(MAX_TICK,tick+Number(name<1n?1n:name>4294967295n?4294967295n:name));return;
         }
         if(sig.name==='math.divide'||sig.name==='math.integer_divide'){
+          if(sig.name==='math.integer_divide'&&value===0n)throw Error('Integer division by zero');
           const v=typeof name==='bigint'?(value===0n?0n:BigInt.asIntN(64,name/value)):(value===0?0:name/value);
           return encode(sig.result,v);
         }

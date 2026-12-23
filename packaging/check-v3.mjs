@@ -34,7 +34,7 @@ const saved=JSON.parse(JSON.stringify(r.save()));
 const restored=make();restored.restore(saved);
 for(let tick=1;tick<=8;tick++)restored.resume(tick);
 assert.equal(restored.frames.size,0);
-assert.deepEqual(logs,[['command.velocity',[1.25,0],1,'tick'],['command.velocity',[1.25,0],2,'tick']]);
+assert.deepEqual(logs,[['command.velocity',[1.25,0n],1,'tick'],['command.velocity',[1.25,0n],2,'tick']]);
 assert.equal(restored.state.get(JSON.stringify(['local',1,'score','integer'])),12n);
 assert.equal(restored.state.get(JSON.stringify(['local',2,'score','integer'])),12n);
 assert.equal(restored.state.get(JSON.stringify(['global',0,'message','string'])),'Ready!');

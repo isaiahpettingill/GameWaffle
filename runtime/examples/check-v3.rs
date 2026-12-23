@@ -13,12 +13,21 @@ fn main() -> Result<(), String> {
     let procedure_save=restored.save_game()?;
     let mut restored=Runtime::from_cartridge(&bytes,None)?;
     restored.load_game(&procedure_save)?;
-    for _ in 0..7 { engine.step_inputs([Input::default();4])?; restored.step_inputs([Input::default();4])?; }
+    for _ in 0..7 {
+        engine.step_inputs([Input::default();4])?;
+        restored.step_inputs([Input::default();4])?;
+        // Reload on every tick, including the suspended instance method after
+        // the previous inventory item was removed by another event.
+        let snapshot=restored.save_game()?;
+        restored=Runtime::from_cartridge(&bytes,None)?;
+        restored.load_game(&snapshot)?;
+    }
     assert_eq!(engine.scripted_global("score"),"3");
     assert_eq!(restored.scripted_global("score"),"3");
     assert_eq!(restored.scripted_global("text.message"),"Ready");
     assert_eq!(restored.scripted_global("range_total"),"8");
     assert_ne!(restored.scripted_global("iterator_id"),"0");
+    assert_eq!(restored.scripted_global("instance_result"),"17");
     assert_eq!(engine.save_game()?,restored.save_game()?);
     println!("Native V3 cartridge execution and save/restore passed");
     Ok(())

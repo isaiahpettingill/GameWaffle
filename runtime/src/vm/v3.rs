@@ -50,7 +50,7 @@ impl Guest {
         }
         let mut imports=Vec::new();
         for (index, item) in raw.imports.into_iter().enumerate() {
-            if item.id!=format!("api_{index}") || item.types.len()>16 || item.types.contains(&Scalar::Void) {
+            if item.id!=format!("api_{index}") || item.types.len()>512 || item.types.contains(&Scalar::Void) {
                 return Err("Invalid V3 import".into());
             }
             let bridge=item.bridge.map(|encoded| Program::decode_bridge(*encoded, controls, layouts, locals).map(Rc::new)).transpose()?;
@@ -59,7 +59,8 @@ impl Guest {
                 "state.get.local"|"state.get.global"|"state.get.static"|"state.get.flag"|
                 "state.set.local"|"state.set.global"|"state.set.static"|"state.set.flag"|
                 "frame.get"|"frame.set"|"sleep"|"math.divide"|"math.integer_divide"|
-                "iterator.contact"|"iterator.limit"|"iterator.room"|"iterator.entity"|"iterator.selected") {
+                "iterator.contact"|"iterator.limit"|"iterator.room"|"iterator.entity"|"iterator.selected"|
+                "instance.bind"|"instance.index"|"instance.get"|"instance.set") {
                 return Err(format!("Unsupported V3 engine API: {}",signature.name));
             }
             imports.push(Import{signature,bridge});
@@ -128,6 +129,26 @@ fn host(machine:&mut Machine,cx:&mut Context<'_>,sig:&Signature,args:&[Value])->
         machine.wake=cx.runtime.tick.saturating_add(ticks);
         return Ok(None);
     }
+    if name.starts_with("instance.") {
+        let id=name_value(args.first())?;
+        let handle=match args.get(1){Some(Value::Small(n))=>*n,_=>return Err("Invalid instance identity")};
+        let kind=name_value(args.get(2))?;
+        let collections=&mut cx.runtime.game_properties.collections;
+        if name=="instance.bind" {
+            let index=handle.checked_sub(1).and_then(|n|usize::try_from(n).ok()).ok_or("Invalid instance index")?;
+            return collections.bind_instance(id,index,kind).map(|handle|Some(Value::Small(handle)));
+        }
+        let index=collections.instance_index(id,handle,kind)?;
+        if name=="instance.index" {return Ok(Some(Value::Small(index as i64+1)));}
+        let path=name_value(args.get(3))?;
+        if name=="instance.get" {return collections.query(3,id,index,path).map(Some);}
+        if name=="instance.set" {
+            let value=args.get(4).ok_or("Missing instance field value")?;
+            collections.command(&cx.runtime.game.collections,120,id,index,path,value)?;
+            return Ok(None);
+        }
+        return Err("Unknown instance API");
+    }
     if name.starts_with("iterator.") {
         let room=i64::from(cx.runtime.room_entry);
         let number=|i:usize|match args.get(i){Some(Value::Small(n))=>Ok(*n),_=>Err("Invalid V3 iterator argument")};
@@ -186,6 +207,7 @@ fn host(machine:&mut Machine,cx:&mut Context<'_>,sig:&Signature,args:&[Value])->
     }
     if matches!(name,"math.divide"|"math.integer_divide"){
         return match args{
+            [Value::Small(a),Value::Small(b)] if name=="math.integer_divide"&&*b==0=>Err("Integer division by zero"),
             [Value::Small(a),Value::Small(b)]=>Ok(Some(Value::Small(if *b==0{0}else{a.wrapping_div(*b)}))),
             [Value::Real(a),Value::Real(b)]=>real_result(if *b==0.{0.}else{a/b}).map(Some),
             _=>Err("Invalid V3 division"),

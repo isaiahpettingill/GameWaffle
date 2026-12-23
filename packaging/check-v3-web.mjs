@@ -15,6 +15,7 @@ assert.equal(decodeSave(restored.save_game()).globals.score,'3');
 assert.equal(decodeSave(restored.save_game()).globals['text.message'],'Ready');
 assert.equal(decodeSave(restored.save_game()).globals.range_total,'8');
 assert.notEqual(decodeSave(restored.save_game()).globals.iterator_id,'0');
+assert.equal(decodeSave(restored.save_game()).globals.instance_result,'17');
 const playground=Runtime.from_cartridge(await readFile('web-built/v3-playground.waffle'));
 const before=decodeSave(playground.save_game());
 assert.equal(before.globals.collection_check,'7');
@@ -23,4 +24,5 @@ assert(decodeSave(playground.save_game()).players['0'][0]>before.players['0'][0]
 const native=Runtime.from_cartridge(await readFile('web-built/v3-native.waffle'));
 assert.equal(decodeSave(native.save_game()).globals.score,'3');
 assert.equal(decodeSave(native.save_game()).globals.range_total,'6');
+assert.equal(decodeSave(native.save_game()).globals.instance_result,'7');
 console.log('V3 browser target, typed save/restore, playground, collection and native Studio compiler passed');

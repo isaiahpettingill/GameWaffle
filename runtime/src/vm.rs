@@ -403,7 +403,7 @@ impl Program {
                 let name=&raw.n[key as usize];
                 let short=name.rsplit('.').next().unwrap_or(name);
                 if bridge && matches!(scope,0|9|11|13) && opcode==11 && short.starts_with("__gw_v3_arg_") {
-                    args[4]=short.strip_prefix("__gw_v3_arg_").and_then(|n|n.parse::<u16>().ok()).filter(|&n|n<16).ok_or("Invalid V3 argument slot")?;
+                    args[4]=short.strip_prefix("__gw_v3_arg_").and_then(|n|n.parse::<u16>().ok()).filter(|&n|n<512).ok_or("Invalid V3 argument slot")?;
                     handler=v3_argument;
                 } else if bridge && matches!(scope,0|9|11|13) && opcode==12 && short=="__gw_v3_result" {
                     handler=v3_result;
@@ -849,6 +849,25 @@ impl Machine {
         if let Some(guest)=&program.guest {
             if self.pc==program.end(){return Ok(true);}
             if budget==0{return Ok(false);}
+            #[cfg(target_arch = "wasm32")]
+            if cx.runtime.debug {
+                let result=loop {
+                    if cx.fuel==0 || self.wake>cx.runtime.tick {break Ok(false);}
+                    if self.pc==program.end(){break Ok(true);}
+                    if debug_break(id,event,self.pc) && let Ok(state)=cx.runtime.inspect_actor(id) {
+                        debug_inspect(&state);
+                    }
+                    // The real guest executes exactly one continuation state,
+                    // with the same host-owned variables and scheduler budget.
+                    let remaining=cx.fuel;
+                    cx.fuel=1;
+                    let result=guest.run(self,&mut cx);
+                    cx.fuel=remaining-(1-cx.fuel);
+                    match result {Ok(false)=>{},_=>break result}
+                };
+                cx.runtime.script_fuel-=budget-cx.fuel;
+                return result;
+            }
             let result=guest.run(self,&mut cx);
             cx.runtime.script_fuel-=budget-cx.fuel;
             return result;

@@ -30,6 +30,29 @@ export class Item {
 
 In the Game script, declare an inventory with Item as its allowed type; use the
 existing Inventory append, get and set blocks to create and edit instances.
+Every class also has a default inventory named after its module. Instance
+methods are non-static methods in the class, or functions/procedures marked
+Instance method in the existing routine editor.
+
+```ts
+export class Item {
+  value: i64 = 3;
+  add(amount: i64): void {
+    gw.wait(2);
+    this.value += amount;
+  }
+  read(): i64 {
+    return this.value;
+  }
+}
+```
+
+Call `Item.add("items", 1, 4)` or drag the module routine into the Blockly
+editor and supply the inventory, one-based object index and amount. The
+runtime binds a stable record identity for the duration of the invocation.
+Removing an earlier record does not change the receiver; removing the
+receiver itself causes a script error instead of modifying a different object.
+Identities and pending method invocations survive engine save/restore.
 Stack locals, enum payloads, match arms, range loops, entity loops and contact
 loops compile to resumable WASM control flow. Shader chains use the same Rust
 shader commands through straight-line bridges.
@@ -52,6 +75,7 @@ the existing compiler calls the same Rust handlers as V2.
   Module static keys use the same namespace as V2. Each suspended invocation
   saves its continuation PC, wake tick and typed procedure parameters, lexical locals, enum payloads and iterator counters with the engine
   save. Guest heaps and stacks are not saved.
+* Debugger: a cartridge carries a PC-to-authored WaffleScript file/line map, including inlined module procedures. The browser debugger steps real guest continuation states and supports breakpoints at these locations.
 * The engine retains its existing event scheduler, physics, actor lifecycle,
   rendering and audio. V2 cartridges and the shared engine-command bridge
   still use the previous Runtime handlers.
@@ -81,11 +105,17 @@ the transaction with the guest artifacts before committing the draft. No
 Node server is needed. The compiler is a separate module of the service worker; the player does
 not include it.
 
-V3 remains an experimental restricted language. Class instances are owned
-records, not arbitrary AssemblyScript references. Shader chains currently
-accept up to 16 dynamic parameter values per chain. V3 debugger source mapping
-and exhaustive block/API parity still need verification. Unsupported blocks
-fail compilation. The authoring subset
+V3 remains an experimental restricted language. Class instances are engine-owned
+records, not arbitrary AssemblyScript references. Instance procedures support
+the same control flow as other procedures; scalar-returning functions are
+still single expressions, and recursive calls are not supported. A class
+receiver is a top-level inventory object, not an arbitrary heap reference.
+Shader chains accept up to 512 dynamic values, bounded by the existing shader
+uniform limits. The schema audit compiles executable command/reporter cases,
+but is not an exhaustive behavioral equivalence proof for every argument or
+asset. Compile-time property blocks remain in the existing engine compiler.
+Source mapping is to the stored WaffleScript, not optimized AS instructions.
+Unsupported blocks fail compilation. The authoring subset
 has i64, f64, boolean and string, with wrapping integer arithmetic. It does
 not expose the full AssemblyScript language. Treat V3 cartridges as
 experimental; the new guest/host boundary has not had a security audit.

@@ -1,7 +1,7 @@
 // Restricted AssemblyScript text surface over the existing Blockly AST.
 // Class declarations are only emitted/accepted for an existing module file.
 import ts from 'typescript';
-import {commands,identifier,queries,scalar,scopeType} from './api.mjs';
+import {commands,identifier,queries,scalar,scopeType,receiverParams,isInstanceMethod} from './api.mjs';
 const q=JSON.stringify;
 const typeFrom=Object.fromEntries(Object.entries(scalar).map(([a,b])=>[b,a]));
 const symbol={add:'+',subtract:'-',multiply:'*',divide:'/',remainder:'%',equal:'==',not_equal:'!=',less:'<',less_equal:'<=',greater:'>',greater_equal:'>=',and:'&&',or:'||',bit_and:'&',bit_or:'|',bit_xor:'^',shift_left:'<<',shift_right:'>>'};
@@ -15,6 +15,9 @@ const queryName=name=>'query_'+name.replaceAll('.','__');
 const queryByName=Object.fromEntries(Object.keys(queries).map(name=>[queryName(name),name]));
 const methodTypes=['integer','real','boolean','string'];
 export function formatV3(unit,moduleName=''){
+  let instance=false;
+  const self={param:receiverParams[1]};
+  const isSelf=v=>instance&&v?.param===self.param;
   const expression=v=>{
     if(v===null)return 'null';
     if(typeof v!=='object')return q(v);
@@ -28,6 +31,8 @@ export function formatV3(unit,moduleName=''){
     if(v.constant!=null)return nameCheck(v.constant);
     if(v.actor)return 'gw.actor_'+nameCheck(v.actor)+'()';
     for(const k of ['button','action','pressed','released','text'])if(v[k]!=null)return 'gw.'+k+'('+q(v[k])+')';
+    if(v.call==='inventory.get'&&instance&&v.args[0]===moduleName&&isSelf(v.args[1]))return 'this.'+v.args[2];
+    if(v.call&&instance&&v.args[0]?.param===receiverParams[0]&&isSelf(v.args[1])&&isInstanceMethod(unit.routines?.[v.call]))return 'this.'+nameCheck(v.call)+'('+v.args.slice(2).map(expression).join(', ')+')';
     if(v.call)return (Object.hasOwn(queries,v.call)?'gw.'+queryName(v.call):qualified(v.call))+'('+v.args.map(expression).join(', ')+')';
     if(v.calc==='not'||v.calc==='bit_not'||v.calc==='negate')return '('+({not:'!',bit_not:'~',negate:'-'}[v.calc])+expression(v.left)+')';
     if(symbol[v.calc])return '('+expression(v.left)+' '+symbol[v.calc]+' '+expression(v.right)+')';
@@ -63,7 +68,10 @@ export function formatV3(unit,moduleName=''){
       case 'wait':line='gw.wait('+e(b.ticks)+');';break;
       case 'wait_seconds':line='gw.wait_seconds('+e(b.seconds)+');';break;
       case 'return':case 'break':case 'continue':line=b.op+';';break;
-      case 'call':line=qualified(b.name)+'('+b.args.map(e).join(', ')+');';break;
+      case 'call':line=instance&&b.args[0]?.param===receiverParams[0]&&isSelf(b.args[1])&&isInstanceMethod(unit.routines?.[b.name])?'this.'+nameCheck(b.name)+'('+b.args.slice(2).map(e).join(', ')+');':qualified(b.name)+'('+b.args.map(e).join(', ')+');';break;
+      case 'inventory_set':if(instance&&b.inventory===moduleName&&isSelf(b.index)){line='this.'+b.property+' = '+e(b.value)+';';break;}
+        // Other inventory writes use the regular API.
+        line='gw.inventory_set('+commands.inventory_set.map(f=>e(b[f.key]??f.defaultValue)).join(', ')+');';break;
       default:{
         const spec=commands[b.op];if(!spec)throw Error('This block is not yet available in V3 text: '+b.op);
         line='gw.'+b.op+'('+spec.map(f=>e(Object.hasOwn(b,f.key)?b[f.key]:f.defaultValue)).join(', ')+');';
@@ -80,13 +88,23 @@ export function formatV3(unit,moduleName=''){
       lines.push('  '+nameCheck(name)+': '+(scalar[field.type]??nameCheck(field.type))+(Object.hasOwn(field,'default')?' = '+expression(field.default):'')+';');
   }
   for(const [name,r] of Object.entries(unit.routines??{})){
-    const args=r.params.map((p,i)=>nameCheck(p)+': '+scalar[r.paramTypes?.[i]??'integer']).join(', ');
+    instance=Boolean(moduleName&&isInstanceMethod(r));
+    const args=r.params.map((p,i)=>nameCheck(p)+': '+scalar[r.paramTypes?.[i]??'integer']).slice(instance?2:0).join(', ');
     // Functions require a scalar return type; a contextual cast, when needed,
     // can be supplied in text. Blockly historically infers return types.
-    const returnType=r.body?'void':scalar[inferLiteral(r.result)]??'i64';
-    const lead=moduleName?'  static ':'function ';
+    const infer=v=>{
+      if(v?.param){const idx=r.params.indexOf(v.param);return r.paramTypes?.[idx]??'integer';}
+      if(instance&&v?.call==='inventory.get'&&v.args[0]===moduleName&&isSelf(v.args[1])){
+        let type=moduleName;for(const field of v.args[2].split('.'))type=unit.collections?.types?.[type]?.[field]?.type;return type;
+      }
+      if(v?.calc&&['add','subtract','multiply','remainder','min','max','negate','abs'].includes(v.calc))return infer(v.left)==='real'||infer(v.right)==='real'?'real':'integer';
+      return inferLiteral(v);
+    };
+    const returnType=r.body?'void':scalar[infer(r.result)]??'i64';
+    const lead=moduleName?(instance?'  ':'  static '):'function ';
     lines.push(lead+nameCheck(name)+'('+args+'): '+returnType+' {\n'+(r.body?body(r.body,moduleName?2:1):'  '.repeat(moduleName?2:1)+'return '+expression(r.result)+';\n')+'  '.repeat(moduleName?1:0)+'}');
   }
+  instance=false;
   if(moduleName)lines.push('}');
   else for(const [event,rows] of Object.entries(unit.events??{}))lines.push('export function '+eventName(event)+'(): void {\n'+body(rows,1)+'}');
   return lines.join('\n\n')+'\n';
@@ -105,9 +123,16 @@ export function parseV3(source,{moduleName='',original={}}={}){
   if(file.parseDiagnostics.length){const d=file.parseDiagnostics[0];throw Object.assign(Error(ts.flattenDiagnosticMessageText(d.messageText,'\n')),{from:d.start,to:d.start+d.length});}
   const fail=(node,message)=>{throw Object.assign(Error(message),{from:node.getStart(file),to:node.end});};
   const unit={...original,events:{},routines:{},constants:{},imports:[]};delete unit.source;
-  let params=new Set();
+  let params=new Set(),instance=false;
+  const self=()=>({param:receiverParams[1]});
+  const inventory=()=>({param:receiverParams[0]});
+  const selfPath=node=>{
+    const parts=[];while(ts.isPropertyAccessExpression(node)){parts.unshift(node.name.text);node=node.expression;}
+    return node.kind===ts.SyntaxKind.ThisKeyword&&parts.length?parts.join('.') : null;
+  };
   const callee=node=>{
     if(ts.isIdentifier(node))return node.text;
+    if(instance&&ts.isPropertyAccessExpression(node)&&node.expression.kind===ts.SyntaxKind.ThisKeyword)return 'this.'+node.name.text;
     if(ts.isPropertyAccessExpression(node)&&ts.isIdentifier(node.expression))return node.expression.text+'.'+node.name.text;
     return fail(node,'Use a named GameWaffle or module function');
   };
@@ -119,6 +144,7 @@ export function parseV3(source,{moduleName='',original={}}={}){
     if(ts.isStringLiteral(node))return node.text;
     if(node.kind===ts.SyntaxKind.TrueKeyword||node.kind===ts.SyntaxKind.FalseKeyword)return node.kind===ts.SyntaxKind.TrueKeyword;
     if(node.kind===ts.SyntaxKind.NullKeyword)return null;
+    if(instance&&selfPath(node))return {call:'inventory.get',args:[moduleName,self(),selfPath(node)]};
     if(ts.isIdentifier(node))return params.has(node.text)?{param:node.text}:{constant:node.text};
     if(ts.isPrefixUnaryExpression(node)){
       const op={ [ts.SyntaxKind.ExclamationToken]:'not',[ts.SyntaxKind.MinusToken]:'negate',[ts.SyntaxKind.TildeToken]:'bit_not'}[node.operator];
@@ -133,6 +159,7 @@ export function parseV3(source,{moduleName='',original={}}={}){
       const name=callee(node.expression);
       if(name==='f64'&&node.arguments.length===1){const argument=node.arguments[0],raw=argument.getText(file);if(/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)&&Number.isFinite(Number(raw)))return {real:Number(raw)};}
       const a=args(node);
+      if(name.startsWith('this.'))return {call:name.slice(5),args:[inventory(),self(),...a]};
       if(name.startsWith('gw.')){
         const key=name.slice(3);
         if(key.startsWith('get_')&&scopes.includes(key.slice(4))&&a.length===1)return {scope:key.slice(4),get:string(node.arguments[0])};
@@ -204,6 +231,15 @@ export function parseV3(source,{moduleName='',original={}}={}){
     if(ts.isReturnStatement(node)&&!node.expression)return {op:'return'};
     if(ts.isBreakStatement(node)&&!node.label)return {op:'break'};
     if(ts.isContinueStatement(node)&&!node.label)return {op:'continue'};
+    if(instance&&ts.isExpressionStatement(node)&&ts.isBinaryExpression(node.expression)){
+      const {left,right,operatorToken}=node.expression,path=selfPath(left);
+      if(path){
+        const op=operatorToken.getText(file),v=expression(right);
+        const calc=operation[op.slice(0,-1)];
+        if(op!=='='&&!calc)fail(node,'Use assignment or a compound arithmetic assignment');
+        return {op:'inventory_set',inventory:moduleName,index:self(),property:path,value:op==='='?v:{calc,left:{call:'inventory.get',args:[moduleName,self(),path]},right:v}};
+      }
+    }
     if(ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)){
       const call=node.expression,name=callee(call.expression);
       if(['gw.apply_shaders','gw.apply_background_shaders'].includes(name)){
@@ -218,6 +254,7 @@ export function parseV3(source,{moduleName='',original={}}={}){
         return {op:name.slice(3),passes};
       }
       const a=args(call);
+      if(name.startsWith('this.'))return {op:'call',name:name.slice(5),args:[inventory(),self(),...a]};
       if(!name.startsWith('gw.'))return {op:'call',name,args:a};
       const key=name.slice(3);
       for(const op of ['set','change'])if(key.startsWith(op+'_')&&scopes.includes(key.slice(op.length+1))&&a.length===2)return {op,scope:key.slice(op.length+1),name:string(call.arguments[0]),value:a[1]};
@@ -229,17 +266,20 @@ export function parseV3(source,{moduleName='',original={}}={}){
     }
     return fail(node,'Use Blockly-compatible instructions; persistent values belong to the state API');
   }
-  function routine(node,name){
+  function routine(node,name,isInstance=false){
+    instance=isInstance;
     if(!node.body||!node.type||node.typeParameters?.length)fail(node,'Specify a scalar or void return type');
     const names=node.parameters.map(p=>{if(!ts.isIdentifier(p.name)||!methodTypes.includes(typeFrom[p.type?.getText(file)])||p.initializer||p.dotDotDotToken)fail(p,'Use a named scalar parameter');return p.name.text;});
     if(new Set(names).size!==names.length)fail(node,'Duplicate parameter');
-    params=new Set(names);const paramTypes=node.parameters.map(p=>typeFrom[p.type.getText(file)]);
+    const paramTypes=node.parameters.map(p=>typeFrom[p.type.getText(file)]);
+    if(instance){if(names.some(n=>receiverParams.includes(n)))fail(node,'Receiver arguments are reserved');names.unshift(...receiverParams);paramTypes.unshift('string','integer');}
+    params=new Set(names);
     const resultType=node.type.getText(file);
     if(resultType==='void')unit.routines[name]={params:names,paramTypes,body:body(node.body)};
     else if(typeFrom[resultType]&&node.body.statements.length===1&&ts.isReturnStatement(node.body.statements[0])&&node.body.statements[0].expression)
       unit.routines[name]={params:names,paramTypes,result:expression(node.body.statements[0].expression)};
     else fail(node,'Value functions must return one scalar expression');
-    params=new Set();
+    params=new Set();instance=false;
   }
   let foundClass=false;
   for(const node of file.statements){
@@ -266,10 +306,11 @@ export function parseV3(source,{moduleName='',original={}}={}){
           }
           fields[m.name.text]=field;continue;
         }
-        if(!ts.isMethodDeclaration(m)||!ts.isIdentifier(m.name)||!m.modifiers?.some(m=>m.kind===ts.SyntaxKind.StaticKeyword))fail(m,'Module classes contain static functions and procedures; use typed state fields for persistent data');
-        routine(m,m.name.text);
+        if(!ts.isMethodDeclaration(m)||!ts.isIdentifier(m.name)||m.modifiers?.some(m=>m.kind!==ts.SyntaxKind.StaticKeyword))fail(m,'Use a named instance or static method');
+        if(Object.hasOwn(unit.routines,m.name.text))fail(m,'Duplicate method');
+        routine(m,m.name.text,!m.modifiers?.some(m=>m.kind===ts.SyntaxKind.StaticKeyword));
       }
-      if(Object.keys(fields).length)unit.collections={types:{[moduleName]:fields},inventories:{},arrays:{}};
+      if(Object.keys(fields).length||Object.values(unit.routines).some(isInstanceMethod))unit.collections={types:{[moduleName]:fields},inventories:{},arrays:{}};
       else delete unit.collections;
     }else if(ts.isFunctionDeclaration(node)){
       if(moduleName)fail(node,'Put routines inside the module class');

@@ -80,7 +80,9 @@ export async function validateText(source,moduleName,registry){
       if(!registry?.v3)throw Error('Use V3 module classes');
       const fields=moduleClass(moduleName,unit),types={...registry.collections.types};
       delete types[moduleName];if(fields)types[moduleName]=fields;
-      references={...registry,collections:validateCollections({...registry.collections,types})};
+      const inventories={...registry.collections.inventories};
+      if(fields)inventories[moduleName]=[moduleName];else delete inventories[moduleName];
+      references={...registry,collections:validateCollections({...registry.collections,types,inventories})};
     }
     compileScript(unit,modules,undefined,moduleName?{...references,moduleScript:true,staticOwner:'module:'+moduleName}:references);
   }catch(err){Object.assign(err,locations.get(err.node));throw err;}

@@ -8,6 +8,7 @@ use std::{
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_COLLECTION_BYTES: usize = 2 * 1024 * 1024;
+fn zero_id(value:&i64)->bool{*value==0}
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -53,6 +54,8 @@ mod decimal_integer {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Object {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    instance_id: Option<i64>,
     kind: String,
     properties: BTreeMap<String, Member>,
 }
@@ -64,6 +67,10 @@ pub struct Collections {
     arrays: BTreeMap<String, Vec<Member>>,
     #[serde(skip)]
     bytes: usize,
+    #[serde(default,skip_serializing_if="zero_id")]
+    next_instance_id: i64,
+    #[serde(skip)]
+    instance_locations: BTreeMap<i64,(String,usize)>,
 }
 
 fn scalar(kind: &str) -> bool {
@@ -135,6 +142,7 @@ impl Schema {
     fn object(&self, kind: &str) -> Result<Rc<Object>, &'static str> {
         let layout = self.types.get(kind).ok_or("Unknown object type")?;
         Ok(Rc::new(Object {
+            instance_id:None,
             kind: kind.to_owned(),
             properties: layout
                 .iter()
@@ -242,7 +250,7 @@ fn update_bytes(total: &mut usize, before: usize, after: usize) -> Result<(), &'
 
 impl Object {
     fn saved_bytes(&self) -> usize {
-        32 + string_bytes(&self.kind) + self.properties.iter()
+        32 + (if self.instance_id.is_some(){40}else{0}) + string_bytes(&self.kind) + self.properties.iter()
             .map(|(name, value)| 5 + string_bytes(name) + value.saved_bytes()).sum::<usize>()
     }
     fn member(&self, path: &str) -> Option<&Member> {
@@ -294,6 +302,8 @@ impl Collections {
                 .map(|name| (name.clone(), Vec::new()))
                 .collect(),
             bytes: 0,
+            next_instance_id:0,
+            instance_locations:BTreeMap::new(),
         };
         collections.measure();
         if collections.bytes > MAX_COLLECTION_BYTES {
@@ -303,6 +313,12 @@ impl Collections {
     }
 
     pub fn measure(&mut self) {
+        self.instance_locations.clear();
+        for (name,objects) in &self.inventories {
+            for (index,object) in objects.iter().enumerate() {
+                if let Some(id)=object.instance_id { self.instance_locations.insert(id,(name.clone(),index)); }
+            }
+        }
         self.bytes = self.inventories.values().flatten().map(|object| object.saved_bytes() + 1).sum::<usize>()
             + self.arrays.values().flatten().map(|value| value.saved_bytes() + 1).sum::<usize>();
     }
@@ -357,7 +373,14 @@ impl Collections {
                 if index >= objects.len() {
                     return Err("Inventory index outside the array");
                 }
-                self.bytes -= objects.remove(index).saved_bytes() + 1;
+                let removed=objects.remove(index);
+                self.bytes -= removed.saved_bytes() + 1;
+                if let Some(handle)=removed.instance_id { self.instance_locations.remove(&handle); }
+                for (offset,object) in objects[index..].iter().enumerate(){
+                    if let Some(handle)=object.instance_id {
+                        self.instance_locations.insert(handle,(id.to_owned(),index+offset));
+                    }
+                }
             }
             120..=122 => {
                 let object = objects
@@ -381,6 +404,28 @@ impl Collections {
             _ => return Err("Unknown collection command"),
         }
         Ok(())
+    }
+
+    // A method captures a stable record identity, not its array position.
+    // Moving an inventory index during a suspension cannot retarget this.
+    pub(crate) fn bind_instance(&mut self,id:&str,index:usize,kind:&str)->Result<i64,&'static str>{
+        let object=self.inventories.get_mut(id).and_then(|objects|objects.get_mut(index)).ok_or("Missing class instance")?;
+        if object.kind!=kind{return Err("Instance class does not match method");}
+        if let Some(handle)=object.instance_id{return Ok(handle);}
+        let handle=self.next_instance_id.checked_add(1).ok_or("Instance identity limit")?;
+        update_bytes(&mut self.bytes,0,40)?;
+        self.next_instance_id=handle;
+        Rc::make_mut(object).instance_id=Some(handle);
+        self.instance_locations.insert(handle,(id.to_owned(),index));
+        Ok(handle)
+    }
+
+    pub(crate) fn instance_index(&self,id:&str,handle:i64,kind:&str)->Result<usize,&'static str>{
+        let (name,index)=self.instance_locations.get(&handle).ok_or("Instance no longer exists")?;
+        if name!=id{return Err("Instance inventory does not match method");}
+        let object=self.inventories.get(id).and_then(|objects|objects.get(*index)).ok_or("Missing class instance")?;
+        if object.kind!=kind||object.instance_id!=Some(handle){return Err("Invalid instance identity");}
+        Ok(*index)
     }
 
     pub fn query(
@@ -455,6 +500,10 @@ impl Collections {
                             .is_ok_and(|value| Member::from_value(&property.kind, &value).is_ok()),
                     }
                 })
+        }
+        let mut instance_ids=BTreeSet::new();
+        if self.next_instance_id<0||self.inventories.values().flatten().any(|record|record.instance_id.is_some_and(|id|id<=0||id>self.next_instance_id||!instance_ids.insert(id))) {
+            return false;
         }
         self.inventories.len()
             == schema.inventories.len()

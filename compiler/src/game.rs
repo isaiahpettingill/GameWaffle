@@ -76,7 +76,12 @@ impl GameDeclarations {
                 if collection_input["types"].get(&name).is_some() {
                     return Err(format!("Object type already declared by module {name}").into());
                 }
-                collection_input["types"][name]=fields;
+                collection_input["types"][&name]=fields;
+                let expected=serde_json::json!([name]);
+                if collection_input["inventories"].get(&name).is_some_and(|value|value!=&expected) {
+                    return Err(format!("The class inventory {name} must contain only {name}").into());
+                }
+                collection_input["inventories"][name]=expected;
             }
         }
         let schema = Schema::validate(&collection_input)?;
@@ -194,8 +199,8 @@ impl GameDeclarations {
             unavailable_shaders,
             references,
         };
-        declarations.startup = unit
-            .map(|unit| declarations.compile(unit, store, Scope::Game, "game"))
+        declarations.startup = source.as_ref()
+            .map(|source| declarations.compile(&source.debug_unit(), store, Scope::Game, "game"))
             .transpose()?;
         declarations.source = source;
         Ok(declarations)
@@ -283,8 +288,7 @@ impl GameDeclarations {
                 "tileScript":scope==Some(Scope::Tile),"moduleScript":scope.is_none()
             });
             for (event, program) in &mut compiled.events {
-                let mut source=unit.clone();
-                source["events"]=serde_json::json!({(event):unit["events"][event]});
+                let source=unit.clone();
                 program.v3_job=Some(serde_json::json!({"unit":source,"modules":modules,"registry":registry,"owner":static_owner,"event":event}));
             }
         }

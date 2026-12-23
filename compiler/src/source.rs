@@ -16,6 +16,21 @@ pub struct Source {
     pub layout: Option<Value>,
 }
 
+impl Source {
+    /// Keep original text for browser V3 source maps without changing the
+    /// canonical editor document or its serialized layout.
+    pub fn debug_unit(&self) -> Value {
+        #[allow(unused_mut)]
+        let mut unit = self.unit.clone();
+        #[cfg(target_arch="wasm32")]
+        {
+            unit["sourcePath"] = self.path.clone().into();
+            if let Some(text) = &self.text { unit["source"] = text.clone().into(); }
+        }
+        unit
+    }
+}
+
 pub fn read_script(
     store: &ProjectStore,
     preferred: &str,

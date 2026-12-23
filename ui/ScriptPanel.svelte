@@ -347,7 +347,7 @@
   </Modal>
 {/if}
 {#if routineEditor}
-  <RoutineEditor definition={routineEditor} onClose={()=>routineEditor=null} onApply={(name,parameters)=>{
+  <RoutineEditor instanceEnabled={Boolean(selected&&references.v3)} definition={routineEditor} onClose={()=>routineEditor=null} onApply={(name,parameters)=>{
     blockEditor.editRoutine(routineEditor.id,name,parameters);routineEditor=null;
   }}/>
 {/if}

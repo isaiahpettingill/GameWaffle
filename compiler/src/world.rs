@@ -474,7 +474,7 @@ fn read_room(
     };
     let background = setting("set_room_background", "color", "background");
     let background_image = setting("set_room_background_image", "image", "backgroundImage");
-    let script = source.map(|source| game.compile(&source.unit, store, Scope::Room, &format!("room:{id}"))).transpose()?;
+    let script = source.map(|source| game.compile(&source.debug_unit(), store, Scope::Room, &format!("room:{id}"))).transpose()?;
     let mut exits = room["exits"].as_object().cloned().unwrap_or_default();
     if let Some(script) = &script {
         for (edge, exit) in &script.initial.exits {

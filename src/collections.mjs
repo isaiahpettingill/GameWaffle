@@ -86,10 +86,12 @@ export function moduleClass(name,unit){
   return c.types?.[name];
 }
 export function withModuleClasses(collections,classTypes){
-  const types={...collections?.types};
+  const types={...collections?.types},inventories={...collections?.inventories};
   for(const [id,fields] of Object.entries(classTypes??{})){
     if(Object.hasOwn(types,id))throw Error('Object type is already declared by module '+id);
     types[id]=fields;
+    if(Object.hasOwn(inventories,id)&&JSON.stringify(inventories[id])!==JSON.stringify([id]))throw Error('The class inventory '+id+' must contain only '+id);
+    inventories[id]=[id];
   }
-  return {...collections,types};
+  return {...collections,types,inventories};
 }

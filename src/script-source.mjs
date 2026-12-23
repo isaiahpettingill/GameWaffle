@@ -20,7 +20,7 @@ export function decodeScriptSource(path,data){
         try{layout=JSON.parse(value);}catch{}
         return '';
       });
-      return {...parseScript(source),source,...(layout&&{layout})};
+      return {...parseScript(source),source,sourcePath:path,...(layout&&{layout})};
     }
     const unit=path.endsWith('.json5')?JSON5.parse(data.toString()):decodeCbor(data);
     if(!unit||typeof unit!=='object'||Array.isArray(unit))throw Error('Expected a script object');

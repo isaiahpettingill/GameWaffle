@@ -19,7 +19,7 @@
     "studio:browser": "node src/start-studio.mjs --browser",
     "relay": "node src/relay.mjs",
     "check:relay": "node --test packaging/check-relay.mjs",
-    "check:v3": "node packaging/check-v3.mjs"
+    "check:v3": "node packaging/check-v3.mjs && node packaging/check-v3-api.mjs"
   },
   "type": "module",
   "dependencies": {

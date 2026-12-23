@@ -51,7 +51,8 @@ fn load(
             .read(&path)
             .map_err(|error| format!("Cannot read {path}: {error}"))?;
         let text = std::str::from_utf8(&source).map_err(|error| format!("{path}: {error}"))?;
-        let unit = parse_script(text).map_err(|error| format!("{path}: {error}"))?;
+        #[allow(unused_mut)]
+        let mut unit = parse_script(text).map_err(|error| format!("{path}: {error}"))?;
         if unit["events"]
             .as_object()
             .is_some_and(|events| !events.is_empty())
@@ -67,6 +68,11 @@ fn load(
         visiting.insert(name.into());
         load(&unit, store, modules, visiting, depth + 1)?;
         visiting.remove(name);
+        #[cfg(target_arch="wasm32")]
+        {
+            unit["source"] = text.into();
+            unit["sourcePath"] = path.into();
+        }
         modules.insert(name.into(), unit);
     }
     Ok(())
