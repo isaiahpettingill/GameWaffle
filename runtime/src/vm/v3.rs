@@ -129,10 +129,27 @@ fn host(machine:&mut Machine,cx:&mut Context<'_>,sig:&Signature,args:&[Value])->
     }
     if name=="frame.get"||name=="frame.set" {
         let slot=name_value(args.first())?;
-        if name=="frame.get"{return Ok(Some(Value::Small(*machine.v3_slots.get(slot).unwrap_or(&0))));}
-        let Some(Value::Small(value))=args.get(1) else{return Err("Invalid V3 frame value");};
-        if machine.v3_slots.len()>=4096&&!machine.v3_slots.contains_key(slot){return Err("V3 frame slot limit");}
-        machine.v3_slots.insert(slot.into(),*value);return Ok(None);
+        let kind=if name=="frame.get"{sig.result}else{*sig.types.get(1).ok_or("Missing V3 frame value")?};
+        if name=="frame.get"{
+            let bits=*machine.v3_slots.get(slot).unwrap_or(&0);
+            let value=match kind{
+                Scalar::String=>Value::Text(Rc::from(machine.v3_text_slots.get(slot).map(String::as_str).unwrap_or(""))),
+                Scalar::Real=>Value::Real(f64::from_bits(bits as u64)),
+                Scalar::Integer|Scalar::Boolean=>Value::Small(bits),
+                _=>return Err("Invalid V3 frame type"),
+            };
+            return value_type(kind,&value).then_some(Some(value)).ok_or("Invalid V3 frame value");
+        }
+        let value=args.get(1).ok_or("Invalid V3 frame value")?;
+        if !value_type(kind,value){return Err("Invalid V3 frame type");}
+        if machine.v3_slots.len()+machine.v3_text_slots.len()>=4096&&!machine.v3_slots.contains_key(slot)&&!machine.v3_text_slots.contains_key(slot){return Err("V3 frame slot limit");}
+        match value {
+            Value::Text(text)=>{machine.v3_text_slots.insert(slot.into(),text.to_string());},
+            Value::Real(real)=>{machine.v3_slots.insert(slot.into(),real.to_bits() as i64);},
+            Value::Small(n)=>{machine.v3_slots.insert(slot.into(),*n);},
+            _=>return Err("Invalid V3 frame value"),
+        }
+        return Ok(None);
     }
     if matches!(name,"math.divide"|"math.integer_divide"){
         return match args{
@@ -346,57 +363,83 @@ export function v3Run(code, pc, budget, callback) {
     }
 }
 
-#[cfg(all(not(target_arch="wasm32"),any(target_arch="x86_64",target_arch="aarch64"),any(target_os="linux",target_os="macos",target_os="windows")))]
+#[cfg(all(not(target_arch="wasm32"),any(target_os="android",feature="portable-wasm",all(any(target_arch="x86_64",target_arch="aarch64"),any(target_os="linux",target_os="macos",target_os="windows")))))]
 mod backend {
     use super::*;
     use std::cell::RefCell;
-    use wasmtime::{Caller,Config,Engine,Extern,FuncType,Global,Linker,Module,Store,StoreLimits,StoreLimitsBuilder,TypedFunc,Val,ValType};
+    #[cfg(any(target_os="android",feature="portable-wasm"))]
+    use wasmi as engine_api;
+    #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+    use wasmtime as engine_api;
+    use engine_api::{Caller,Config,Engine,Extern,FuncType,Global,Linker,Module,Store,StoreLimits,StoreLimitsBuilder,TypedFunc,Val};
+    #[cfg(any(target_os="android",feature="portable-wasm"))]
+    use wasmi::core::ValType;
+    #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+    use wasmtime::ValType;
+    type EngineResult<T> = Result<T,engine_api::Error>;
+    fn error(message:impl Into<String>)->engine_api::Error{
+        #[cfg(any(target_os="android",feature="portable-wasm"))]
+        {engine_api::Error::new(message.into())}
+        #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+        {engine_api::Error::msg(message.into())}
+    }
     struct HostSlot { callback:Option<*mut HostCallback<'static>>,limits:StoreLimits }
     struct Instance {store:Store<HostSlot>,run:TypedFunc<(i32,i32),i32>,consumed:Global}
     pub(super) struct GuestCode {instance:RefCell<Instance>}
     fn engine()->Result<&'static Engine,String>{
         static ENGINE:std::sync::OnceLock<Result<Engine,String>>=std::sync::OnceLock::new();
         ENGINE.get_or_init(|| {
-            let mut config=Config::new();config.consume_fuel(true);
-            Engine::new(&config).map_err(|e|e.to_string())
+            let mut config=Config::default();config.consume_fuel(true);
+            #[cfg(any(target_os="android",feature="portable-wasm"))]
+            {Ok(Engine::new(&config))}
+            #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+            {Engine::new(&config).map_err(|e|e.to_string())}
         }).as_ref().map_err(Clone::clone)
     }
     fn val_type(t:Scalar)->ValType {match t{Scalar::Integer=>ValType::I64,Scalar::Real=>ValType::F64,_=>ValType::I32}}
-    fn string_from(caller:&mut Caller<'_,HostSlot>,ptr:i32)->wasmtime::Result<Value>{
+    fn string_from(caller:&mut Caller<'_,HostSlot>,ptr:i32)->EngineResult<Value>{
         if ptr==0{return Ok(Value::Text(Rc::from("")));}
-        let offset=usize::try_from(ptr).map_err(|_|wasmtime::Error::msg("Invalid guest string pointer"))?;
-        let Some(Extern::Memory(memory))=caller.get_export("memory") else{return Err(wasmtime::Error::msg("Missing guest memory"));};
+        let offset=usize::try_from(ptr).map_err(|_|error("Invalid guest string pointer"))?;
+        let Some(Extern::Memory(memory))=caller.get_export("memory") else{return Err(error("Missing guest memory"));};
         let bytes=memory.data(&*caller);
-        let len=bytes.get(offset.checked_sub(4).ok_or_else(||wasmtime::Error::msg("Invalid pointer"))?..offset)
-            .map(|a|u32::from_le_bytes(a.try_into().unwrap()) as usize).ok_or_else(||wasmtime::Error::msg("Invalid pointer"))?;
-        if len>8192||len%2!=0{return Err(wasmtime::Error::msg("Invalid guest string size"));}
-        let data=bytes.get(offset..offset.checked_add(len).ok_or_else(||wasmtime::Error::msg("Invalid string range"))?).ok_or_else(||wasmtime::Error::msg("Invalid string range"))?;
+        let len=bytes.get(offset.checked_sub(4).ok_or_else(||error("Invalid pointer"))?..offset)
+            .map(|a|u32::from_le_bytes(a.try_into().unwrap()) as usize).ok_or_else(||error("Invalid pointer"))?;
+        if len>8192||len%2!=0{return Err(error("Invalid guest string size"));}
+        let data=bytes.get(offset..offset.checked_add(len).ok_or_else(||error("Invalid string range"))?).ok_or_else(||error("Invalid string range"))?;
         let words=data.chunks_exact(2).map(|v|u16::from_le_bytes([v[0],v[1]])).collect::<Vec<_>>();
-        let text=String::from_utf16(&words).map_err(|_|wasmtime::Error::msg("Invalid guest UTF-16"))?;
+        let text=String::from_utf16(&words).map_err(|_|error("Invalid guest UTF-16"))?;
         Ok(Value::Text(Rc::from(text)))
     }
-    fn decode(caller:&mut Caller<'_,HostSlot>,t:Scalar,v:&Val)->wasmtime::Result<Value>{
+    #[cfg(any(target_os="android",feature="portable-wasm"))]
+    fn real_from_val(n:wasmi::core::F64)->f64{f64::from_bits(n.to_bits())}
+    #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+    fn real_from_val(n:u64)->f64{f64::from_bits(n)}
+    #[cfg(any(target_os="android",feature="portable-wasm"))]
+    fn real_to_val(n:f64)->Val{Val::F64(wasmi::core::F64::from_bits(n.to_bits()))}
+    #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+    fn real_to_val(n:f64)->Val{Val::F64(n.to_bits())}
+    fn decode(caller:&mut Caller<'_,HostSlot>,t:Scalar,v:&Val)->EngineResult<Value>{
         let value=match (t,v){
             (Scalar::Integer,Val::I64(n))=>Value::Small(*n),
-            (Scalar::Real,Val::F64(n))=>Value::Real(f64::from_bits(*n)),
+            (Scalar::Real,Val::F64(n))=>Value::Real(real_from_val(*n)),
             (Scalar::Boolean,Val::I32(n))=>Value::Small(i64::from(*n!=0)),
             (Scalar::String,Val::I32(ptr))=>string_from(caller,*ptr)?,
-            _=>return Err(wasmtime::Error::msg("Invalid V3 import value")),
+            _=>return Err(error("Invalid V3 import value")),
         };
-        if !value_type(t,&value){return Err(wasmtime::Error::msg("Invalid V3 value"));}
+        if !value_type(t,&value){return Err(error("Invalid V3 value"));}
         Ok(value)
     }
-    fn encode(caller:&mut Caller<'_,HostSlot>,t:Scalar,value:Value)->wasmtime::Result<Val>{
-        if !value_type(t,&value){return Err(wasmtime::Error::msg("Wrong V3 API result type"));}
+    fn encode(caller:&mut Caller<'_,HostSlot>,t:Scalar,value:Value)->EngineResult<Val>{
+        if !value_type(t,&value){return Err(error("Wrong V3 API result type"));}
         Ok(match (t,value){
             (Scalar::Integer,Value::Small(n))=>Val::I64(n),
             (Scalar::Boolean,Value::Small(n))=>Val::I32(n as i32),
-            (Scalar::Real,Value::Real(n))=>Val::F64(n.to_bits()),
+            (Scalar::Real,Value::Real(n))=>real_to_val(n),
             (Scalar::String,Value::Text(s))=>{
                 let data=s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
-                let Some(Extern::Func(new))=caller.get_export("__new") else {return Err(wasmtime::Error::msg("Missing guest allocator"));};
+                let Some(Extern::Func(new))=caller.get_export("__new") else {return Err(error("Missing guest allocator"));};
                 let ptr=new.typed::<(i32,i32),i32>(&*caller)?.call(&mut *caller,(data.len() as i32,2))?;
-                let Some(Extern::Memory(memory))=caller.get_export("memory") else{return Err(wasmtime::Error::msg("Missing guest memory"));};
+                let Some(Extern::Memory(memory))=caller.get_export("memory") else{return Err(error("Missing guest memory"));};
                 memory.write(&mut *caller,ptr as usize,&data)?;
                 Val::I32(ptr)
             }
@@ -405,30 +448,37 @@ mod backend {
     }
     impl GuestCode {
         pub fn new(bytes:&[u8],entry:&str,sigs:&[Signature])->Result<Self,String>{
-            let create=|| -> wasmtime::Result<Self>{
-                let engine=engine().map_err(wasmtime::Error::msg)?;
+            let create=|| -> EngineResult<Self>{
+                let engine=engine().map_err(error)?;
                 let module=Module::new(engine,bytes)?;
                 // Do not expose WASI, filesystem, clock, or ambient authority.
                 let mut linker=Linker::new(engine);
                 for (index,sig) in sigs.iter().cloned().enumerate(){
-                    let ty=FuncType::new(engine,sig.types.iter().copied().map(val_type),if sig.result==Scalar::Void{vec![]}else{vec![val_type(sig.result)]});
+                    let params=sig.types.iter().copied().map(val_type);
+                    let results=if sig.result==Scalar::Void{vec![]}else{vec![val_type(sig.result)]};
+                    #[cfg(any(target_os="android",feature="portable-wasm"))]
+                    let ty=FuncType::new(params,results);
+                    #[cfg(not(any(target_os="android",feature="portable-wasm")))]
+                    let ty=FuncType::new(engine,params,results);
                     let id=sig.id.clone();
                     linker.func_new("gamewaffle",&id,ty,move |mut caller:Caller<'_,HostSlot>,args,results|{
-                        let values=args.iter().zip(&sig.types).map(|(v,t)|decode(&mut caller,*t,v)).collect::<wasmtime::Result<Vec<_>>>()?;
-                        let callback=caller.data().callback.ok_or_else(||wasmtime::Error::msg("No active engine call"))?;
+                        let values=args.iter().zip(&sig.types).map(|(v,t)|decode(&mut caller,*t,v)).collect::<EngineResult<Vec<_>>>()?;
+                        let callback=caller.data().callback.ok_or_else(||error("No active engine call"))?;
                         // SAFETY: installed only for the synchronous call below;
                         // it is cleared before the borrowed host goes out of scope.
-                        let value=unsafe{(&mut *callback)(index,values)}.map_err(wasmtime::Error::msg)?;
-                        if sig.result!=Scalar::Void{results[0]=encode(&mut caller,sig.result,value.ok_or_else(||wasmtime::Error::msg("Missing API result"))?)?;}
+                        let value=unsafe{(&mut *callback)(index,values)}.map_err(error)?;
+                        if sig.result!=Scalar::Void{results[0]=encode(&mut caller,sig.result,value.ok_or_else(||error("Missing API result"))?)?;}
                         Ok(())
                     })?;
                 }
-                linker.func_wrap("env","abort",|_:i32,_:i32,_:i32,_:i32|->wasmtime::Result<()>{Err(wasmtime::Error::msg("V3 guest trapped"))})?;
+                linker.func_wrap("env","abort",|_:i32,_:i32,_:i32,_:i32|->EngineResult<()>{Err(error("V3 guest trapped"))})?;
                 let mut store=Store::new(engine,HostSlot{callback:None,limits:StoreLimitsBuilder::new().memory_size(1024*1024).table_elements(4096).instances(1).build()});
                 store.limiter(|s|&mut s.limits);store.set_fuel(1_000_000)?;
                 let instance=linker.instantiate(&mut store,&module)?;
+                #[cfg(any(target_os="android",feature="portable-wasm"))]
+                let instance=instance.start(&mut store)?;
                 let run=instance.get_typed_func::<(i32,i32),i32>(&mut store,entry)?;
-                let consumed=instance.get_global(&mut store,"consumed").ok_or_else(||wasmtime::Error::msg("Missing budget counter"))?;
+                let consumed=instance.get_global(&mut store,"consumed").ok_or_else(||error("Missing budget counter"))?;
                 Ok(Self{instance:RefCell::new(Instance{store,run,consumed})})
             };
             create().map_err(|e|e.to_string())
@@ -451,7 +501,7 @@ mod backend {
     }
 }
 
-#[cfg(not(any(target_arch="wasm32",all(any(target_arch="x86_64",target_arch="aarch64"),any(target_os="linux",target_os="macos",target_os="windows")))))]
+#[cfg(not(any(target_arch="wasm32",target_os="android",feature="portable-wasm",all(any(target_arch="x86_64",target_arch="aarch64"),any(target_os="linux",target_os="macos",target_os="windows")))))]
 mod backend {
     use super::*;
     pub(super) struct GuestCode;

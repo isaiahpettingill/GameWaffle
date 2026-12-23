@@ -3,14 +3,18 @@ import {compileScript} from '../src/script.mjs';
 import {compileV3} from '../src/v3/compiler.mjs';
 import {pack} from '../src/pack.mjs';
 
-const unit={events:{init:[
+const unit={routines:{finish:{params:['message','speed'],paramTypes:['string','real'],body:[
+  {op:'wait',ticks:1},
+  {op:'set',scope:'global_string',name:'message',value:{param:'message'}},
+  {op:'velocity',x:{param:'speed'},y:0},
+  {op:'return'}
+]}},events:{init:[
   {op:'set',scope:'global',name:'score',value:0},
   {op:'repeat',times:3,body:[
     {op:'change',scope:'global',name:'score',value:1},
     {op:'wait',ticks:2}
   ]},
-  {op:'set',scope:'global_string',name:'message',value:'Ready'},
-  {op:'velocity',x:{real:1.25},y:0},
+  {op:'call',name:'finish',args:['Ready',{real:1.25}]},
 ]}};
 const program=compileScript(unit).events;
 const artifact=await compileV3(unit,{engineBridge:true});

@@ -50,6 +50,8 @@ pub struct Program {
     pub integers: Vec<i64>,
     #[serde(rename = "f", skip_serializing_if = "Vec::is_empty")]
     pub reals: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v3: Option<ciborium::value::Value>,
     #[serde(skip)]
     pub debug: Vec<DebugBlock>,
 }

@@ -1,7 +1,7 @@
 name: Build GameWaffle
 on:
   push:
-    branches: [main]
+    branches: [main, v3-assemblyscript]
     tags: ['v*', 'android-v*']
   pull_request:
     branches: [main]
@@ -79,7 +79,14 @@ jobs:
       - name: Build and test the project
         env:
           GAMEWAFFLE_BUILD_WEB_EDITOR: ${{ needs.version.outputs.android_only != 'true' && (needs.version.outputs.tag != '' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
-        run: npm ci --no-audit --no-fund && npm run check
+        run: |
+          npm ci --no-audit --no-fund && npm run check
+          node packaging/check-v3-engine.mjs web-built/v3-test.waffle
+          node packaging/v3-playable.mjs web-built/v3-playground.waffle
+          cargo run --locked --manifest-path runtime/Cargo.toml --example check-v3 -- web-built/v3-test.waffle
+          cargo run --locked --manifest-path runtime/Cargo.toml --features portable-wasm --example check-v3 -- web-built/v3-test.waffle
+          cargo run --locked --manifest-path compiler/Cargo.toml --example check-v3 -- packaging/fixtures/v3-studio web-built/v3-native.waffle
+          node packaging/check-v3-web.mjs
       - name: Stage the browser editor
         if: needs.version.outputs.android_only != 'true' && (needs.version.outputs.tag != '' || github.event_name == 'workflow_dispatch')
         run: |
@@ -107,6 +114,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with: {name: demo-cartridge, path: web-built/demo.waffle, if-no-files-found: error, retention-days: 1, compression-level: 0}
       - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with: {name: v3-cartridge, path: "web-built/v3-*.waffle", if-no-files-found: error, retention-days: 7}
+      - if: github.event_name != 'pull_request'
         run: cp web-built/standalone/gamewaffle-player.html GameWaffle-Player.html
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
@@ -119,7 +129,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with: {name: package-Android-Studio, path: GameWaffle-Android-Studio.tar.gz, compression-level: 0, retention-days: 7}
       - if: github.event_name != 'pull_request'
-        run: tar -czf desktop-assets.tgz LICENSE packaging/dependency-licenses web-built/site web-built/standalone
+        run: |
+          node packaging/stage.mjs v3-tools --v3-compiler-only
+          tar -czf desktop-assets.tgz LICENSE packaging/dependency-licenses web-built/site web-built/standalone v3-tools
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with: {name: desktop-assets, path: desktop-assets.tgz, compression-level: 0, retention-days: 1}
@@ -270,7 +282,10 @@ jobs:
           export SDL_SOURCE="$RUNNER_TEMP/SDL"
           git clone --depth 1 --branch release-3.4.2 https://github.com/libsdl-org/SDL.git "$SDL_SOURCE"
           BUILD_LIBRETRO=1 bash player/android/build-native.sh "${{ matrix.abi }}"
-          tar -czf native-${{ matrix.abi }}.tgz web-built/android/build/lib/${{ matrix.abi }} GameWaffle-Libretro-android-${{ matrix.abi }}.zip
+          linker="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.target }}24-clang"
+          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$linker" CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" cargo build --locked --manifest-path runtime/Cargo.toml --release --example check-v3 --target "${{ matrix.target }}"
+          cp "runtime/target/${{ matrix.target }}/release/examples/check-v3" "check-v3-${{ matrix.abi }}"
+          tar -czf native-${{ matrix.abi }}.tgz web-built/android/build/lib/${{ matrix.abi }} GameWaffle-Libretro-android-${{ matrix.abi }}.zip check-v3-${{ matrix.abi }}
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.abi }}
@@ -322,17 +337,19 @@ jobs:
           export RELEASE_VERSION_CODE="$GITHUB_RUN_NUMBER" RELEASE_VERSION_NAME="${version#v}"
           export SDL_SOURCE="$RUNNER_TEMP/SDL"
           USE_PREBUILT_ANDROID_LIBS=1 bash player/android/build.sh GameWaffle-Player.apk
+      - uses: actions/download-artifact@v4
+        with: {name: v3-cartridge, path: web-built}
       - name: Prepare the Android smoke test
-        if: inputs.launch_packages || needs.version.outputs.tag != ''
+        if: inputs.launch_packages || needs.version.outputs.tag != '' || github.ref == 'refs/heads/v3-assemblyscript'
         run: |
           if [[ ! -d "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
           fi
       - name: Enable emulator acceleration
-        if: inputs.launch_packages || needs.version.outputs.tag != ''
+        if: inputs.launch_packages || needs.version.outputs.tag != '' || github.ref == 'refs/heads/v3-assemblyscript'
         run: sudo chmod a+rw /dev/kvm
       - name: Launch the Android APK and core
-        if: inputs.launch_packages || needs.version.outputs.tag != ''
+        if: inputs.launch_packages || needs.version.outputs.tag != '' || github.ref == 'refs/heads/v3-assemblyscript'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

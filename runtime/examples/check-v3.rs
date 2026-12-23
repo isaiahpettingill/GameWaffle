@@ -8,7 +8,12 @@ fn main() -> Result<(), String> {
     let saved=engine.save_game()?;
     let mut restored=Runtime::from_cartridge(&bytes,None)?;
     restored.load_game(&saved)?;
-    for _ in 0..12 { engine.step_inputs([Input::default();4])?; restored.step_inputs([Input::default();4])?; }
+    for _ in 0..5 { engine.step_inputs([Input::default();4])?; restored.step_inputs([Input::default();4])?; }
+    // The next wait is inside a procedure with string and real parameters.
+    let procedure_save=restored.save_game()?;
+    let mut restored=Runtime::from_cartridge(&bytes,None)?;
+    restored.load_game(&procedure_save)?;
+    for _ in 0..7 { engine.step_inputs([Input::default();4])?; restored.step_inputs([Input::default();4])?; }
     assert_eq!(engine.scripted_global("score"),"3");
     assert_eq!(restored.scripted_global("score"),"3");
     assert_eq!(restored.scripted_global("text.message"),"Ready");

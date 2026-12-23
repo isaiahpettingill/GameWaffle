@@ -10,6 +10,12 @@ export const queries = Object.fromEntries([
   ...Object.entries(actorReadings).map(([name,type])=>['actor.'+name,{type,args:[]}]),
   ...Object.entries(reporters).map(([name,[,,type,args]])=>[name,{type:inputType(type),args:args.map(([type])=>inputType(type))}]),
   ...Object.entries(entityQueries).map(([name,[,type,args]])=>['entity.'+name,{type:inputType(type),args:args.map(([type])=>inputType(type))}]),
+  ['inventory.length',{type:'integer',args:['string']}],
+  ['inventory.type',{type:'string',args:['string','integer']}],
+  ['inventory.has',{type:'boolean',args:['string','integer','string']}],
+  ['inventory.get',{type:'value',args:['string','integer','string']}],
+  ['array.length',{type:'integer',args:['string']}],
+  ['array.at',{type:'value',args:['string','integer']}],
   ...['button','action','pressed','released'].map(name=>[name,{type:'boolean',args:['string']}])
 ]);
 export const identifier = name=>typeof name==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name);

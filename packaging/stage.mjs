@@ -8,7 +8,7 @@ if(android){
   for(const file of ['src','package.json','LICENSE','packaging/dependency-licenses','packaging/studio.mjs','packaging/gamewaffle.svg','web-built/runtime','web-built/asset-codec','web-built/site','web-built/standalone']){
     await cp(file,join(target,file),{recursive:true});
   }
-  const packages=['ws','pngjs','qoa-format','fflate','cbor-x','json5','@webgpu/glslang'];
+  const packages=['ws','pngjs','qoa-format','fflate','cbor-x','json5','@webgpu/glslang','jpeg-js','assemblyscript'];
   const seen=new Set();
   async function dependency(name){
     if(seen.has(name))return;
@@ -20,7 +20,27 @@ if(android){
   for(const name of packages)await dependency(name);
 }
 if(android)process.exit(0);
+if(process.argv.includes('--v3-compiler-only')){
+  for(const file of ['src','package.json','web-built/asset-codec'])await cp(file,join(target,file),{recursive:true});
+  const seen=new Set();
+  async function dep(name){
+    if(seen.has(name))return;seen.add(name);
+    const path=join('node_modules',name);
+    await cp(path,join(target,path),{recursive:true});
+    for(const child of Object.keys(JSON.parse(await readFile(join(path,'package.json'))).dependencies??{}))await dep(child);
+  }
+  for(const name of ['assemblyscript','cbor-x','fflate','jpeg-js','json5','pngjs','qoa-format','@webgpu/glslang'])await dep(name);
+  process.exit(0);
+}
+if(prebuilt){
+  await copyFile(process.execPath,join(target,'v3-tools',windows?'node.exe':'node'));
+  if(!windows)await chmod(join(target,'v3-tools/node'),0o755);
+}
 if(!prebuilt){
+  const {execFileSync}=await import('node:child_process');
+  execFileSync(process.execPath,['packaging/stage.mjs',join(target,'v3-tools'),'--v3-compiler-only'],{stdio:'inherit'});
+  await copyFile(process.execPath,join(target,'v3-tools',windows?'node.exe':'node'));
+  if(!windows)await chmod(join(target,'v3-tools/node'),0o755);
   for(const file of ['LICENSE','packaging/dependency-licenses','web-built/site','web-built/standalone']){
     await cp(file,join(target,file),{recursive:true});
   }

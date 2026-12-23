@@ -100,8 +100,9 @@ export class V3Runtime {
           this.state.set(key,value);return;
         }
         if(sig.name==='frame.get'||sig.name==='frame.set'){
-          const key=slotKey('frame',0,id,name,'integer');
-          if(sig.name==='frame.get')return get(frame.slots,key,'integer');
+          const type=sig.name==='frame.get'?sig.result:sig.types[1];
+          const key=slotKey('frame',0,id,name,type);
+          if(sig.name==='frame.get')return encode(type,get(frame.slots,key,type));
           frame.slots.set(key,value);return;
         }
         if(sig.name==='sleep'){

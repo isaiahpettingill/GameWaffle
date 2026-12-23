@@ -266,6 +266,7 @@ pub struct Machine {
     draw_style: crate::drawing::Style,
     shader_builder: Option<Vec<crate::ShaderPass>>,
     v3_slots: BTreeMap<String,i64>,
+    v3_text_slots: BTreeMap<String,String>,
     host_args: Vec<Value>,
     host_result: Option<Value>,
 }
@@ -287,6 +288,8 @@ pub struct SavedMachine {
     shader_builder: Option<Vec<crate::ShaderPass>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     v3_slots: BTreeMap<String,i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    v3_text_slots: BTreeMap<String,String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -727,6 +730,7 @@ impl Machine {
             draw_style: Default::default(),
             shader_builder: None,
             v3_slots: BTreeMap::new(),
+            v3_text_slots: BTreeMap::new(),
             host_args: Vec::new(),
             host_result: None,
         }
@@ -762,13 +766,14 @@ impl Machine {
             draw_style: self.draw_style,
             shader_builder: self.shader_builder.clone(),
             v3_slots: self.v3_slots.clone(),
+            v3_text_slots: self.v3_text_slots.clone(),
         }
     }
 
     pub fn restore(program: Rc<Program>, saved: SavedMachine) -> Option<Self> {
         if saved.fingerprint != program.fingerprint
             || saved.pc > program.end()
-            || saved.v3_slots.len()>4096 || saved.v3_slots.keys().any(|key|key.len()>256)
+            || saved.v3_slots.len()+saved.v3_text_slots.len()>4096 || saved.v3_text_slots.iter().any(|(key,value)|key.len()>256||value.len()>4096) || saved.v3_slots.keys().any(|key|key.len()>256)
             || saved.registers.len() != program.registers
             || !saved.draw_style.valid()
             || saved.shader_builder.as_deref().is_some_and(|passes| !crate::shader::valid_pipeline(passes))
@@ -803,6 +808,7 @@ impl Machine {
             draw_style: saved.draw_style,
             shader_builder: saved.shader_builder,
             v3_slots: saved.v3_slots,
+            v3_text_slots: saved.v3_text_slots,
             host_args: Vec::new(),
             host_result: None,
         })
@@ -811,6 +817,7 @@ impl Machine {
     pub fn restart(&mut self) {
         self.pc = self.program.entry();
         self.v3_slots.clear();
+        self.v3_text_slots.clear();
         self.wake = 0;
         self.draw_style = Default::default();
     }

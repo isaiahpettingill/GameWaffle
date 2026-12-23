@@ -3,6 +3,7 @@
 // part of the save format; only the host-owned typed slots are persistent.
 import { commands, queries, scalar, scopeType } from './api.mjs';
 import {compileScript} from '../script.mjs';
+import {propertyType,validateCollections} from '../collections.mjs';
 import {Blocks, valueInput, messageInputs} from '../schema.mjs';
 const binary={add:'+',subtract:'-',multiply:'*',divide:'/',integer_divide:'/',remainder:'%',equal:'==',not_equal:'!=',less:'<',less_equal:'<=',greater:'>',greater_equal:'>=',and:'&&',or:'||',bit_and:'&',bit_or:'|',bit_xor:'^',shift_left:'<<',shift_right:'>>'};
 const quote=JSON.stringify;
@@ -55,8 +56,8 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
   }
   const stateGet=(scope,name)=>invoke('state.get.'+(localScope(scope)?'local':scope.startsWith('static')?'static':scope==='flag'?'flag':'global'),[text(key(scope,name))],scopeType(scope));
   const stateSet=(scope,name,v)=>invoke('state.set.'+(localScope(scope)?'local':scope.startsWith('static')?'static':scope==='flag'?'flag':'global'),[text(key(scope,name)),convert(v,scopeType(scope))]).code+';';
-  const tempGet=name=>invoke('frame.get',[text(name)],'integer');
-  const tempSet=(name,v)=>invoke('frame.set',[text(name),convert(v,'integer')]).code+';';
+  const tempGet=(name,type='integer')=>invoke('frame.get',[text(name)],type);
+  const tempSet=(name,v)=>invoke('frame.set',[text(name),v]).code+';';
   function routine(name,args){
     const parts=name.split('.');
     const target=parts.length===2?modules[parts[0]]:script;
@@ -79,13 +80,22 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
     if(!v||typeof v!=='object')throw Error('Unsupported V3 expression');
     if(v.get!=null)return stateGet(v.scope,v.get);
     if(v.param)return bind.get(v.param)??(()=>{throw Error('Unknown parameter '+v.param)})();
-    if(v.constant!=null){if(!Object.hasOwn(script.constants??{},v.constant))throw Error('Unknown constant '+v.constant);return expression(script.constants[v.constant]);}
+    if(v.constant!=null){const constant=script.constants?.[v.constant]??registry?.constants?.[v.constant];if(constant===undefined)throw Error('Unknown constant '+v.constant);return expression(constant);}
     if(v.actor){const q=queries['actor.'+v.actor];if(!q)throw Error('Unknown actor reading');return invoke('actor.'+v.actor,[],q.type,bridgeValue(v,q.type));}
     for(const k of ['button','action','pressed','released'])if(v[k])return invoke(k,[text(v[k])],'boolean',bridgeValue(v,'boolean'));
     if(v.text!=null)return invoke('text.lookup',[text(v.text)],'string',bridgeValue(v,'string'));
     if(v.call){
       const args=v.args.map(expression),q=queries[v.call];
-      if(q){if(args.length!==q.args.length)throw Error('Incorrect query argument count: '+v.call);const converted=args.map((a,i)=>convert(a,q.args[i]));return invoke(v.call,converted,q.type,bridgeValue({call:v.call,args:v.args.map((a,i)=>typeof a==='string'?a:argument(i,converted[i].type))},q.type));}
+      if(q){
+        if(args.length!==q.args.length)throw Error('Incorrect query argument count: '+v.call);
+        const converted=args.map((a,i)=>convert(a,q.args[i]));
+        const collections=registry?.collections??validateCollections(unit.collections);
+        let result=q.type;
+        if(v.call==='array.at')result=collections.arrays[v.args[0]];
+        if(v.call==='inventory.get')result=registry?.propertyAliases?.[v.args[0]]?.[v.args[2]]?.type??propertyType(collections,v.args[0],v.args[2]);
+        if(!scalar[result])throw Error('Expected a declared scalar collection property: '+v.call);
+        return invoke(v.call,converted,result,bridgeValue({call:v.call,args:v.args.map((a,i)=>typeof a==='string'||(v.call.startsWith('inventory.')&&i===1&&a===1)?a:argument(i,converted[i].type))},result));
+      }
       const call=routine(v.call,args);
       if(call.r.body)throw Error('Procedure cannot return a value');
       // Pure functions are compiled to actual AssemblyScript functions. Explicit
@@ -103,6 +113,16 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
       if(v.calc==='negate')return literal(a.type,'-('+a.code+')');
       if(v.calc==='to_real')return convert(a,'real');
       if(v.calc==='to_integer')return literal('integer','i64('+a.code+')');
+      if(v.calc==='copy')return a;
+      if(v.calc==='abs')return literal(a.type,'abs('+a.code+')');
+      if(['floor','ceil','round','trunc'].includes(v.calc))return literal('integer','i64(Math.'+v.calc+'('+convert(a,'real').code+'))');
+      if(['sqrt','sin','cos','tan','asin','acos','atan','log','exp'].includes(v.calc))return literal('real','Math.'+v.calc+'('+convert(a,'real').code+')');
+      if(['min','max','pow','atan2'].includes(v.calc)){
+        let b=expression(v.right);
+        if(['pow','atan2'].includes(v.calc)||a.type==='real'||b.type==='real'){a=convert(a,'real');b=convert(b,'real');}
+        if(a.type!==b.type||!isNumeric(a.type))throw Error('Expected numeric operands');
+        return literal(a.type,(['min','max'].includes(v.calc)?v.calc:'Math.'+v.calc)+'('+a.code+', '+b.code+')');
+      }
       const op=binary[v.calc];
       if(!op)throw Error('Unsupported V3 math '+v.calc);
       let b=expression(v.right);
@@ -119,28 +139,28 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
     const cases=[];
     const add=code=>{if(cases.length>=4096)throw Error('V3 event exceeds 4096 states');cases.push(code);return cases.length-1;};
     const go=n=>'pc = '+n+'; break;';
-    function sequence(rows,next,loop){
+    function sequence(rows,next,loop,returnTo=-1){
       for(let i=rows.length-1;i>=0;i--){
         const b=rows[i];
         if(b.op==='init_properties'){continue;} // Engine metadata, not a guest event.
         if(b.op==='if'){
-          const yes=sequence(b.body,next,loop),no=sequence(b.otherwise??[],next,loop);
+          const yes=sequence(b.body,next,loop,returnTo),no=sequence(b.otherwise??[],next,loop,returnTo);
           next=add('pc = '+convert(expression(b.condition),'boolean').code+' ? '+yes+' : '+no+'; break;');
         }else if(b.op==='while'){
           const test=add('');
-          const body=sequence(b.body,test,{exit:next,again:test});
+          const body=sequence(b.body,test,{exit:next,again:test},returnTo);
           cases[test]='pc = '+convert(expression(b.condition),'boolean').code+' ? '+body+' : '+next+'; break;';
           next=test;
         }else if(b.op==='repeat'){
           const slot='repeat_'+serial++,test=add(''),dec=add('');
-          const body=sequence(b.body,dec,{exit:next,again:dec});
+          const body=sequence(b.body,dec,{exit:next,again:dec},returnTo);
           cases[test]='pc = '+tempGet(slot).code+' > 0 ? '+body+' : '+next+'; break;';
           cases[dec]=tempSet(slot,literal('integer',tempGet(slot).code+' - 1'))+go(test);
-          next=add(tempSet(slot,expression(b.times))+go(test));
+          next=add(tempSet(slot,convert(expression(b.times),'integer'))+go(test));
         }else if(b.op==='break'||b.op==='continue'){
           if(!loop)throw Error(b.op+' must be in a loop');
           next=add(go(b.op==='break'?loop.exit:loop.again));
-        }else if(b.op==='return')next=add('return -1;');
+        }else if(b.op==='return')next=add(go(returnTo));
         else if(b.op==='wait'||b.op==='wait_seconds'){
           const arg=expression(b.op==='wait'?b.ticks:b.seconds);
           const ticks=b.op==='wait'?convert(arg,'integer'):literal('integer','i64(Math.ceil('+convert(arg,'real').code+' * 60.0))');
@@ -152,8 +172,10 @@ export function lowerV3(unit,{modules={},owner='script',registry,engineBridge=fa
         }else if(b.op==='call'){
           const call=routine(b.name,b.args.map(expression));
           if(!call.r.body)throw Error('Expected a procedure');
-          if(call.args.length)throw Error('V3 resumable procedures currently require zero parameters');
-          next=inRoutine(call,r=>sequence(r.body,next,loop));
+          const slots=call.args.map(a=>({name:'param_'+serial++,type:a.type}));
+          const returnTo=next;
+          next=inRoutine({...call,args:slots.map(s=>tempGet(s.name,s.type))},r=>sequence(r.body,returnTo,undefined,returnTo));
+          if(slots.length)next=add(slots.map((s,i)=>tempSet(s.name,call.args[i])).join(' ')+go(next));
         }else {
           const spec=commands[b.op];
           if(!spec)throw Error('Unsupported V3 block '+b.op);

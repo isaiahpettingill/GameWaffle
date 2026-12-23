@@ -28,6 +28,8 @@ export function formatV3(unit,moduleName=''){
     if(v.calc==='not'||v.calc==='bit_not'||v.calc==='negate')return '('+({not:'!',bit_not:'~',negate:'-'}[v.calc])+expression(v.left)+')';
     if(symbol[v.calc])return '('+expression(v.left)+' '+symbol[v.calc]+' '+expression(v.right)+')';
     if(v.calc==='integer_divide')return 'gw.integer_divide('+expression(v.left)+', '+expression(v.right)+')';
+    if(['abs','to_real','to_integer','floor','ceil','round','trunc','sqrt','sin','cos','tan','asin','acos','atan','log','exp','copy'].includes(v.calc))return 'gw.'+v.calc+'('+expression(v.left)+')';
+    if(['min','max','pow','atan2'].includes(v.calc))return 'gw.'+v.calc+'('+expression(v.left)+', '+expression(v.right)+')';
     throw Error('This block is not yet available in V3 text: '+q(v));
   };
   let count=0;
@@ -117,7 +119,8 @@ export function parseV3(source,{moduleName='',original={}}={}){
         if(key.startsWith('actor_')&&queries['actor.'+key.slice(6)]&&!a.length)return {actor:key.slice(6)};
         if(['button','action','pressed','released','text'].includes(key)&&a.length===1)return {[key]:string(node.arguments[0])};
         if(queryByName[key])return {call:queryByName[key],args:a};
-        if(key==='integer_divide'&&a.length===2)return {calc:'integer_divide',left:a[0],right:a[1]};
+        if(['integer_divide','min','max','pow','atan2'].includes(key)&&a.length===2)return {calc:key,left:a[0],right:a[1]};
+        if(['abs','to_real','to_integer','floor','ceil','round','trunc','sqrt','sin','cos','tan','asin','acos','atan','log','exp','copy'].includes(key)&&a.length===1)return {calc:key,left:a[0]};
         return fail(node,'Unknown value API '+name);
       }
       return {call:name,args:a};

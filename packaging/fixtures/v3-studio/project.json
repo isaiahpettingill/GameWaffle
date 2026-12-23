@@ -1,0 +1,1 @@
+{"name":"V3 native Studio","start":"room","tileSize":16,"scriptRuntime":"v3","gameScript":"scripts/game.ws","sprites":{},"tiles":{},"rooms":{"room":{"title":"Test","cols":16,"rows":16,"view":"top_down","entities":[],"layers":[]}}}

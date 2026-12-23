@@ -20,3 +20,5 @@ pub mod seeds;
 pub mod shader;
 pub mod source;
 pub mod world;
+
+pub mod v3;

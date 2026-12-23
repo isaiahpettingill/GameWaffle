@@ -35,5 +35,6 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\web-built"
   RMDir /r "$INSTDIR\node_modules"
   RMDir /r "$INSTDIR\runtime"
+  RMDir /r "$INSTDIR\v3-tools"
   RMDir "$INSTDIR"
 SectionEnd

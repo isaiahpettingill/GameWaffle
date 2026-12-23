@@ -22,6 +22,7 @@ adb logcat -c
 adb shell mkdir -p /sdcard/Download/GameWaffleTest/Fixtures
 adb push "$fixture" /sdcard/Download/GameWaffleTest/Fixtures/Smoke.waffle
 adb push "$future" /sdcard/Download/GameWaffleTest/Fixtures/Future.waffle
+adb push web-built/v3-playground.waffle /sdcard/Download/GameWaffleTest/Fixtures/V3.waffle
 adb push examples/climb-ducky-climb/download/Climb-Ducky-Climb.waffle /sdcard/Download/GameWaffleTest/Fixtures/Ducky.waffle
 adb shell am start -W -n "$app/.LibraryActivity"
 python3 - <<'PYLIBRARY'
@@ -66,6 +67,10 @@ wait('Future ABI Test', click=True)
 wait('Update GameWaffle Player to open this cartridge.')
 wait('OK', click=True)
 pid = adb('shell', 'pidof', 'org.gamewaffle.player').strip()
+wait('V3 WASM Playground', click=True)
+wait('Game display')
+wait('Game menu', click=True)
+wait('Game library', click=True)
 wait('Basalt Works', click=True)
 display = wait('Game display')
 gamepad = wait('Touch gamepad')
@@ -96,3 +101,8 @@ unzip -p GameWaffle-Libretro-android-x86_64.zip gamewaffle_libretro.so > gamewaf
 adb push android-core-check gamewaffle_libretro.so /data/local/tmp/
 adb push "$fixture" /data/local/tmp/android-demo.waffle
 adb shell 'cd /data/local/tmp && chmod 755 android-core-check && timeout 60s ./android-core-check ./gamewaffle_libretro.so android-demo.waffle'
+
+# Exercise the same V3 state/continuation fixture directly on Android.
+adb push check-v3-x86_64 /data/local/tmp/check-v3
+adb push web-built/v3-test.waffle /data/local/tmp/v3-test.waffle
+adb shell 'cd /data/local/tmp && chmod 755 check-v3 && timeout 60s ./check-v3 v3-test.waffle'

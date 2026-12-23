@@ -1,10 +1,10 @@
 # GameWaffle V3 scripting branch
 
 V3 is an opt-in cartridge runtime (ABI 48). Existing projects continue to use
-V2. To develop a V3 project, start the Node-hosted browser Studio with
+V2. To develop a V3 project, start the native Studio with `npm start`, or the Node-hosted browser Studio with
 `npm run studio:browser` and select **Game → Scripting → V3**. You can also
 set `"scriptRuntime": "v3"` in project.json before running the Node cartridge
-compiler. Both HTML exports and supported desktop players execute V3 scripts.
+compiler. HTML exports, desktop players and the Android player share the V3 cartridge format.
 
 ## Authoring
 
@@ -28,9 +28,11 @@ the existing compiler calls the same Rust handlers as V2.
   rewrite adds an independent loop/function budget and limits memory.
 * Desktop (x86-64/aarch64 Linux, Windows and macOS): Wasmtime with Cranelift JIT,
   bounded fuel and memory. No WASI or ambient filesystem/network capabilities.
+* Android (arm64-v8a and x86_64): Wasmi, a bounded interpreter. The player does
+  not require JIT executable memory.
 * All persistent scalar game state lives in the existing Rust variable tables.
   Module static keys use the same namespace as V2. Each suspended invocation
-  saves its continuation PC, wake tick and typed loop counters with the engine
+  saves its continuation PC, wake tick and typed procedure parameters and loop counters with the engine
   save. Guest heaps and stacks are not saved.
 * The engine retains its existing event scheduler, physics, actor lifecycle,
   rendering and audio. V2 cartridges and the shared engine-command bridge
@@ -43,6 +45,7 @@ npm ci
 npm run check:v3
 node packaging/check-v3-engine.mjs /tmp/v3.waffle
 cargo run --manifest-path runtime/Cargo.toml --example check-v3 -- /tmp/v3.waffle
+cargo run --manifest-path runtime/Cargo.toml --features portable-wasm --example check-v3 -- /tmp/v3.waffle
 ```
 
 The first test covers the restricted source, WASM lowering and reference
@@ -51,13 +54,13 @@ executes it, suspends an event, and restores the continuation from an engine sav
 
 ## Limitations
 
-The Rust-powered native Studio and standalone browser Studio compiler do not
-yet compile V3 projects; they reject them rather than silently compiling V2.
-Use the Node-hosted Studio to author and export them. The desktop and web
-players have V3 execution paths independent of this compiler restriction.
+Native Studio sends the validated project draft to the same AssemblyScript
+compiler as the Node-hosted Studio. Desktop packaging stages a dedicated Node
+compiler tool directory; the player itself does not need Node. The standalone
+offline web Studio compiler still rejects V3 projects. Use the Node-hosted or
+native Studio for V3 authoring and export.
 
-V3 is not yet a complete replacement for V2 script coverage. Parameterized
-suspending procedures, arbitrary record/collection operations, some reporters
+V3 is not yet a complete replacement for V2 script coverage. Module instance fields, some advanced record/collection operations, reporters
 and complex constructs, debugger source mapping, and other advanced features
 need integration. Unsupported blocks fail compilation. The authoring subset
 has i64, f64, boolean and string, with wrapping integer arithmetic. It does

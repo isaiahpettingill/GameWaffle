@@ -402,7 +402,7 @@ impl Editor {
             }
             (&Method::GET, "/api/project") if parameters.contains_key("manifest") => Reply::json(&json!({
                 "path":self.display_path,"project":self.describe_behavior(self.project()?),"building":self.is_building(),
-                "previewKey":self.build.preview_key
+                "previewKey":self.build.preview_key,"assemblyScript":gamewaffle_compiler::v3::available()
             })),
             (&Method::GET, "/api/project") => self.describe(),
             (&Method::PUT, "/api/project") => {

@@ -212,9 +212,7 @@ fn build(
 ) -> Result<EditorBuild> {
     let manifest = store.read("project.json")?;
     let project: Value = serde_json::from_slice(&manifest)?;
-    if project["scriptRuntime"].as_str() == Some("v3") {
-        return Err("V3 projects must use the AssemblyScript compiler (npm run studio:browser or npm run cart)".into());
-    }
+    if !project["scriptRuntime"].is_null() && !matches!(project["scriptRuntime"].as_str(),Some("v2"|"v3")) {return Err("Unknown script runtime".into());}
     let tolerate = previews.is_some();
     let audio = || compile_audio(&project["audio"], store, tolerate);
     #[cfg(not(target_arch = "wasm32"))]
@@ -281,6 +279,7 @@ fn assemble(
         Thumbnails::default()
     };
     let world = World::compile(project, store, &game, &mut assets)?;
+    if project["scriptRuntime"] == "v3" {crate::v3::attach(store,&mut assets.sprites)?;}
     let (audio, mut warnings) = audio()?;
     warnings.extend(assets.warnings.take().unwrap_or_default());
     warnings.extend(game.unavailable_shaders.values().cloned());
@@ -388,7 +387,7 @@ fn assemble(
     }
     let card = Card {
         name: &game.name,
-        runtime_abi: if dead_zone != 0 { world.command_abi.max(47) } else if world.command_abi != 0 { world.command_abi } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
+        runtime_abi: if project["scriptRuntime"] == "v3" {48} else if dead_zone != 0 { world.command_abi.max(47) } else if world.command_abi != 0 { world.command_abi } else if world.math_sign { 42 } else if world.types_text { 41 } else if default_text_color.is_some() { 40 } else if display_mode != "standard" { 39 } else if color_profile != "original" { 38 } else { 37 },
         shareable: project["shareable"] != false,
         locale,
         cover_art: assets.cover.as_deref().map(serde_bytes::Bytes::new),

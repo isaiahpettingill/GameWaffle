@@ -47,3 +47,21 @@ budgeted.resume(0,8);assert.equal(budgeted.state.get(JSON.stringify(['local',1,'
 assert.equal(budgeted.state.has(JSON.stringify(['local',2,'n','integer'])),false);
 budgeted.resume(1,8);assert.equal(budgeted.state.get(JSON.stringify(['local',2,'n','integer'])),4n);
 console.log('V3 checks passed: AssemblyScript compilation, Blockly round trip, class gate, host calls, waits, save/restore, scalar state and global execution budget.');
+
+// A procedure's parameters survive a wait; early return ends only the procedure.
+const procedure={routines:{apply:{params:['number','label'],paramTypes:['real','string'],body:[
+  {op:'wait',ticks:1},
+  {op:'set',scope:'global_real',name:'value',value:{param:'number'}},
+  {op:'set',scope:'global_string',name:'label',value:{param:'label'}},
+  {op:'return'},
+  {op:'set',scope:'global',name:'bad',value:1}
+]}},events:{tick:[{op:'call',name:'apply',args:[{real:1.5},'saved']},{op:'set',scope:'global',name:'after',value:1}]}};
+const procedureArtifact=await compileV3(procedure);
+const makeProcedure=()=>{const r=new V3Runtime({invoke(){throw Error('unexpected engine call');}});r.register('procedure',procedureArtifact);return r;};
+const p=makeProcedure();p.start('procedure',1,'tick');p.resume(0);
+const savedProcedure=p.save(),pr=makeProcedure();pr.restore(savedProcedure);pr.resume(1);
+assert.equal(pr.state.get(JSON.stringify(['global',0,'value','real'])),1.5);
+assert.equal(pr.state.get(JSON.stringify(['global',0,'label','string'])),'saved');
+assert.equal(pr.state.get(JSON.stringify(['global',0,'after','integer'])),1n);
+assert.equal(pr.state.has(JSON.stringify(['global',0,'bad','integer'])),false);
+console.log('Typed suspended procedure check passed.');
