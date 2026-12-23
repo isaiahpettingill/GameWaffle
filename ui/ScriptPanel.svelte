@@ -4,7 +4,7 @@
   import { onMount,tick } from 'svelte';
   import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
   import {mountText,validateText,validateUnit} from './text-editor.js';
-  import {assemblyDocument} from '../src/script-source.mjs';
+  import {assemblyDocument,assemblyMetadata} from '../src/script-source.mjs';
   import {normalizeV3Routines} from '../src/v3/routines.mjs';
   import {v3SourceFor,parseV3,formatV3} from '../src/v3/source.mjs';
   import Modal from './Modal.svelte';
@@ -166,7 +166,9 @@
       if(source!==null)data.layout=original?.layout;
       if(references.v3){
         if(source===null)data.v3Source=original?.v3Source;
-        data.assemblyDocument=assemblyDocument(selected?'scripts/modules/'+selected+'.as':'scripts/editor.as',data);
+        const path=selected?'scripts/modules/'+selected+'.as':'scripts/editor.as';
+        data.assemblyDocument=assemblyDocument(path,data);
+        data.assemblyMetadata=assemblyMetadata(path,data);
       }else if(source!==null)data.source=source;
       else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
       if(!await onBeforeSave())return false;

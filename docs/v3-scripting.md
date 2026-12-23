@@ -8,7 +8,7 @@ compiler. HTML exports, desktop players and the Android player share the V3 cart
 
 ## Authoring
 
-AssemblyScript (.as) is the V3 source format. Blockly layout and a verified tree cache are stored in source comments. The existing toolboxes,
+AssemblyScript (.as) is the V3 source format. A sibling `.as.meta.json` file stores engine declarations, initial properties, and Blockly layout. Studio parses source into an in-memory AST; it never saves the executable AST. Existing comment documents remain readable and are rewritten on migration or save. The existing toolboxes,
 drag-in functions and constructs, script surfaces and module creation remain
 available. The **AssemblyScript** text tab round-trips to the same tree. A class in that
 restricted text syntax must match a module created in Studio. Standalone

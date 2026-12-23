@@ -1,7 +1,7 @@
 import JSON5 from 'json5';
 import {decodeCbor,encodeCbor} from './cartridge.mjs';
 import {formatScript,parseScript} from './wafflescript.mjs';
-import {formatV3,parseV3,v3SourceFor} from './v3/source.mjs';
+import {formatV3,parseV3,v3SourceFor,scriptConfig,stripLegacyMetadata} from './v3/source.mjs';
 
 export const gameScriptPath='scripts/game.ws';
 export const roomScriptPath=id=>`scripts/rooms/${id}.ws`;
@@ -16,35 +16,37 @@ const assemblyLine=/^#@assemblyscript (.*)(?:\r?\n|$)/gm;
 const layoutLine=/^#@layout (.*)(?:\r?\n|$)/gm;
 const textOf=data=>typeof data==='string'?data:new TextDecoder().decode(data);
 
-// FNV-1a detects stale editor caches (not an authenticity/signature check).
-export function sourceFingerprint(source){
-  let h=2166136261;for(const byte of new TextEncoder().encode(source))h=Math.imul(h^byte,16777619)>>>0;
-  return h.toString(16).padStart(8,'0');
+export const metadataPath=path=>path+'.meta.json';
+export function assemblyMetadata(path,unit){
+  return {version:1,config:scriptConfig(unit,moduleNameFor(path)),layout:unit.layout??{}};
 }
 export function assemblyDocument(path,unit){
-  const moduleName=moduleNameFor(path);
-  let source=v3SourceFor(unit,moduleName).replace(/^\/\/ @gw-(?:cache|layout) .*\r?\n?/gm,'');
-  if(!/^\s*\/\/ @gw-config /m.test(source)){
-    const config=formatV3(unit,moduleName).split('\n').find(line=>line.startsWith('// @gw-config '));
-    source=source.trimEnd()+'\n'+config+'\n';
-  }
-  if(!source.endsWith('\n'))source+='\n';
-  const tree=parseV3(source,{moduleName});
-  return source+'// @gw-cache '+JSON.stringify({version:1,fingerprint:sourceFingerprint(source),tree})+'\n'+
-    (Object.keys(unit.layout??{}).length?'// @gw-layout '+JSON.stringify(unit.layout)+'\n':'');
+  const source=stripLegacyMetadata(v3SourceFor(unit,moduleNameFor(path)));
+  parseV3(source,{moduleName:moduleNameFor(path),metadata:assemblyMetadata(path,unit).config});
+  return source.endsWith('\n')?source:source+'\n';
 }
-export function decodeScriptSource(path,data){
+export function scriptFiles(path,unit){
+  const source=encodeScriptSource(path,unit);
+  return path.endsWith('.as')?[[path,source],[metadataPath(path),JSON.stringify(assemblyMetadata(path,unit),null,2)+'\n']]:[[path,source]];
+}
+export function decodeScriptSource(path,data,sidecar){
   let source;
   try{
     if(path.endsWith('.as')){
-      let cache,layout;
-      source=textOf(data).replace(/^\/\/ @gw-(cache|layout) (.*)(?:\r?\n|$)/gm,(_,kind,value)=>{
-        if(kind==='cache')cache=JSON.parse(value);else layout=JSON.parse(value);return '';
-      });
-      const unit=parseV3(source,{moduleName:moduleNameFor(path)});
-      // The JS compiler always reparses source; the Rust compiler requires
-      // the cache. Reject mismatch so the two paths cannot diverge silently.
-      if(cache&&(cache.version!==1||cache.fingerprint!==sourceFingerprint(source)||formatV3(cache.tree,moduleNameFor(path))!==formatV3(unit,moduleNameFor(path))))throw Error('AssemblyScript block cache is stale; resave the source in Studio');
+      let layout;
+      const input=textOf(data);
+      if(sidecar!=null){
+        if(typeof sidecar!=='object'||sidecar instanceof Uint8Array)sidecar=JSON.parse(textOf(sidecar));
+        if(sidecar.version!==1||!sidecar.config||typeof sidecar.config!=='object')throw Error('Invalid AssemblyScript metadata');
+        layout=sidecar.layout;
+      }else{
+        const match=/^\/\/ @gw-layout (.*)$/m.exec(input);
+        if(match)layout=JSON.parse(match[1]);
+      }
+      // Parse the actual source. The legacy cache is never consulted.
+      const parserInput=input.replace(/^[ \t]*\/\/ @gw-(?:cache|layout) .*?(?:\r?\n|$)/gm,'');
+      const unit=parseV3(parserInput,{moduleName:moduleNameFor(path),metadata:sidecar?.config});
+      source=stripLegacyMetadata(input);
       return {...unit,v3Source:source,sourcePath:path,...(layout&&{layout})};
     }
     if(path.endsWith('.ws')){
@@ -87,7 +89,9 @@ export async function readScriptFile(read,path,fallback){
   for(const file of fallback?[path,fallback]:[path]){
     let data;
     try{data=await read(file);}catch(error){if(error.code==='ENOENT')continue;throw error;}
-    return {path:file,unit:decodeScriptSource(file,data)};
+    let metadata;
+    if(file.endsWith('.as'))try{metadata=await read(metadataPath(file));}catch(error){if(error.code!=='ENOENT')throw error;}
+    return {path:file,unit:decodeScriptSource(file,data,metadata)};
   }
   return {path,unit:null};
 }

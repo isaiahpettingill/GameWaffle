@@ -16,7 +16,7 @@ use gamewaffle_compiler::{
     project::{Changes, Error, ProjectStore},
     script::parse_script_with_locations,
     seeds,
-    source::{assembly_metadata_document,decode_assembly,read_script, read_tile_source, text_with_layout},
+    source::{assembly_metadata,assembly_metadata_document,decode_assembly_with_metadata,metadata_path,read_script, read_tile_source, text_with_layout},
 };
 use http::Method;
 use serde::Serialize;
@@ -870,6 +870,7 @@ impl Editor {
                             .unwrap()
                             .push(json!({"op":"call","name":"room_defaults.configure","args":[]}));
                     }
+                    if v3{changes.insert(metadata_path(&path),Some(serde_json::to_vec_pretty(&assembly_metadata(&unit,None,false))?));}
                     changes.insert(path, Some(if v3{assembly_metadata_document(&unit,None)?}else{format_script(&unit)?}.into_bytes()));
                 }
             }
@@ -887,7 +888,8 @@ impl Editor {
                     if v3 {path=path.trim_end_matches(".ws").to_owned()+".as";manifest["tiles"][id]["script"]=path.clone().into();}
                     if read_optional(&self.store, &path)?.is_none() {
                         let unit=seeds::tile(tile);
-                        changes.insert(path, Some(if v3{assembly_metadata_document(&unit,None)?}else{format_script(&unit)?}.into_bytes()));
+                        if v3{changes.insert(metadata_path(&path),Some(serde_json::to_vec_pretty(&assembly_metadata(&unit,None,false))?));}
+                    changes.insert(path, Some(if v3{assembly_metadata_document(&unit,None)?}else{format_script(&unit)?}.into_bytes()));
                     }
                 }
             }
@@ -1050,10 +1052,12 @@ impl Editor {
         if let Some(source) = read_script(&self.store, &path, fallback.as_deref())? {
             let extension = uploads::extension(&source.path);
             let new = format!("scripts/rooms/{id}.{extension}");
-            changes.insert(
-                new.clone(),
-                Some(self.store.read(&source.path)?.into_owned()),
-            );
+            if extension=="as"{
+                changes.insert(metadata_path(&new),Some(serde_json::to_vec_pretty(&assembly_metadata(&source.unit,source.layout.as_ref(),false))?));
+                changes.insert(new.clone(),Some(assembly_metadata_document(&source.unit,source.layout.as_ref())?.into_bytes()));
+            }else{
+                changes.insert(new.clone(),Some(self.store.read(&source.path)?.into_owned()));
+            }
             copy.insert("script".into(), new.into());
         }
         project["rooms"][&id] = copy.into();
@@ -1142,13 +1146,14 @@ impl Editor {
             script.default_path()
         };
         script.update_project(&mut project, &path);
-        let changes = Changes::from([
+        let mut changes = Changes::from([
             (
-                path,
+                path.clone(),
                 Some(if v3{assembly_metadata_document(&unit,layout.as_ref())?}else{text_with_layout(&format_script(&unit)?, layout.as_ref())?}.into_bytes()),
             ),
             (MANIFEST.into(), Some(manifest_bytes(&project)?)),
         ]);
+        if v3{changes.insert(metadata_path(&path),Some(serde_json::to_vec_pretty(&assembly_metadata(&unit,layout.as_ref(),false))?));}
         let edit = self.commit_edit(changes)?;
         Reply::json(
             &json!({"room":project["rooms"][id],"edit":edit,"roomAuthoring":self.build.room_authoring}),
@@ -1322,11 +1327,12 @@ impl Editor {
                 let (file,persisted,text)=if project["scriptRuntime"]=="v3"{
                     let file=script.default_path().trim_end_matches(".ws").to_owned()+".as";
                     let document=unit["assemblyDocument"].as_str().ok_or("V3 edits require an AssemblyScript document")?;
-                    let decoded=decode_assembly(&file,document.as_bytes())?;
+                    let metadata=assembly_metadata(&unit,unit.get("layout"),matches!(script,ScriptPath::Module(_)));
+                    let decoded=decode_assembly_with_metadata(&file,document.as_bytes(),Some(&metadata))?;
                     if matches!(script,ScriptPath::Module(_))&&decoded.unit["events"].as_object().is_some_and(|events|!events.is_empty()){
                         return Err("Modules can contain procedures and functions only".into());
                     }
-                    (file,document.to_owned(),decoded.unit["v3Source"].as_str().unwrap_or_default().to_owned())
+                    (file,decoded.unit["v3Source"].as_str().unwrap_or_default().to_owned(),decoded.unit["v3Source"].as_str().unwrap_or_default().to_owned())
                 }else{
                     let formatted=format_script(&unit)?;
                     let text=unit["source"].as_str().unwrap_or(&formatted);
@@ -1339,7 +1345,8 @@ impl Editor {
                 };
                 let mut changes = Changes::from([(file.clone(), Some(persisted.into_bytes()))]);
                 if project["scriptRuntime"]=="v3" {
-                    if let Some(old)=stored.as_ref().map(|s|&s.path).filter(|old|old.as_str()!=file.as_str()) {changes.insert(old.clone(),None);}
+                    changes.insert(metadata_path(&file),Some(serde_json::to_vec_pretty(&assembly_metadata(&unit,unit.get("layout"),matches!(script,ScriptPath::Module(_))))?));
+                    if let Some(old)=stored.as_ref().map(|s|&s.path).filter(|old|old.as_str()!=file.as_str()) {changes.insert(old.clone(),None);if old.ends_with(".as")&&read_optional(&self.store,&metadata_path(old))?.is_some(){changes.insert(metadata_path(old),None);}}
                 }
                 let module = if let ScriptPath::Module(id) = script {
                     Some(id)

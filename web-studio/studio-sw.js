@@ -1,8 +1,8 @@
-import init,{BrowserProject,read_project_archive,web_aot,v3_pending,v3_provide,v3_clear} from './engine/studio.js';
+import init,{BrowserProject,read_project_archive,web_aot,v3_pending,v3_provide,v3_clear,v3_set_parser} from './engine/studio.js';
 import * as storage from './database.js';
 // Module service workers cannot use dynamic import(). The compiler is a
 // separate bundle but must be a static dependency of the worker.
-import {compileJob,upgradeProjectFiles} from './v3-compiler.js';
+import {compileJob,upgradeProjectFiles,parseSourceJob} from './v3-compiler.js';
 
 const scope=new URL(self.registration.scope);
 const maxUpload=128*1024*1024;
@@ -20,7 +20,7 @@ self.addEventListener('fetch',event=>{
   if(path==='browser-projects'||path.startsWith('p/'))event.respondWith(dispatch(event.request,url,path,event.clientId));
 });
 
-function engine(){return wasm??=init().catch(error=>{wasm=undefined;throw error;});}
+function engine(){return wasm??=init().then(result=>{v3_set_parser(job=>JSON.stringify(parseSourceJob(JSON.parse(job))));return result;}).catch(error=>{wasm=undefined;throw error;});}
 function urlFor(path){return new URL(path,scope);}
 function json(data,status=200){return output(JSON.stringify(data),'application/json',status);}
 function output(body,type,status=200){
@@ -166,8 +166,6 @@ function release(id){
 // Never replace the existing browser project. An explicit link makes opening
 // the same unchanged V2 project idempotent and keeps drafts on the original.
 async function ensureV3(id){
-  const manifest=await storage.manifest(id);
-  if(manifest.scriptRuntime==='v3')return id;
   const {project,files}=await storage.load(id);
   if(project.convertedTo&&project.convertedRevision===project.revision){
     const copy=await storage.projects();

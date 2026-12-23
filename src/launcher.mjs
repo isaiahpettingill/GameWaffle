@@ -88,7 +88,7 @@ export async function launch(port,open){
         project=resolve(form.get('path'));
         const store=await projectStore(project);
         const manifest=JSON.parse(await store.read('project.json','utf8'));title=manifest.name;
-        if(manifest.scriptRuntime!=='v3'){
+        {
           const files=await Promise.all((await store.list()).map(async file=>[file,await store.read(file)]));
           const upgraded=await upgradeProjectFiles(files);
           if(upgraded.converted){

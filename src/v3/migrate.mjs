@@ -1,5 +1,5 @@
 import {zipSync,unzipSync} from 'fflate';
-import {assemblyDocument,assemblyScriptPath,decodeScriptSource} from '../script-source.mjs';
+import {scriptFiles,assemblyScriptPath,decodeScriptSource,metadataPath} from '../script-source.mjs';
 import {normalizeV3Routines} from './routines.mjs';
 import {withModuleClasses,validateCollections} from '../collections.mjs';
 import {readGameScriptFile,initialGameScript,inheritGameDeclarations} from '../game-script.mjs';
@@ -37,14 +37,14 @@ export async function convertV2(store){
   for(const sprite of Object.values(project.sprites??{})){
     if(!sprite.script)continue;
     const old=sprite.script;sprite.script=assemblyScriptPath(old);
-    add(sprite.script,decodeScriptSource(old,await store.read(old)),old);
+    add(sprite.script,decodeScriptSource(old,await store.read(old),files.get(metadataPath(old))),old);
   }
   for(const [path,data] of files){
     if(used.has(path)||!/^scripts\/.*\.(ws|cbor|json5|as)$/.test(path))continue;
     const target=assemblyScriptPath(path);
     // Legacy backups of a referenced script are superseded by the active copy.
     if(pending.has(target)){used.add(path);continue;}
-    add(target,decodeScriptSource(path,data),path);
+    add(target,decodeScriptSource(path,data,files.get(metadataPath(path))),path);
   }
   const types=unit.collections?.types??{};
   if(Object.keys(types).length){
@@ -66,9 +66,9 @@ export async function convertV2(store){
       const normalized=normalizeV3Routines(script);
       // Recreate from blocks, not a legacy draft of another language.
       delete normalized.v3Source;
-      const document=assemblyDocument(path,normalized);
-      decodeScriptSource(path,document);
-      files.set(path,new TextEncoder().encode(document));
+      const documents=scriptFiles(path,normalized);
+      decodeScriptSource(path,documents[0][1],documents[1][1]);
+      for(const [file,document] of documents)files.set(file,new TextEncoder().encode(document));
     }catch(error){throw Error(path+': '+error.message,{cause:error});}
   }
   for(const path of used)if(!pending.has(path))files.delete(path);
@@ -93,7 +93,16 @@ export async function upgradeProjectFiles(entries){
     return encoding?decoder.decode(files.get(path)):files.get(path);
   };
   const manifest=JSON.parse(await read('project.json','utf8'));
-  if(manifest.scriptRuntime==='v3')return {files:[...files],converted:false};
+  if(manifest.scriptRuntime==='v3'){
+    // Convert existing V3 comment documents when imported or explicitly migrated.
+    let converted=false;
+    for(const [path,data] of [...files])if(path.endsWith('.as')&&/^\s*\/\/ @gw-(?:config|layout|cache) /m.test(decoder.decode(data))){
+      converted=true;
+      const unit=decodeScriptSource(path,data,files.get(metadataPath(path)));
+      for(const [file,document] of scriptFiles(path,unit))files.set(file,new TextEncoder().encode(document));
+    }
+    return {files:[...files],converted};
+  }
   if(manifest.scriptRuntime!=null&&manifest.scriptRuntime!=='v2')throw Error('Unsupported scripting runtime: '+manifest.scriptRuntime);
   const converted=await convertV2({list:async()=>[...files.keys()],read});
   bytes=0;

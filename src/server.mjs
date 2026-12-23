@@ -17,7 +17,7 @@ import {projectBasename,resourceName} from './resource-name.mjs';
 import {inheritGameDeclarations,initialGameScript,readGameScript,readGameScriptFile} from './game-script.mjs';
 import {initialTileScript,readTileScriptFile,tileStartsAnimated} from './tile-script.mjs';
 import {initialRoomScript,readRoomScriptFile,roomSettingKeys} from './room-script.mjs';
-import {assemblyScriptPath,decodeScriptSource,encodeScriptSource,entityScriptPath,readScriptFile,roomScriptPath,tileScriptPath} from './script-source.mjs';
+import {assemblyScriptPath,decodeScriptSource,encodeScriptSource,scriptFiles,entityScriptPath,readScriptFile,roomScriptPath,tileScriptPath} from './script-source.mjs';
 import {updateRoomInit} from './room-exits.mjs';
 import {initialPropertyRows} from './init-properties.mjs';
 import { spawn } from 'node:child_process';
@@ -429,7 +429,7 @@ const server = createServer(async (req, res) => {
           const scripts=new Map();
           if(unit){
             copy.script=roomScriptPath(id).replace(/\.ws$/,extname(path));
-            files.push([copy.script,await store.read(path)]);
+            if(copy.script.endsWith('.as'))files.push(...scriptFiles(copy.script,unit));else files.push([copy.script,await store.read(path)]);
             scripts.set('room:'+id,unit);
           }
           project.rooms[id]=copy;
@@ -466,7 +466,7 @@ const server = createServer(async (req, res) => {
           room.script=file;
           for(const key of roomSettingKeys)delete room[key];
           const files=[['project.json',JSON.stringify(project,null,2)+'\n'],
-            [file,encodeScriptSource(file,script)]];
+            ...scriptFiles(file,script)];
           const edit=await history.saveMany(files,()=>recompile(project,new Map([['room:'+id,script]]),()=>store.save(files)));
           return {edit,room,roomAuthoring:cartridge.roomAuthoring};
         });
@@ -488,13 +488,13 @@ const server = createServer(async (req, res) => {
             }
             const path=project.scriptRuntime==='v3'?assemblyScriptPath(roomScriptPath(id)):roomScriptPath(id),source=encodeScriptSource(path,unit);
             if(project.scriptRuntime==='v3')room.script=path;
-            scripts.set('room:'+id,decodeScriptSource(path,source));files.push([path,source]);
+            scripts.set('room:'+id,unit);files.push(...scriptFiles(path,unit));
           }
           for(const [id,tile] of Object.entries(project.tiles??{}))if(!Object.hasOwn(old.tiles??{},id)&&!tile.script&&tileStartsAnimated(tile)){
             if(!/^[A-Za-z0-9_-]{1,64}$/.test(id))throw Error('Invalid tile name');
             const path=project.scriptRuntime==='v3'?assemblyScriptPath(tileScriptPath(id)):tileScriptPath(id),source=encodeScriptSource(path,initialTileScript(tile));
             if(project.scriptRuntime==='v3')tile.script=path;
-            scripts.set('tile:'+id,decodeScriptSource(path,source));files.push([path,source]);
+            scripts.set('tile:'+id,initialTileScript(tile));files.push(...scriptFiles(path,initialTileScript(tile)));
           }
           files[0]=['project.json',JSON.stringify(project,null,2)+'\n'];
           await recompile(project,scripts,()=>store.save(files));
@@ -517,14 +517,14 @@ const server = createServer(async (req, res) => {
         }
         if(req.method==='PUT'){
           const draft=await jsonBody(req);
-          const source=encodeScriptSource(path,draft),unit=decodeScriptSource(path,source);
+          const documents=scriptFiles(path,draft),source=documents[0][1],unit=decodeScriptSource(path,source,documents[1]?.[1]);
           if(Object.keys(unit.events).length)throw Error('Modules can contain procedures and functions only');
           const edit=await change(async()=>{
-            const override={...store,read:(file,encoding)=>file===path?Promise.resolve(encoding?source:Buffer.from(source)):store.read(file,encoding)};
+            const override={...store,read:(file,encoding)=>{const doc=documents.find(([name])=>name===file);return doc?Promise.resolve(encoding?doc[1]:Buffer.from(doc[1])):store.read(file,encoding);}};
             const project=JSON.parse(await store.read('project.json','utf8'));
             if(unit.collections&&project.scriptRuntime!=='v3')throw Error('Use V3 module classes');
             const migrated=explicitBehavior(project);
-            const files=[[path,source],...(migrated?[['project.json',JSON.stringify(project,null,2)+'\n']]:[])];
+            const files=[...documents,...(migrated?[['project.json',JSON.stringify(project,null,2)+'\n']]:[])];
             if(path!==legacy&&(await store.list('scripts/modules').catch(e=>{if(e.code==='ENOENT')return [];throw e;})).includes(legacy))files.push([legacy,null]);
             return history.saveMany(files,()=>recompile(project,undefined,()=>store.save(files),override,mod[1]));
           });
@@ -602,10 +602,10 @@ const server = createServer(async (req, res) => {
             else if(v3||!isTile)project[collection][id].script = file;
             const roomMigrated=isRoom&&roomSettingKeys.some(key=>Object.hasOwn(project.rooms[id],key));
             if(roomMigrated)for(const key of roomSettingKeys)delete project.rooms[id][key];
-            const data=encodeScriptSource(file,script),unit=decodeScriptSource(file,data);
+            const documents=scriptFiles(file,script),data=documents[0][1],unit=decodeScriptSource(file,data,documents[1]?.[1]);
             if(isGame)for(const key of ['variables','flags','events','controls','menus','camera','minimap'])delete project[key];
             const scriptId=isGame?'game':isTile?'tile:'+id:isRoom?'room:'+id:id;
-            const files=[[file,data]];
+            const files=[...documents];
             if(v3&&oldFile!==file&&oldUnit&&(await store.list('scripts')).includes(oldFile))files.push([oldFile,null]);
             if(v3||isGame||migrated||roomMigrated||!isTile&&!established)files.push(['project.json',JSON.stringify(project,null,2)+'\n']);
             const edit=await history.saveMany(files,()=>recompile(project,new Map([[scriptId,unit]]),()=>store.save(files)));

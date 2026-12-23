@@ -132,7 +132,7 @@
     try{
       if(browserStudio){
         await connectBrowserStudio();
-        recent=(await browserProjectApi('list')).map(({id,name,convertedFrom,convertedTo})=>({path:id,name:name+(convertedTo?' (V2 backup)':convertedFrom?' (V3)':'')}));
+        recent=(await browserProjectApi('list')).map(({id,name,convertedFrom,convertedTo})=>({path:id,name:name+(convertedTo?' (Original backup)':convertedFrom?' (V3)':'')}));
       }else{
         const data=await api('settings');
         parent=data.location;home=data.home;recent=data.recent;

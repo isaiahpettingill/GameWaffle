@@ -136,3 +136,57 @@ mod browser {
 }
 #[cfg(target_arch="wasm32")]
 pub use browser::{attach,pending,provide,clear};
+
+// Parsing is independent from guest compilation. The returned tree lives in
+// process memory only; its key includes the exact source and configuration.
+#[cfg(target_arch="wasm32")]
+thread_local! {
+    static PARSER: std::cell::RefCell<Option<Box<dyn Fn(&str)->Result<String>>>> = std::cell::RefCell::new(None);
+}
+#[cfg(target_arch="wasm32")]
+pub fn set_parser(parser:Box<dyn Fn(&str)->Result<String>>){
+    PARSER.with(|p|*p.borrow_mut()=Some(parser));
+}
+#[cfg(target_arch="wasm32")]
+pub fn parse_source(job:&serde_json::Value)->Result<serde_json::Value>{
+    let input=serde_json::to_string(job)?;
+    let result=PARSER.with(|p| {
+        let p=p.borrow();
+        p.as_ref().ok_or("AssemblyScript parser not initialized")?(&input)
+    })?;
+    Ok(serde_json::from_str(&result)?)
+}
+
+#[cfg(not(target_arch="wasm32"))]
+pub fn parse_source(job:&serde_json::Value)->Result<serde_json::Value>{
+    use std::{process::Command,fs,sync::{OnceLock,Mutex}};
+    use sha2::{Digest,Sha256};
+    type Json=serde_json::Value;
+    static CACHE:OnceLock<Mutex<BTreeMap<String,Json>>>=OnceLock::new();
+    let input=serde_json::to_vec(job)?;
+    let key=format!("{:x}",Sha256::digest(&input));
+    let cache=CACHE.get_or_init(||Mutex::new(BTreeMap::new()));
+    if let Some(value)=cache.lock().map_err(|_|"AssemblyScript parser cache locked")?.get(&key).cloned(){return Ok(value);}
+    let temp=tempfile::tempdir()?;
+    let source=temp.path().join("parse.json");
+    let output=temp.path().join("result.json");
+    let value:Json=if let Some(exe)=std::env::var_os("GAMEWAFFLE_V3_WEBVIEW"){
+        fs::write(&source,serde_json::to_vec(&serde_json::json!({"source":{"parse":job}}))?)?;
+        let result=Command::new(exe).arg("--v3-compile").arg(&source).arg(&output).output()?;
+        if !result.status.success(){return Err(format!("AssemblyScript parse failed: {}",fs::read_to_string(&output).unwrap_or_else(|_|String::from_utf8_lossy(&result.stderr).into_owned())).into());}
+        let result:BTreeMap<String,BTreeMap<String,Vec<u8>>>=serde_json::from_slice(&fs::read(&output)?)?;
+        let bytes=result.get("source").and_then(|events|events.get("parse")).ok_or("Missing parsed script")?;
+        ciborium::from_reader(bytes.as_slice())?
+    }else{
+        let root=compiler_root()?;
+        fs::write(&source,input)?;
+        let node=std::env::var_os("GAMEWAFFLE_NODE").unwrap_or_else(||"node".into());
+        let result=Command::new(node).current_dir(&root).arg(root.join("src/v3/studio-parse.mjs")).arg(&source).arg(&output).output()?;
+        if !result.status.success(){return Err(format!("AssemblyScript parse failed: {}",String::from_utf8_lossy(&result.stderr)).into());}
+        serde_json::from_slice(&fs::read(&output)?)?
+    };
+    let mut cache=cache.lock().map_err(|_|"AssemblyScript parser cache locked")?;
+    if cache.len()>=512{cache.clear();}
+    cache.insert(key,value.clone());
+    Ok(value)
+}

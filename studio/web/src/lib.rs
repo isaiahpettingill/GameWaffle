@@ -115,3 +115,12 @@ pub fn v3_provide(key: &str, bytes: &[u8]) -> Result<(),JsValue> {
 }
 #[wasm_bindgen]
 pub fn v3_clear() { gamewaffle_compiler::v3::clear() }
+
+#[wasm_bindgen]
+pub fn v3_set_parser(parser:js_sys::Function){
+    gamewaffle_compiler::v3::set_parser(Box::new(move |job|{
+        let result=parser.call1(&JsValue::NULL,&JsValue::from_str(job))
+            .map_err(|e|format!("AssemblyScript parse failed: {e:?}"))?;
+        Ok(result.as_string().ok_or("Expected parsed AssemblyScript JSON")?)
+    }));
+}

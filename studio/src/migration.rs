@@ -8,12 +8,19 @@ use tempfile::NamedTempFile;
 pub fn upgrade(path:&Path)->Result<PathBuf,Error>{
     let path=path.canonicalize()?;
     let manifest:Value=serde_json::from_slice(&read_manifest(&path)?)?;
+    let store=ProjectStore::open(&path)?;
     match manifest["scriptRuntime"].as_str(){
-        Some("v3")=>return Ok(path),
+        Some("v3")=>{
+            let mut old=false;
+            for name in store.list("")?.into_iter().filter(|name|name.ends_with(".as")){
+                if std::str::from_utf8(&store.read(&name)?)?.lines().any(|line|["// @gw-config ","// @gw-cache ","// @gw-layout "].iter().any(|prefix|line.trim_start().starts_with(*prefix))){old=true;break;}
+            }
+            if !old{return Ok(path);}
+        },
         None|Some("v2")=>(),
         Some(other)=>return Err(format!("Unsupported scripting runtime: {other}").into()),
     }
-    let input=ProjectStore::open(&path)?.export()?;
+    let input=store.export()?;
     let temp=tempfile::tempdir()?;
     let source=temp.path().join("input.waffleproj");
     let output=temp.path().join("output.waffleproj");

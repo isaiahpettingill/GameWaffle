@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {BrowserProject,initSync,v3_pending,v3_provide,v3_clear} from '../web-built/editor/engine/studio.js';
+import {BrowserProject,initSync,v3_pending,v3_provide,v3_clear,v3_set_parser} from '../web-built/editor/engine/studio.js';
 import {Runtime,initSync as initRuntime} from '../web-built/runtime/runtime.js';
-import {assemblyDocument} from '../src/script-source.mjs';
+import {assemblyDocument,assemblyMetadata} from '../src/script-source.mjs';
 import {decodeSave} from '../src/save.mjs';
 
 const fixture=new URL('./fixtures/v3-studio/',import.meta.url);
@@ -23,8 +23,9 @@ globalThis.WorkerGlobalScope=Object;
 globalThis.location=new URL('https://localhost/studio-sw.js');
 const process=globalThis.process;
 globalThis.process=undefined;
-let compileJob,upgradeProjectFiles;
-try{({compileJob,upgradeProjectFiles}=await import('../web-built/editor/v3-compiler.js'));}finally{globalThis.process=process;}
+let compileJob,upgradeProjectFiles,parseSourceJob;
+try{({compileJob,upgradeProjectFiles,parseSourceJob}=await import('../web-built/editor/v3-compiler.js'));}finally{globalThis.process=process;}
+v3_set_parser(job=>JSON.stringify(parseSourceJob(JSON.parse(job))));
 async function run(work){
   for(let attempt=0;attempt<4;attempt++){
     let output,error;
@@ -47,7 +48,7 @@ assert.equal(decodeSave(runtime.save_game()).globals.instance_result,'7');
 assert.equal(decodeSave(runtime.save_game()).globals.recursive_result,'35');
 // Edits must be compiled from the actual draft, not the old project.
 const draft={events:{init:[{op:'set',scope:'global',name:'score',value:42}]}};
-const payload=new TextEncoder().encode(JSON.stringify({...draft,assemblyDocument:assemblyDocument('scripts/game.as',draft)}));
+const payload=new TextEncoder().encode(JSON.stringify({...draft,assemblyDocument:assemblyDocument('scripts/game.as',draft),assemblyMetadata:assemblyMetadata('scripts/game.as',draft)}));
 const [changed,,reply]=await run(()=>project.request('PUT','/api/game-script','{}',payload));
 assert.equal(changed,200,new TextDecoder().decode(reply));
 const [ok,,newCart]=project.request('GET','/game.waffle','{}',new Uint8Array());

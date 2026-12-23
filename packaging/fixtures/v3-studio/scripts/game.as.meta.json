@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "config": {
+    "collections": {
+      "types": {},
+      "inventories": {
+        "items": [
+          "Item"
+        ]
+      },
+      "arrays": {}
+    }
+  },
+  "layout": {}
+}

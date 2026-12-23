@@ -47,7 +47,14 @@ pub fn read_script(
             }
             Err(error) => return Err(error),
         };
-        return decode(path, &bytes)
+        let metadata=if path.ends_with(".as"){
+            match store.read(&metadata_path(path)){
+                Ok(data)=>Some(serde_json::from_slice::<Value>(&data)?),
+                Err(e) if e.downcast_ref::<io::Error>().is_some_and(|e|e.kind()==io::ErrorKind::NotFound)=>None,
+                Err(e)=>return Err(e),
+            }
+        }else{None};
+        return (if path.ends_with(".as"){decode_assembly_with_metadata(path,&bytes,metadata.as_ref())}else{decode(path,&bytes)})
             .map(Some)
             .map_err(|error| format!("{path}: {error}").into());
     }
@@ -105,27 +112,28 @@ pub fn read_tile_source(
     Ok(first)
 }
 
-pub fn decode_assembly(path:&str, bytes:&[u8])->Result<Source>{
+pub fn metadata_path(path:&str)->String{format!("{path}.meta.json")}
+pub fn decode_assembly(path:&str,bytes:&[u8])->Result<Source>{decode_assembly_with_metadata(path,bytes,None)}
+pub fn decode_assembly_with_metadata(path:&str,bytes:&[u8],metadata:Option<&Value>)->Result<Source>{
     let input=std::str::from_utf8(bytes)?;
-    let mut source=String::new();
-    let mut cache=None;
     let mut layout=None;
+    let mut source=String::new();
     for line in input.split_inclusive('\n'){
-        if let Some(data)=line.strip_prefix("// @gw-cache "){
-            if cache.is_some(){return Err("Duplicate AssemblyScript block cache".into());}
-            cache=Some(serde_json::from_str::<Value>(data.trim_end())?);
-        }else if let Some(data)=line.strip_prefix("// @gw-layout "){
-            layout=Some(serde_json::from_str::<Value>(data.trim_end())?);
-        }else{source.push_str(line);}
+        let trimmed=line.trim_start_matches([' ','\t']);
+        if let Some(data)=trimmed.strip_prefix("// @gw-layout "){
+            if metadata.is_none(){layout=Some(serde_json::from_str(data.trim_end())?);}
+        }else if !trimmed.starts_with("// @gw-cache ")&&!trimmed.starts_with("// @gw-config "){
+            source.push_str(line);
+        }
     }
-    let cache=cache.ok_or("Missing AssemblyScript block cache; import or resave the source in Studio")?;
-    let fingerprint=source.as_bytes().iter().fold(2166136261u32,|h,b|(h^u32::from(*b)).wrapping_mul(16777619));
-    if cache["version"]!=1 || cache["fingerprint"].as_str()!=Some(format!("{fingerprint:08x}").as_str()){
-        return Err("AssemblyScript block cache is stale; import or resave the source in Studio".into());
+    if let Some(metadata)=metadata{
+        if metadata["version"]!=1||!metadata["config"].is_object(){return Err("Invalid AssemblyScript metadata".into());}
+        layout=metadata.get("layout").cloned();
     }
-    let mut unit=cache["tree"].clone();
-    if !unit.is_object(){return Err("Invalid AssemblyScript block cache".into());}
-    unit["v3Source"]=source.clone().into();
+    let module_name=path.strip_prefix("scripts/modules/").and_then(|s|s.strip_suffix(".as")).unwrap_or("");
+    let parser_input:String=input.split_inclusive('\n').filter(|line|!line.trim_start().starts_with("// @gw-cache ")&&!line.trim_start().starts_with("// @gw-layout ")).collect();
+    let mut unit=crate::v3::parse_source(&serde_json::json!({"kind":"parse","source":parser_input,"moduleName":module_name,"metadata":metadata.map(|m|&m["config"])}))?;
+    unit["v3Source"]=source.into();
     unit["sourcePath"]=path.into();
     Ok(Source{path:path.into(),unit,text:None,layout})
 }
@@ -250,9 +258,10 @@ mod tests {
 /// Write an engine-generated metadata edit without introducing legacy script
 /// storage. Existing AS executable text stays unchanged; new seeds contain
 /// only initial properties and optional parameterless room-default calls.
-pub fn assembly_metadata_document(unit:&Value,layout:Option<&Value>)->Result<String>{
+pub fn assembly_metadata(unit:&Value,layout:Option<&Value>,is_module:bool)->Value{
     let mut config=serde_json::Map::new();
     for key in ["declarations","types","detached","collections"]{
+        if key=="collections"&&is_module{continue;}
         if let Some(value)=unit.get(key){config.insert(key.into(),value.clone());}
     }
     let mut initial=serde_json::Map::new();
@@ -263,23 +272,23 @@ pub fn assembly_metadata_document(unit:&Value,layout:Option<&Value>)->Result<Str
         }
     }
     if !initial.is_empty(){config.insert("initial".into(),Value::Object(initial));}
-    let comment=format!("// @gw-config {}\n",serde_json::to_string(&config)?);
+    serde_json::json!({"version":1,"config":config,"layout":layout.cloned().unwrap_or_else(||serde_json::json!({}))})
+}
+pub fn assembly_metadata_document(unit:&Value,_layout:Option<&Value>)->Result<String>{
     let mut source=String::new();
     if let Some(previous)=unit["v3Source"].as_str(){
-        let mut replaced=false;
         for line in previous.split_inclusive('\n'){
-            if line.trim_start().starts_with("// @gw-config "){
-                if !replaced{source.push_str(&comment);replaced=true;}
-            }else{source.push_str(line);}
+            let trimmed=line.trim_start_matches([' ','\t']);
+            if !["// @gw-config ","// @gw-layout ","// @gw-cache "].iter().any(|marker|trimmed.starts_with(*marker)){
+                source.push_str(line);
+            }
         }
         if !source.ends_with('\n'){source.push('\n');}
-        if !replaced{source.push_str(&comment);}
     }else{
         if unit["routines"].as_object().is_some_and(|r|!r.is_empty()) || unit["constants"].as_object().is_some_and(|r|!r.is_empty()){
             return Err("Open and resave this script in the V3 editor before changing its metadata".into());
         }
         source.push_str("import * as gw from \"gamewaffle\";\n");
-        source.push_str(&comment);
         for name in unit["imports"].as_array().into_iter().flatten(){
             let name=name.as_str().ok_or("Invalid module name")?;
             if !crate::expression::variable_name(name){return Err("Invalid module name".into());}
@@ -299,10 +308,5 @@ pub fn assembly_metadata_document(unit:&Value,layout:Option<&Value>)->Result<Str
             }
         }
     }
-    let fingerprint=source.as_bytes().iter().fold(2166136261u32,|h,b|(h^u32::from(*b)).wrapping_mul(16777619));
-    let mut tree=unit.clone();
-    if let Some(tree)=tree.as_object_mut(){for key in ["source","sourcePath","v3Source","layout"]{tree.shift_remove(key);}}
-    source.push_str(&format!("// @gw-cache {}\n",serde_json::json!({"version":1,"fingerprint":format!("{fingerprint:08x}"),"tree":tree})));
-    if let Some(layout)=layout{source.push_str(&format!("// @gw-layout {}\n",serde_json::to_string(layout)?));}
     Ok(source)
 }

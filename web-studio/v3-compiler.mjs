@@ -1,12 +1,17 @@
 // Identical lowering and AssemblyScript backend as the native compiler.
 import {compileV3} from '../src/v3/compiler.mjs';
-import {parseV3,formatV3} from '../src/v3/source.mjs';
+import {parseV3,formatV3,scriptConfig} from '../src/v3/source.mjs';
 import {encodeCbor} from '../src/cartridge.mjs';
-export async function compileJob({unit,modules,registry,owner,event}){
+export function parseSourceJob({source,moduleName,metadata}){
+  return parseV3(source,{moduleName,metadata:metadata??undefined});
+}
+export async function compileJob(job){
+  if(job.kind==='parse')return encodeCbor(parseSourceJob(job));
+  const {unit,modules,registry,owner,event}=job;
   for(const [moduleName,script] of [['',unit],...Object.entries(modules??{})]){
     if(script.sourcePath?.endsWith('.as')&&script.v3Source){
-      const parsed=parseV3(script.v3Source,{moduleName});
-      if(formatV3(parsed,moduleName)!==formatV3(script,moduleName))throw Error('AssemblyScript source and block cache differ: '+script.sourcePath);
+      const parsed=parseV3(script.v3Source,{moduleName,original:script});
+      if(formatV3(parsed,moduleName)!==formatV3(script,moduleName)||JSON.stringify(scriptConfig(parsed,moduleName))!==JSON.stringify(scriptConfig(script,moduleName)))throw Error('AssemblyScript source and block cache differ: '+script.sourcePath);
     }
   }
   const artifact=await compileV3(unit,{modules,owner,registry,engineBridge:true,eventFilter:event});

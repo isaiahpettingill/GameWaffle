@@ -50,7 +50,7 @@ export function formatV3(unit,moduleName=''){
     const block=rows=>'{\n'+body(rows,level+1)+pad+'}';
     let line;
     switch(b.op){
-      case 'init_properties': return pad+'// Compile-time initial properties are edited in Blocks.\n';
+      case 'init_properties': return '';
       case 'set': line='gw.set_'+b.scope+'('+q(b.name)+', '+e(b.value)+');';break;
       case 'change': line='gw.change_'+b.scope+'('+q(b.name)+', '+e(b.value)+');';break;
       case 'if': line='if ('+e(b.condition)+') '+block(b.body)+(b.otherwise?' else '+block(b.otherwise):'');break;
@@ -83,12 +83,7 @@ export function formatV3(unit,moduleName=''){
     }
     return pad+line+'\n';
   }).join('');
-  const config={};
-  for(const key of ['declarations','types','detached'])if(unit[key]!=null)config[key]=unit[key];
-  if(!moduleName&&unit.collections!=null)config.collections=unit.collections;
-  const initial=Object.fromEntries(Object.entries(unit.events??{}).map(([event,rows])=>[event,rows.filter(b=>b.op==='init_properties')]).filter(([,rows])=>rows.length));
-  if(Object.keys(initial).length)config.initial=initial;
-  const lines=['import * as gw from "gamewaffle";','// @gw-config '+q(config)];
+  const lines=['import * as gw from "gamewaffle";'];
   for(const name of unit.imports??[])lines.push('import { '+nameCheck(name)+' } from "./'+name+'";');
   for(const [name,value] of Object.entries(unit.constants??{}))lines.push('const '+nameCheck(name)+' = '+expression(value)+';');
   if(moduleName){
@@ -112,7 +107,15 @@ export function formatV3(unit,moduleName=''){
   else for(const [event,rows] of Object.entries(unit.events??{}))lines.push('export function '+eventName(event)+'(): void {\n'+body(rows,1)+'}');
   return lines.join('\n\n')+'\n';
 }
-export function parseV3(source,{moduleName='',original={}}={}){
+export function scriptConfig(unit,moduleName=''){
+  const config={};
+  for(const key of ['declarations','types','detached'])if(unit[key]!=null)config[key]=unit[key];
+  if(!moduleName&&unit.collections!=null)config.collections=unit.collections;
+  const initial=Object.fromEntries(Object.entries(unit.events??{}).map(([event,rows])=>[event,rows.filter(b=>b.op==='init_properties')]).filter(([,rows])=>rows.length));
+  if(Object.keys(initial).length)config.initial=initial;
+  return config;
+}
+export function parseV3(source,{moduleName='',original={},metadata}={}){
   if(typeof source!=='string'||source.length>256_000)throw Error('V3 script is too large');
   const file=ts.createSourceFile('script.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   if(file.parseDiagnostics.length){const d=file.parseDiagnostics[0];throw Object.assign(Error(ts.flattenDiagnosticMessageText(d.messageText,'\n')),{from:d.start,to:d.start+d.length});}
@@ -120,9 +123,10 @@ export function parseV3(source,{moduleName='',original={}}={}){
   const unit={events:{},routines:{},constants:{},imports:[]};
   const match=/^\s*\/\/ @gw-config (.*)$/m.exec(source);
   let config;
-  if(match){try{config=JSON.parse(match[1]);}catch{fail(file,'Invalid GameWaffle configuration');}
+  if(metadata!==undefined){config=metadata; if(!config||typeof config!=='object'||Array.isArray(config))fail(file,'Invalid GameWaffle configuration');}
+  else if(match){try{config=JSON.parse(match[1]);}catch{fail(file,'Invalid GameWaffle configuration');}
     if(!config||typeof config!=='object'||Array.isArray(config))fail(file,'Invalid GameWaffle configuration');
-  }else config={...original,initial:Object.fromEntries(Object.entries(original.events??{}).map(([event,rows])=>[event,rows.filter(b=>b.op==='init_properties')]))};
+  }else config=scriptConfig(original,moduleName);
   for(const key of ['declarations','types','collections','detached'])if(config[key]!=null)unit[key]=config[key];
 
   let params=new Set(),instance=false;
@@ -339,6 +343,7 @@ export function parseV3(source,{moduleName='',original={}}={}){
   if(moduleName&&!foundClass)fail(file,'The Studio module requires its class');
   // Initial properties are not execution code. Preserve them while round-tripping.
   for(const [event,initial] of Object.entries(config.initial??{})){
+    if(!Array.isArray(initial)||initial.some(row=>row.op!=='init_properties'))fail(file,'Invalid initial property metadata');
     if(initial.length)unit.events[event]=[...initial,...(unit.events[event]??[])];
   }
   validateV3Routines(unit);return unit;
@@ -349,7 +354,9 @@ export {recursiveRoutines} from './routines.mjs';
 // Preserve author formatting when it still represents the current block tree.
 export function v3SourceFor(unit,moduleName=''){
   if(typeof unit.v3Source==='string'){
-    try{const parsed=parseV3(unit.v3Source,{moduleName,original:unit});if(formatV3(parsed,moduleName)===formatV3(unit,moduleName))return unit.v3Source;}catch{}
+    try{const parsed=parseV3(unit.v3Source,{moduleName,original:unit});if(formatV3(parsed,moduleName)===formatV3(unit,moduleName))return stripLegacyMetadata(unit.v3Source);}catch{}
   }
   return formatV3(unit,moduleName);
 }
+
+export const stripLegacyMetadata=source=>source.replace(/^[ \t]*\/\/ @gw-(?:config|layout|cache) .*?(?:\r?\n|$)/gm,'');
