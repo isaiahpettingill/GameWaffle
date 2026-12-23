@@ -39,3 +39,29 @@ const parsed=decodeCbor(await compileJob({kind:'parse-batch',jobs:{
 assert.deepEqual(parsed.good.events,{...unit.events});
 assert(!Object.hasOwn(parsed,'bad'));
 console.log('Editor worker RPC, source round trip, errors, CBOR transfer and native parse batch passed.');
+
+// State serialization and history restoration are offloaded too. The index
+// must not contain the full map, and patches must preserve unrelated edits.
+const state={rooms:{room:{gravity:1,script:'old.as',layers:[{cells:[[0,0,'tile']]}]}},sprites:{cat:{}},tiles:{tile:{source:'tile.png'}},name:'Game'};
+const first=(await job('snapshot',{value:state})).result;
+assert.equal(first.index.rooms.room,true);
+assert.equal(first.index.sprites.cat,true);
+assert.equal(first.index.tiles,JSON.stringify(state.tiles));
+state.rooms.room.layers[0].cells.push([1,0,'tile']);
+const second=(await job('snapshot',{value:state})).result;
+assert.notEqual(first.snapshot,second.snapshot);
+const restored=(await job('restore-project',{snapshot:first.snapshot})).result;
+assert.equal(restored.value.rooms.room.layers[0].cells.length,1);
+const patched=(await job('patch-project',{snapshot:second.snapshot,changes:[
+  {path:['rooms','room','gravity'],remove:true},
+  {path:['rooms','room','script'],value:'new.as'},
+  {path:['rooms','deleted','script'],value:'ignored.as'}
+]})).result;
+const after=JSON.parse(patched.snapshot);
+assert(!Object.hasOwn(after.rooms.room,'gravity'));
+assert.equal(after.rooms.room.script,'new.as');
+assert.equal(after.rooms.room.layers[0].cells.length,2);
+assert.equal((await job('tiles-changed',{tiles:state.tiles,baseline:first.index.tiles})).result,false);
+assert.equal((await job('tiles-changed',{tiles:{},baseline:first.index.tiles})).result,true);
+assert.equal((await job('stringify',{value:first.snapshot})).result,JSON.stringify(first.snapshot));
+console.log('Project state snapshots, undo restore, saved-baseline patching and recovery encoding passed.');

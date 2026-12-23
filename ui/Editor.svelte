@@ -65,8 +65,23 @@
   let scriptPanel=$state(),assetLibrary=$state(),projectTimer,projectWrite;
   let shaderTarget=$state.raw(null),shaderSession=0;
   const shaderDrafts=new Map();
-  let savedProject=$state(''), currentProject='';
-  const savedManifest=$derived(savedProject?JSON.parse(savedProject):{});
+  let savedProject='',currentProject='',currentIndex={},savedManifest=$state.raw({});
+  let snapshotTail=Promise.resolve(),snapshotFailed=false,editGeneration=0,settledGeneration=0;
+  function setSaved(snapshot,index){savedProject=snapshot;savedManifest=index;}
+  async function setSavedValue(value){
+    const {snapshot,index}=await scriptJob('snapshot',{value:$state.snapshot(value)});
+    setSaved(snapshot,index);
+  }
+  async function patchSaved(changes){
+    // A project save can finish during a script save; apply the patch to the
+    // newest confirmed baseline, never to a stale snapshot.
+    let baseline,result;
+    do{
+      baseline=savedProject;
+      result=await scriptJob('patch-project',{snapshot:baseline,changes});
+    }while(baseline!==savedProject);
+    setSaved(result.snapshot,result.index);
+  }
   let previewEntries=new Map(), previewImages=new Map(), previewKey;
   const previewImage=url=>previewImages.get(url);
   const undo=[],redo=[];
@@ -279,7 +294,7 @@
     }catch(err){error=err.message;}finally{busy=false;}
   }
   async function request(path, method='GET', data) {
-    const response=await fetch(path,{method,headers:data ? {'Content-Type':'application/json'} : {},body:data ? JSON.stringify(data) : undefined});
+    const response=await fetch(path,{method,headers:data ? {'Content-Type':'application/json'} : {},body:data ? (typeof data==='string'?data:JSON.stringify(data)) : undefined});
     let result;
     if(path==='./api/project'||path.startsWith('./api/room-copy/')){
       const bytes=await response.arrayBuffer();
@@ -321,7 +336,7 @@
     const bytes=await response.arrayBuffer();
     const {previews:next,hashes}=await scriptJob('previews',{bytes},[bytes]);
     let tiles=next.tilePreviews??{};
-    if(project && JSON.stringify(project.tiles??{})!==JSON.stringify(savedManifest.tiles??{})){
+    if(project && await scriptJob('tiles-changed',{tiles:$state.snapshot(project.tiles),baseline:savedManifest.tiles})){
       const r=await fetch('./api/tile-previews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tiles:project.tiles??{},size:project.tileSize??24,assetInfo:project.assetInfo})});
       if(!r.ok)throw Error((await r.json()).error);
       const bytes=await r.arrayBuffer();
@@ -373,10 +388,10 @@
     try{
       const response=await fetch('./api/project?manifest=1');
       const bytes=await response.arrayBuffer();
-      const {value,snapshot}=await scriptJob('manifest',{bytes},[bytes]);
+      const {value,snapshot,index}=await scriptJob('manifest',{bytes},[bytes]);
       if(!response.ok)throw Error(value.error??'Project unavailable');
       projectPath=value.path;project=value.project;building=Boolean(value.building);assemblyScript=Boolean(value.assemblyScript);
-      currentProject=savedProject=snapshot;
+      currentProject=snapshot;currentIndex=index;setSaved(snapshot,index);
       roomId=project.start ?? Object.keys(project.rooms)[0];
       spriteId=Object.keys(project.sprites ?? {})[0] ?? '';
       codeSpriteId=spriteId;
@@ -457,19 +472,41 @@
   function mark(label){
     updateDirty(label);
   }
-  function updateDirty(label='project edit',record=true){
-    const next=JSON.stringify(project);
-    if(record && next!==currentProject){
-      undo.push({snapshot:currentProject,label});
-      if(undo.length>50)undo.shift();
-      redo.length=0;
-    }
-    currentProject=next;historyVersion++;
-    dirty=next!==savedProject;
+  function refreshDirty(){
+    if(settledGeneration!==editGeneration)return;
+    dirty=currentProject!==savedProject||snapshotFailed;
     status=building?'Building playtest…':dirty?'Unsaved project':'Ready';
-    draft.write(dirty?next:null);
+    if(!snapshotFailed)draft.write(dirty?currentProject:null);
     clearTimeout(projectTimer);
     if(dirty)projectTimer=setTimeout(saveProject,800);
+  }
+  function updateDirty(label='project edit',record=true){
+    // Capture the reactive state at the edit boundary. Serialization and
+    // equality checks happen in the worker; the UI only records the edit order.
+    const generation=++editGeneration;
+    dirty=true;status=building?'Building playtest…':'Unsaved project';
+    const entry=record?{snapshot:null,label}:null;
+    if(entry)undo.push(entry);
+    historyVersion++;
+    const task=scriptJob('snapshot',{value:$state.snapshot(project)}).then(result=>({result}),failure=>({failure}));
+    snapshotTail=snapshotTail.then(async()=>{
+      const {result,failure}=await task;
+      if(failure){
+        snapshotFailed=true;error='Project snapshot: '+failure.message;
+        if(entry){const index=undo.indexOf(entry);if(index>=0)undo.splice(index,1);}
+      }else{
+        snapshotFailed=false;
+        if(entry){
+          if(result.snapshot!==currentProject){entry.snapshot=currentProject;redo.length=0;if(undo.length>50)undo.splice(0,undo.length-50);}
+          else{const index=undo.indexOf(entry);if(index>=0)undo.splice(index,1);}
+        }
+        currentProject=result.snapshot;currentIndex=result.index;
+      }
+      settledGeneration=generation;historyVersion++;
+      if(generation===editGeneration)refreshDirty();
+    });
+    clearTimeout(projectTimer);projectTimer=setTimeout(saveProject,800);
+    return snapshotTail;
   }
   function replaceRoom(next,label='edit to '+(room.title??roomId),growth){
     if(busy)return;
@@ -477,10 +514,12 @@
     project.rooms[roomId]=next;
     updateDirty(label);
   }
-  function applyProject(serialized,record){
-    const previousTiles=JSON.stringify(project.tiles);
+  async function applyProject(serialized,record){
+    await snapshotTail;
+    const previousTiles=currentIndex.tiles;
     const previousLayerCount=room?.layers?.length;
-    project=JSON.parse(serialized);
+    const {value,index}=await scriptJob('restore-project',{snapshot:serialized});
+    project=value;
     if(!project.rooms[roomId]){
       roomId=project.start??Object.keys(project.rooms)[0];
       hiddenLayers=new Set();
@@ -491,11 +530,11 @@
     if(!project.tiles?.[tileId])tileId=Object.keys(project.tiles??{})[0]??'';
     layerIndex=chooseInitialLayer(project.rooms[roomId]);
     placementSprite=spriteId;selectedEntity=-1;
-    updateDirty('recovered edits',record);
-    if(JSON.stringify(project.tiles)!==previousTiles)updatePreviews().catch(err=>error=err.message);
+    await updateDirty('recovered edits',record);
+    if(index.tiles!==previousTiles)updatePreviews().catch(err=>error=err.message);
   }
   function editRoom(change,label){
-    const next=JSON.parse(JSON.stringify(room));
+    const next=$state.snapshot(room);
     change(next);
     replaceRoom(next,label);
   }
@@ -507,10 +546,10 @@
       const name=index==null?undefined:instanceNames(project.rooms[id].entities)[index];
       const result=await request('./api/room-player/'+encodeURIComponent(id),'POST',{slot,placement,index,name});
       project.rooms[id]=result.room;
-      savedProject=JSON.stringify(project);
+      await setSavedValue(project);
       roomAuthoring=result.roomAuthoring;
       recordFile(result.edit,(index==null?'place player ':'assign player ')+slot+' in '+(result.room.title??id));
-      updateDirty(undefined,false);
+      await updateDirty(undefined,false);
       if(roomId===id)selectedEntity=index??result.room.entities.length-1;
       scriptVersion++;
       status=index==null?'Player '+slot+' placed':slot?'Player '+slot+' assigned':'Player slot cleared';
@@ -523,6 +562,8 @@
   let scriptVersion=$state(0);
   async function restoreEdit(back){
     if(busy||scriptDirty)return;
+    await snapshotTail;
+    if(snapshotFailed||busy||scriptDirty)return;
     const active=back?undo:redo;
     if(!active.length)return;
     const entry=active.at(-1);
@@ -536,8 +577,8 @@
         scriptVersion++;
         const latest=await request('./api/project');
         if(restored.manifestChanged){
-          savedProject=JSON.stringify(latest.project);
-          applyProject(savedProject,false);
+          await setSavedValue(latest.project);
+          await applyProject(savedProject,false);
           gameScript=latest.gameScript;moduleTypes=latest.moduleTypes??{};
           roomBackgrounds=latest.roomBackgrounds??{};
         }
@@ -547,9 +588,13 @@
       }catch(e){error=e.message;}finally{busy=false;}
       return;
     }
-    (back?redo:undo).push({snapshot:currentProject,label:entry.label});
-    active.pop();
-    applyProject(entry.snapshot,false);
+    busy=true;
+    const currentProjectBeforeUndo=currentProject;
+    try{
+      await applyProject(entry.snapshot,false);
+      (back?redo:undo).push({snapshot:currentProjectBeforeUndo,label:entry.label});
+      active.pop();historyVersion++;
+    }catch(err){error=err.message;}finally{busy=false;}
   }
   function setRoom(key,value){
     const names={title:'rename of ',backgroundImage:'background image in ',groupCamera:'camera target in ',cameraZoom:'camera zoom in '};
@@ -929,49 +974,50 @@
     clearTimeout(projectTimer);
     if(building)return !dirty;
     if(projectWrite)await projectWrite;
+    await snapshotTail;
+    if(snapshotFailed)return false;
     if(!dirty)return true;
     if(projectWrite)return projectWrite;
-    const saved=JSON.stringify(project);
+    const saved=currentProject,index=currentIndex;
     projectWrite=(async()=>{
       try{
-        const result=await request('./api/project','PUT',JSON.parse(saved));
+        const result=await request('./api/project','PUT',saved);
         roomAuthoring=result.roomAuthoring;
-        savedProject=saved;updateDirty(undefined,false);
+        setSaved(saved,index);
+        await snapshotTail;
+        refreshDirty();
         if(!dirty)status='Project saved';
         return !dirty;
       }catch(err){error=err.message;return false;}
     })().finally(()=>projectWrite=null);
     return projectWrite;
   }
-  function saveScript(id,isRoom,isGame,data,isTile,authoring,path,module){
+  async function saveScript(id,isRoom,isGame,data,isTile,authoring,path,module){
     if(module){const next={...moduleTypes};delete next[module];if(data.collections?.types?.[module])next[module]=data.collections.types[module];moduleTypes=next;return;}
     if(authoring)roomAuthoring=authoring;
     if(isTile){status='Script saved';return;}
     if(isRoom){
       const background=initStatements(data).findLast(row=>row.op==='set_room_background_image')?.image;
       if(background==null)delete roomBackgrounds[id];else roomBackgrounds[id]=background;
-      const baseline=JSON.parse(savedProject);
-      for(const key of roomSettingKeys){delete project.rooms[id][key];if(baseline.rooms[id])delete baseline.rooms[id][key];}
-      savedProject=JSON.stringify(baseline);
-      updateDirty(undefined,false);
+      for(const key of roomSettingKeys)delete project.rooms[id][key];
+      await patchSaved(roomSettingKeys.map(key=>({path:['rooms',id,key],remove:true})));
+      await updateDirty(undefined,false);
     }
     if(isGame){
       gameScript={declarations:data.declarations,constants:data.constants,collections:data.collections};
-      const baseline=JSON.parse(savedProject);
-      for(const key of ['flags','events','variables','controls','menus','camera','minimap']){delete project[key];delete baseline[key];}
+      const keys=['flags','events','variables','controls','menus','camera','minimap'];
+      for(const key of keys)delete project[key];
       project.gameScript=path;
-      baseline.gameScript=project.gameScript;
-      savedProject=JSON.stringify(baseline);
-      updateDirty(undefined,false);
+      await patchSaved([...keys.map(key=>({path:[key],remove:true})),{path:['gameScript'],value:path}]);
+      await updateDirty(undefined,false);
       status='Script saved';
       return;
     }
     const collection=isRoom?'rooms':'sprites';
     if(!project[collection][id].script){
       project[collection][id].script=path;
-      const baseline=JSON.parse(savedProject);
-      if(baseline[collection][id])baseline[collection][id].script=path;
-      savedProject=JSON.stringify(baseline);updateDirty(undefined,false);
+      await patchSaved([{path:[collection,id,'script'],value:path}]);
+      await updateDirty(undefined,false);
     }
     status='Script saved';
   }
@@ -1079,8 +1125,8 @@
     try{
       if(!await finishScript()||!await saveProject())return;
       const {id,project:updated,edit,roomAuthoring:authoring}=await request('./api/room-copy/'+encodeURIComponent(roomId),'POST',{name:newRoomName});
-      savedProject=JSON.stringify(updated);
-      applyProject(savedProject,false);
+      await setSavedValue(updated);
+      await applyProject(savedProject,false);
       roomAuthoring=authoring;
       recordFile(edit,'duplicate room '+newRoomName.trim());
       roomOperation='';
@@ -1224,8 +1270,8 @@
     project=result.project;
     assets=result.assets;art=result.art;revision=result.revision;
     shaderDefinitions=result.shaderDefinitions??{};
-    savedProject=JSON.stringify(project);
-    updateDirty(undefined,false);
+    await setSavedValue(project);
+    await updateDirty(undefined,false);
     recordFile(result.edit,label);
     await updatePreviews(result.previewKey);
     status=message;
@@ -1494,7 +1540,7 @@
   {/await}
 {:else if recovery}
   <section class="row card" role="alert"><strong>Unsaved project edits</strong>
-    <button onclick={()=>{applyProject(recovery,true);recovery=null;if(importNewTags())updatePreviews().catch(err=>error=err.message);}}>Recover edits</button>
+    <button onclick={async()=>{if(busy)return;busy=true;try{await applyProject(recovery,true);recovery=null;if(importNewTags())await updatePreviews();}catch(err){error=err.message;}finally{busy=false;}}}>Recover edits</button>
     <button onclick={()=>{recovery=null;draft.write(null);}}>Discard draft</button>
   </section>
 {:else if project}

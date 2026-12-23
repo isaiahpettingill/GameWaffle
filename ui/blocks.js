@@ -1006,7 +1006,9 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
   }
   node.addEventListener('wheel',controlWheel,{capture:true,passive:false});
   observer.observe(node);
-  function load(script) {
+  let disposed=false;
+  async function load(script) {
+    if(disposed)return false;
     blockSelection.clear();
     Object.values(known).forEach(values=>values.clear());
     data.collectionDefinitions=script.collections;
@@ -1083,11 +1085,25 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           {type:'waffle_fn',...signature,inputs:{result:encodeValue(r.result)}});
       }
       for(const block of savedBlocks)upgradeBlock(block);
-      Blockly.serialization.workspaces.load({blocks:{languageVersion:0,blocks:savedBlocks}},workspace);
+      Blockly.serialization.workspaces.load({blocks:{languageVersion:0,blocks:[]}},workspace);
+      workspace.setResizesEnabled(false);
+      const roots=[...savedBlocks];
       for(const state of script.detached??[]){
-        const block=structuredClone(state);
-        upgradeBlock(block);
-        if(Blockly.Blocks[block.type])Blockly.serialization.blocks.append(block,workspace);
+        const block=structuredClone(state);upgradeBlock(block);
+        if(Blockly.Blocks[block.type])roots.push(block);
+      }
+      // Blockly's SVG work needs the DOM. Attach root stacks in short
+      // batches and release its global event lock before yielding a frame.
+      let deadline=performance.now()+8;
+      for(let index=0;index<roots.length;index++){
+        Blockly.serialization.blocks.append(roots[index],workspace,{recordUndo:false});
+        if(index+1<roots.length&&performance.now()>=deadline){
+          Blockly.Events.enable();
+          await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+          Blockly.Events.disable();
+          if(disposed)return false;
+          deadline=performance.now()+8;
+        }
       }
       updateDetachedAppearance();
       if(place.length){
@@ -1101,11 +1117,14 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
           y+=block.getHeightWidth().height+32;
         }
       }
-    } finally { Blockly.Events.enable(); changing = false; loadingRoutines=null;importsDuringLoad=undefined; }
+      remember(null);refreshConstants();refreshCalls();refreshGameConfiguration(script.declarations);
+      refreshResourceKeys(data.gameScript?resourceNames(workspace.getTopBlocks(false)):[]);
+    } finally { if(!disposed)workspace.setResizesEnabled(true);Blockly.Events.enable(); changing = false; loadingRoutines=null;importsDuringLoad=undefined; }
     checkImports();
     fitPending=true;
     cancelAnimationFrame(resizeFrame);
     resizeFrame=requestAnimationFrame(resize);
+    return true;
   }
   function encodeStack(items) {
     let next;
@@ -1303,13 +1322,13 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       layout[event] = [p.x,p.y];
       events[event] = decodeStack(hat.getNextBlock());
     }
-    const declarations=data.gameScript?{globals:defined.globals,flags:defined.flags,events:defined.events,resources:defined.resources,
+    const gameDeclarations=data.gameScript?{globals:defined.globals,flags:defined.flags,events:defined.events,resources:defined.resources,
       ...readGameConfiguration(workspace.getTopBlocks(false),true)}:null;
     const savedConstants=defined.constants;
     const collections=(data.gameScript||data.module&&data.v3)?readCollectionDeclarations(workspace.getTopBlocks(false),true):null;
     const hasCollections=collections&&(Object.keys(collections.types).length||Object.keys(collections.arrays).length||Object.keys(collections.inventories).length||collections.game||collections.players);
     if(data.v3){const recursive=new Set(recursiveRoutines({routines}));for(const hat of declarations())hat.setWarningText(recursive.has(hat.getFieldValue('name'))?'Recursion is not supported.':null,'recursion');}
-    return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(declarations?{declarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
+    return {events,layout,routines,imports,...(Object.keys(types).length?{types}:{}),...(hasCollections?{collections}:{}),...(gameDeclarations?{declarations:gameDeclarations}:{}),...(Object.keys(savedConstants).length?{constants:savedConstants}:{}),...(detached.length?{detached}:{})};
   }
   function editRoutine(id,name,parameters){
     const definition=workspace.getBlockById(id);
@@ -1345,6 +1364,7 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
 
   function setRoutineModules(modules){
     externalRoutines=modules;
+    if(changing||disposed)return;
     Blockly.Events.disable();
     try{refreshCalls();}finally{Blockly.Events.enable();}
   }
@@ -1400,16 +1420,19 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
     }
     upgradeBlock(block.next?.block);
   }
-  return {load,save,fit,autoFormat,selectCategory,editRoutine,setRoutineModules,setRoomContext,addConstant,updateRegistry(sprites,items,actions,tags,keys,menus,references){
+  function updateRegistry(sprites,items,actions,tags,keys,menus,references){
       const shaderChanged=JSON.stringify(data.shaders)!==JSON.stringify(references.shaders);
       currentReferences=references;projectKeys=keys;
-      Object.assign(data,{sprites,items,actions,menus,...references,animations:[...new Set([...tags,...extraTags])]});remember(null);
+      Object.assign(data,{sprites,items,actions,menus,...references,animations:[...new Set([...tags,...extraTags])]});
+      if(changing)return;
+      remember(null);
       refreshConstants();
       refreshResourceKeys(data.gameScript?resourceNames(workspace.getTopBlocks(false)):[]);
       if(shaderChanged)for(const block of workspace.getAllBlocks(false)){
         if(block.type==='waffle_shader_pass')block.configureShader(block.getFieldValue('shader'));
       }
-    },draft:()=>({...Blockly.serialization.workspaces.save(workspace),collectionDefinitions:data.collectionDefinitions}),
+    }
+  return {load,save,fit,autoFormat,selectCategory,editRoutine,setRoutineModules,setRoomContext,addConstant,updateRegistry,draft:()=>({...Blockly.serialization.workspaces.save(workspace),collectionDefinitions:data.collectionDefinitions}),
     restoreDraft(value){blockSelection.clear();Blockly.Events.disable();try{
       const draft=structuredClone(value);
       const previousConstants=draft.scriptConstants??{};
@@ -1433,5 +1456,5 @@ export function mountBlocks(node, onChange, sprites, items, actions, animations,
       checkImports();
       updateDetachedAppearance();
     }finally{Blockly.Events.enable();}},
-    dispose:()=>{blockSelection.dispose();observer.disconnect();node.removeEventListener('pointerleave',hideTooltip);node.removeEventListener('wheel',controlWheel,true);hideTooltip();cancelAnimationFrame(resizeFrame);workspace.dispose();}};
+    dispose:()=>{disposed=true;blockSelection.dispose();observer.disconnect();node.removeEventListener('pointerleave',hideTooltip);node.removeEventListener('wheel',controlWheel,true);hideTooltip();cancelAnimationFrame(resizeFrame);workspace.dispose();}};
 }

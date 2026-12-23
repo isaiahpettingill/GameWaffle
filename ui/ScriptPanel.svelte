@@ -19,13 +19,17 @@
   const baseFile=$derived(isGame?'game':(isTile?'tile:':isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
   const registry=()=>({localization,v3:references.v3,moduleTypes:references.moduleTypes,staticOwner:baseFile,shaders:references.shaders,collections:validateCollections(references.collections),propertyAliases:references.propertyAliases,fonts:references.fontsLabels,events:references.eventsLabels,constants:references.gameConstants,moduleScript:Boolean(selected),gameScript:isGame&&!selected,tileScript:isTile&&!selected,roomScript:selected?undefined:isRoom||isGame,tiles:Object.fromEntries((references.tiles??[]).map(id=>[id,true])),sounds:Object.fromEntries(references.sounds.map(id=>[id,true])),sprites:Object.fromEntries(sprites.map(id=>[id,true])),items:Object.fromEntries(items.map(id=>[id,true])),controls:Object.fromEntries(actions.map(id=>[id,true])),text:Object.fromEntries(textKeys.map(id=>[id,true])),menus:Object.fromEntries(menus.map(id=>[id,true])),flags:Object.fromEntries(references.flags.map(id=>[id,true]))});
-  let timer,pendingSave,editNumber=0,saving=$state(false);
+  let timer,draftTimer,pendingSave,editNumber=0,saving=$state(false);
   let draft,recovered=$state(false);
   function changed(){
     if(!ready)return;
     editNumber++;dirty=true;
     clearTimeout(timer);timer=setTimeout(flush,650);
-    draft.write(mode!=='blocks'?{mode,source:textEditor.source()}:{mode,workspace:blockEditor.draft()});
+    if(!draftTimer)draftTimer=setTimeout(captureDraft,0);
+  }
+  function captureDraft(){
+    clearTimeout(draftTimer);draftTimer=undefined;
+    if(ready&&dirty&&draft)draft.write(mode!=='blocks'?{mode,source:textEditor.source()}:{mode,workspace:blockEditor.draft()});
   }
   let host, blockEditor=$state.raw(), version=0;
   let compactToolbox=$state(false), selectedCategory=$state(-1), routineEditor=$state.raw(null);
@@ -67,10 +71,10 @@
   const painted=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
   onMount(()=>{
     open(sprite);
-    return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor?.dispose();textEditor?.dispose();};
+    return ()=>{clearTimeout(timer);if(draftTimer)captureDraft();version++;importsRequest++;status='';blockEditor?.dispose();textEditor?.dispose();};
   });
   function validation(source){
-    return scriptJob('validate',{source,moduleName:selected,registry:registry(),original,v3:mode==='v3'});
+    return scriptJob('validate',{source,moduleName:selected,registry:$state.snapshot(registry()),original,v3:mode==='v3'});
   }
   async function validateCurrent(source){return (await validation(source)).unit;}
   function sourceFor(unit,view){
@@ -84,18 +88,19 @@
   async function switchMode(next){
     if(mode===next || busy)return;
     const generation=version;
+    if(draftTimer)captureDraft();
     busy=true;error='';
     try{
       if(pendingSave)await pendingSave;
       const unit=mode==='blocks'?blockEditor.save():await validateCurrent(textEditor.source());
       if(mode!=='blocks')unit.layout=original?.layout;
-      if(mode==='blocks'&&original){if(references.v3)unit.v3Source=original.v3Source;else if(original.source&&formatScript(original)===formatScript(unit))unit.source=original.source;}
+      if(mode==='blocks'&&original){if(references.v3)unit.v3Source=original.v3Source;else if(original.source&&await scriptJob('match-source',{first:original,second:unit}))unit.source=original.source;}
       const source=next==='blocks'?null:await sourceFor(unit,next);
       if(generation!==version)return;
       original=references.v3?unit:{...unit,source:mode==='text'?textEditor.source():unit.source??formatScript(unit)};
       textEditor?.dispose();textEditor=null;
       mode=next;
-      if(next==='blocks'){await tick();await painted();if(generation!==version)return;ensureBlocks();blockEditor.load(unit);}
+      if(next==='blocks'){await tick();await painted();if(generation!==version)return;ensureBlocks();await blockEditor.load(unit);if(generation!==version)return;}
       else {await tick();if(generation!==version)return;textEditor=mountCurrent(source);textEditor.focus();}
     }catch(err){error=err.message;}finally{
       busy=false;
@@ -136,7 +141,7 @@
         await tick();await painted();if(current!==version)return;
         ensureBlocks();
         blockEditor.setRoomContext((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected));
-        blockEditor.load(data);
+        await blockEditor.load(data);if(current!==version)return;
         if(previous)blockEditor.restoreDraft(previous.workspace);
       }
       ready=true;
@@ -151,6 +156,7 @@
     await onSelectFile(kind,id);
   }
   export async function flush(){
+    if(dirty&&!ready)return false;
     while(ready&&dirty){
       clearTimeout(timer);
       if(!pendingSave){
@@ -162,6 +168,7 @@
     return true;
   }
   async function save(){
+    if(draftTimer)captureDraft();
     saving=true;
     const generation=editNumber;
     let source=null;
@@ -174,9 +181,9 @@
         const path=selected?'scripts/modules/'+selected+'.as':'scripts/editor.as';
         Object.assign(data,await scriptJob('document',{path,unit:data}));
       }else if(source!==null)data.source=source;
-      else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
+      else if(original?.source && await scriptJob('match-source',{first:original,second:data}))data.source=original.source;
       if(!await onBeforeSave())return false;
-      const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:await scriptJob('stringify',{value:data})});
       if(!result.ok)throw Error((await result.json()).error);
       const saved=await result.json();
       onFileEdit(saved.edit,'script edit in '+(selected||sprite));original=references.v3?{...data,v3Source:saved.source??data.v3Source}:{...data,source:saved.source};
@@ -230,7 +237,9 @@
     const start=header.index+header[0].length;
     return source.slice(0,start)+groupText+source.slice(start);
   }
-  function addMovement(){
+  async function addMovement(){
+    if(busy)return;
+    busy=true;
     try{
       const stack=movementPreset(preset,references.pixelUnits),unit=parseScript('on tick\n'+stack+'end');
       if(mode==='text'){
@@ -251,12 +260,12 @@
           else init[0].body.unshift({op:'init_property',name:'mode',value:'dynamic'});
         }
         data.events.tick=[...unit.events.tick,...(data.events.tick??[])];
-        blockEditor.load(data);
+        await blockEditor.load(data);
         changed();
       }
       onMovementPreset({replaceLegacy});
       dialog='';
-    }catch(err){dialogError=err.message;}
+    }catch(err){dialogError=err.message;}finally{busy=false;}
   }
   let scriptMenu=$state(), menuTrigger=$state();
   function closeScriptMenu(restoreFocus=false){
@@ -358,7 +367,7 @@
   <Modal title="Discard Script Draft" {busy} onClose={closeDiscard}>
     <p>Discard the unsaved changes to {selected||sprite}?</p>
     <div class="dialog-actions"><button disabled={busy} onclick={closeDiscard}>Keep editing</button>
-      <button class="primary" disabled={busy} onclick={()=>{dialog='';open(sprite,true);}}>Discard draft</button></div>
+      <button class="primary" disabled={busy} onclick={()=>{dialog='';clearTimeout(draftTimer);draftTimer=undefined;open(sprite,true);}}>Discard draft</button></div>
   </Modal>
 {/if}
 {#if routineEditor}

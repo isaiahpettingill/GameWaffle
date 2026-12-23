@@ -14,6 +14,14 @@ async function previewHashes(previews,tilesOnly){
   return hashes;
 }
 
+// Compact index gives the UI the saved script existence and tile comparison
+// information without repeatedly parsing the entire project manifest.
+function projectIndex(value){
+  return {rooms:Object.fromEntries(Object.keys(value.rooms??{}).map(id=>[id,true])),
+    sprites:Object.fromEntries(Object.keys(value.sprites??{}).map(id=>[id,true])),
+    tiles:JSON.stringify(value.tiles??{})};
+}
+function projectSnapshot(value){return {snapshot:JSON.stringify(value),index:projectIndex(value)};}
 self.onmessage=async ({data:{id,action,args}})=>{
   try{
     let result;
@@ -26,6 +34,7 @@ self.onmessage=async ({data:{id,action,args}})=>{
         if(v3){await validateUnit(unit,moduleName,registry,source,base);unit.v3Source=source;}
         result={unit,warnings:v3?recursiveRoutines(unit):[]};break;
       }
+      case 'match-source': {const {formatScript}=await import('../src/wafflescript.mjs');result=formatScript(args.first)===formatScript(args.second);break;}
       case 'format': {
         result=args.v3?(await import('../src/v3/source.mjs')).v3SourceFor(args.unit,args.moduleName):args.unit.source??(await import('../src/wafflescript.mjs')).formatScript(args.unit);break;
       }
@@ -40,6 +49,23 @@ self.onmessage=async ({data:{id,action,args}})=>{
         result={previews,hashes:await previewHashes(previews,args.tilesOnly)};break;
       }
       case 'json':result=JSON.parse(new TextDecoder().decode(args.bytes));break;
+      case 'stringify':result=JSON.stringify(args.value);break;
+      case 'snapshot':result=projectSnapshot(args.value);break;
+      case 'restore-project': {
+        const value=JSON.parse(args.snapshot);
+        result={value,index:projectIndex(value)};break;
+      }
+      case 'patch-project':{
+        const value=JSON.parse(args.snapshot);
+        for(const {path,remove,value:field} of args.changes){
+          let parent=value;
+          for(const key of path.slice(0,-1))parent=parent&&Object.hasOwn(parent,key)?parent[key]:null;
+          if(!parent)continue;
+          if(remove)delete parent[path.at(-1)];else parent[path.at(-1)]=field;
+        }
+        result=projectSnapshot(value);break;
+      }
+      case 'tiles-changed':result=JSON.stringify(args.tiles??{})!==args.baseline;break;
       case 'manifest':{
         const value=JSON.parse(new TextDecoder().decode(args.bytes));
         if(value.project){
@@ -49,7 +75,7 @@ self.onmessage=async ({data:{id,action,args}})=>{
             map.entities.forEach((entity,index)=>{entity.name=names[index];});
           }
         }
-        result={value,snapshot:value.project?JSON.stringify(value.project):''};break;
+        result={value,...(value.project?projectSnapshot(value.project):{snapshot:'',index:{}})};break;
       }
       default:throw Error('Unknown editor worker job');
     }

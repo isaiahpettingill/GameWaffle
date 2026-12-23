@@ -3,12 +3,13 @@
   let spriteFilter=$state('');
   import {Layers3,SquareUserRound,Brush,Eraser,Square,Pipette,CopyPlus,MousePointer2,Hand,Play,ZoomIn,ZoomOut,Grid3x3,ScanLine,Magnet,MapPin,MapPinOff} from '@lucide/svelte';
   const icons={paint:Brush,erase:Eraser,rect:Square,pick:Pipette,spawn:CopyPlus,select:MousePointer2,hand:Hand};
-  import { platformGravity, roomBorder } from '../src/schema.mjs';
+  import { platformGravity } from '../src/schema.mjs';
   import { onDestroy, tick, untrack } from 'svelte';
   import {draftFile} from './recovery.js';
   import {growRoom,mapPositionLimit,resizeRoom} from '../src/room-geometry.mjs';
   import { newInstanceName, spriteDragType } from '../src/instances.mjs';
   import {paintPixels,positionPixels,wheelPixels} from './pixel-display.js';
+  import {drawRoomArtwork} from './room-artwork.js';
 
   let {
     room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, previewModes, authoredVariants, previewImage: image, backgroundColor, backgroundUrl, layerIndex,
@@ -33,10 +34,6 @@
     {name:'top',axis:1,direction:-1}, {name:'right',axis:0,direction:1},
     {name:'bottom',axis:1,direction:1}, {name:'left',axis:0,direction:-1},
   ];
-  const collision = {
-    static: '#ffc875', one_way: '#97d2f0', ladder: '#a8d4aa', fluid: '#78d3cc',
-    dynamic: '#f7a270', kinematic: '#f7a270', breakable: '#f3a197', sensor: '#c8a6f0',
-  };
   let variant = $state('auto'), query = $state('');
   let placementSlot=$state(0);
   const assignedSlots=$derived(Object.values(authoring?.players??{}));
@@ -74,12 +71,6 @@
   const tileVariantDragType = 'application/x-gamewaffle-tile-variant';
   const tileIds=$derived(Object.keys(tiles));
   const tileChoices=$derived(tileIds.filter(id=>id.toLowerCase().includes(query.trim().toLowerCase())));
-  function tileVariant(id, x, y, selected) {
-    // Keep the appearance of rooms saved before placements stored their variant.
-    const count = authoredVariants[id] || 1;
-    return selected ?? ((x * 37 + y * 17) % count);
-  }
-
   function spriteSize(actor) {
     const compiled=spriteSizes[actor.sprite];
     if(compiled)return compiled;
@@ -93,73 +84,49 @@
       .sort((a,b)=>a.order-b.order || a.index-b.index);
   }
 
-  function drawArtwork() {
-    if (!canvas) return;
-    queueArtwork();
-    const ctx = canvas.getContext('2d');
-    ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = backgroundColor ?? view.background ?? '#101a23';
-    ctx.fillRect(0,0,width,height);
-    if (background?.complete && background.naturalWidth)ctx.drawImage(background,0,0,width,height);
-    const topDown = (view.view ?? (Math.abs(view.gravity ?? platformGravity) < .01 ? 'top_down' : 'platformer')) === 'top_down';
-    const entries = [
-      ...orderedLayers(view).filter(({index})=>!hiddenLayers.has(index)).map(entry=>({...entry, sprite:false})),
-      ...view.entities.map((actor,index)=>({actor,index,sprite:true,order:actor.layer ?? sprites[actor.sprite]?.layer ?? 0})),
-    ].sort((a,b)=>a.order-b.order || Number(a.sprite)-Number(b.sprite)
-      || ((view.ySort ?? topDown) && a.sprite && b.sprite
-        ? (a.actor.y+spriteSize(a.actor)[1]/2)-(b.actor.y+spriteSize(b.actor)[1]/2) : a.index-b.index));
-    for (const entry of entries) {
-      if (entry.sprite) {
-        const actor = entry.actor;
-        const [w,h] = spriteSize(actor);
-        const img = image(spriteArt[actor.sprite]);
-        if (img?.complete && img.naturalWidth) {
-          ctx.save();
-          ctx.translate(Math.round(actor.x-w/2)+(actor.flipX?w:0),Math.round(actor.y-h/2));
-          if (actor.flipX) ctx.scale(-1,1);
-          ctx.drawImage(img,0,0,w,h);
-          ctx.restore();
-        }
-        else { ctx.fillStyle = '#a16b8c'; ctx.fillRect(actor.x-w/2,actor.y-h/2,w,h); }
-        continue;
+  let artworkWorker,frameBitmap,frameInFlight=false,queuedFrame,renderFrame=0;
+  let renderFailed=$state(false);
+  let artworkLoading=$state(true);
+  const workerSupported=typeof OffscreenCanvas!=='undefined'&&typeof createImageBitmap==='function'&&typeof Worker!=='undefined';
+  function renderLocally(frame){
+    if(!canvas)return;
+    drawRoomArtwork(canvas.getContext('2d'),frame,url=>url===frame.backgroundUrl?background:image(url));
+    artworkLoading=false;queueArtwork();
+  }
+  function sendArtwork(){
+    if(frameInFlight||!queuedFrame||!active)return;
+    const frame=queuedFrame;queuedFrame=null;
+    if(!workerSupported||renderFailed){renderLocally(frame);return;}
+    try{
+      if(!artworkWorker){
+        artworkWorker=new Worker(new URL('./room-artwork-worker.js',import.meta.url),{type:'module'});
+        const failed=()=>{
+          artworkWorker?.terminate();artworkWorker=undefined;frameInFlight=false;renderFailed=true;
+          frameBitmap?.close();frameBitmap=undefined;
+          if(active)drawArtwork();
+        };
+        artworkWorker.onerror=failed;artworkWorker.onmessageerror=failed;
+        artworkWorker.onmessage=({data})=>{
+          frameInFlight=false;
+          if(data.error){failed();return;}
+          if(!active){data.bitmap.close();artworkLoading=true;return;}
+          frameBitmap?.close();frameBitmap=data.bitmap;
+          artworkLoading=false;queueArtwork();
+          if(queuedFrame)sendArtwork();
+        };
       }
-      for (const [x,y,id,variantIndex] of entry.item.cells) {
-        const art = tileArt[id];
-        const img = image(art?.[tileVariant(id,x,y,variantIndex)] ?? art?.[0]);
-        if (img?.complete && img.naturalWidth) ctx.drawImage(img,x*size,y*size,size,size);
-        else { ctx.fillStyle = '#736485'; ctx.fillRect(x*size,y*size,size,size); }
-      }
-    }
-
-    if (previewOnly) return;
-    if (collisionView) {
-      const border = roomBorder(view,topDown);
-      if (border !== 'open') {
-        const inset = Math.max(1, 1.5 / scale);
-        ctx.strokeStyle = collision.static;
-        ctx.lineWidth = inset;
-        if (border === 'closed') ctx.strokeRect(inset/2,inset/2,width-inset,height-inset);
-        else { ctx.beginPath(); ctx.moveTo(inset/2,0); ctx.lineTo(inset/2,height); ctx.moveTo(width-inset/2,0); ctx.lineTo(width-inset/2,height); ctx.stroke(); }
-        ctx.lineWidth = 1;
-      }
-      for (const {item,index} of orderedLayers(view)) {
-        if (!(authoring?.collision[index]??item.collidable) || hiddenLayers.has(index)) continue;
-        for (const [x,y,id,variantIndex] of item.cells) {
-          const type = previewModes[id]?.[tileVariant(id,x,y,variantIndex)] ?? tiles[id]?.physics?.mode ?? 'static';
-          const color = collision[type];
-          if (!color) continue;
-          ctx.fillStyle = color + '65';
-          ctx.fillRect(x*size,y*size,size,size);
-          ctx.strokeStyle = color;
-          if (type === 'one_way') {
-            ctx.beginPath();
-            ctx.moveTo(x*size,y*size+1);
-            ctx.lineTo((x+1)*size,y*size+1);
-            ctx.stroke();
-          } else ctx.strokeRect(x*size+.5,y*size+.5,size-1,size-1);
-        }
-      }
-    }
+      frameInFlight=true;artworkWorker.postMessage(frame);
+    }catch{artworkWorker?.terminate();artworkWorker=undefined;frameInFlight=false;renderFailed=true;frameBitmap?.close();frameBitmap=undefined;renderLocally(frame);}
+  }
+  function drawArtwork(){
+    if(!canvas||!active)return;
+    // Capture UI state, but do not traverse/draw the tile map in response to
+    // each pointer event. At most one frame is sent to the worker at a time.
+    const frame={view,width,height,size,scale:collisionView?scale:1,backgroundColor,backgroundUrl:backgroundUrl?new URL(backgroundUrl,location.href).href:undefined,
+      previewOnly,collisionView,authoring,tileArt,spriteArt,spriteSizes,sprites,tiles,authoredVariants,previewModes,
+      hiddenLayers:[...hiddenLayers]};
+    queuedFrame=$state.snapshot(frame);
+    if(!renderFrame)renderFrame=requestAnimationFrame(()=>{renderFrame=0;sendArtwork();});
   }
 
   function drawOverlay() {
@@ -167,13 +134,12 @@
     const ctx=overlay.getContext('2d');
     ctx.clearRect(0,0,width,height);
     ctx.imageSmoothingEnabled=false;
-    for (const [index,actor] of view.entities.entries()) {
-      const [w,h] = spriteSize(actor);
-      if (index === selectedEntity) {
-        ctx.strokeStyle = '#f4c77e';
-        ctx.lineWidth = Math.max(1,1.5 / scale);
-        ctx.strokeRect(actor.x-w/2-1,actor.y-h/2-1,w+2,h+2);
-      }
+    const actor=view.entities[selectedEntity];
+    if(actor){
+      const [w,h]=spriteSize(actor);
+      ctx.strokeStyle='#f4c77e';
+      ctx.lineWidth=Math.max(1,1.5/scale);
+      ctx.strokeRect(actor.x-w/2-1,actor.y-h/2-1,w+2,h+2);
     }
 
     if (!hover || (spriteTool && tool !== 'spawn') || tool === 'hand' || space) return;
@@ -212,18 +178,18 @@
   });
   $effect(()=>{
     background=null;
-    if(!backgroundUrl)return;
+    if(!backgroundUrl||workerSupported&&!renderFailed)return;
     let cancelled=false;
     const next=new Image();
     next.src=backgroundUrl;
-    next.decode().then(()=>{if(!cancelled)background=next;}).catch(()=>{});
+    next.decode().then(()=>{if(!cancelled){background=next;drawArtwork();}}).catch(()=>{});
     return ()=>{cancelled=true;};
   });
   function draw(){drawArtwork();drawOverlay();}
   function queueArtwork(){
     if(!artworkFrame)artworkFrame=requestAnimationFrame(()=>{
       artworkFrame=0;
-      if(!artwork||!canvas||!viewport||!mapStage)return;
+      if(!artwork||!canvas||!viewport||!mapStage||!active)return;
       const room=canvas.getBoundingClientRect(), port=viewport.getBoundingClientRect();
       const parent=mapStage.getBoundingClientRect(), dpr=window.devicePixelRatio||1;
       const pixel=value=>Math.round(value*dpr);
@@ -232,10 +198,10 @@
       const left=Math.max(x,pixel(portLeft)), top=Math.max(y,pixel(portTop));
       const w=Math.min(right,pixel(portLeft+viewport.clientWidth))-left;
       const h=Math.min(bottom,pixel(portTop+viewport.clientHeight))-top;
-      artwork.hidden=w<1||h<1;
+      artwork.hidden=w<1||h<1||(!frameBitmap&&workerSupported&&!renderFailed);
       if(artwork.hidden)return;
       positionPixels(artwork,parent,left,top,w,h,dpr);
-      paintPixels(artwork,canvas,w,h,[x-left,y-top,right-x,bottom-y]);
+      paintPixels(artwork,frameBitmap??canvas,w,h,[x-left,y-top,right-x,bottom-y]);
     });
   }
   function onScroll(){rememberCamera();queueArtwork();}
@@ -294,7 +260,10 @@
     cameraStore.write(lastCamera);
   }
   onDestroy(saveCamera);
-  onDestroy(()=>cancelAnimationFrame(artworkFrame));
+  onDestroy(()=>{
+    cancelAnimationFrame(artworkFrame);cancelAnimationFrame(renderFrame);
+    artworkWorker?.terminate();frameBitmap?.close();queuedFrame=null;
+  });
 
   function rememberCamera(leaving=false){
     if((!active&&!leaving)||!viewReady||previewOnly||!viewport?.clientWidth||!viewport.clientHeight||!canvas?.clientWidth||gesture?.growth)return;
@@ -921,7 +890,8 @@
   </div>
   </div>
   {/if}
-  <div class="map-stage" bind:this={mapStage}>
+  <div class="map-stage" bind:this={mapStage} aria-busy={artworkLoading}>
+  {#if artworkLoading}<div class="artwork-loading" role="status">Loading room…</div>{/if}
   <canvas class="pixel-art" aria-hidden="true" hidden bind:this={artwork}></canvas>
   <div class="viewport" role={previewOnly?'img':'application'} aria-label={previewOnly?'Preview of '+(room.title??roomId):'Room canvas'}
     bind:this={viewport} bind:clientWidth={viewportWidth} bind:clientHeight={viewportHeight}
@@ -1043,6 +1013,7 @@
   .placement-mode{flex:none;white-space:nowrap;}
   .placement-mode select{width:auto;}
   .tools button.selected,.view-tools button[aria-pressed=true]{background:#313244;border-color:#b4befe;color:#cba6f7;}
+  .artwork-loading{position:absolute;z-index:2;top:.75rem;left:.75rem;padding:.4rem .65rem;background:var(--well);border:1px solid var(--line);border-radius:4px;pointer-events:none}
   .map-stage{position:relative;flex:1 1 0;min-height:4rem;overflow:hidden;background:var(--well)}
   .viewport{position:relative;box-sizing:border-box;width:100%;height:100%;overflow:auto;overscroll-behavior:contain;touch-action:none;overflow-anchor:none;border-block:1px solid var(--line);}
   .canvas-space{display:grid;place-items:center;box-sizing:border-box;width:max-content;min-width:100%;min-height:100%;padding:16px;}
