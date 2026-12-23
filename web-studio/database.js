@@ -123,3 +123,28 @@ export async function recovery(id,name,method,bytes){
   else store.put({id,name,bytes});
   await completed;
 }
+
+// Atomically publish both the migrated copy and the source link. If the old
+// project changes in another tab while conversion runs, no copy is committed.
+export async function createMigration(source,project,files){
+  const db=await database();
+  const transaction=db.transaction(['projects','files'],'readwrite');
+  const completed=done(transaction);
+  const projects=transaction.objectStore('projects');
+  const request=projects.get(source.id);
+  let conflict=false;
+  request.onsuccess=()=>{
+    const current=request.result;
+    if(!current||current.revision!==source.revision||current.convertedTo!==source.convertedTo){
+      conflict=true;transaction.abort();return;
+    }
+    projects.add(project);
+    const store=transaction.objectStore('files');
+    for(const [name,bytes] of files)store.add({id:project.id,name,bytes});
+    projects.put({...current,convertedTo:project.id,convertedRevision:current.revision});
+  };
+  try{await completed;}catch(error){
+    if(conflict)throw Error('The V2 project changed during conversion. Open it again.');
+    throw error;
+  }
+}

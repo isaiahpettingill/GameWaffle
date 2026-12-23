@@ -100,7 +100,7 @@ compiler process. Developer command-line compilation still supports Node.
 The runtime on desktop remains Wasmtime and on Android remains Wasmi.
 The Android/Termux Studio package serves the browser editor from a small Python static server. It does not require Node.
 
-Convert V2 projects without overwriting them:
+Studio converts V2 projects when you open them. Desktop Studio makes a sibling `-v3.waffleproj` archive and opens it, leaving the original unchanged. Browser Studio upgrades imported archives and makes a separate V3 copy of older projects in browser storage. The previous browser project remains available as a backup. New projects use V3. You can also convert a project manually without overwriting it:
 
 ```sh
 npm run migrate:v3 -- old.waffleproj new.waffleproj

@@ -14,3 +14,5 @@ export async function compileJob({unit,modules,registry,owner,event}){
   if(!entry)throw Error('No executable V3 blocks for '+event);
   return encodeCbor({wasm:artifact.wasm,entry:entry.entry,states:entry.states,export:entry.export,debug:entry.debug,imports:artifact.manifest.imports});
 }
+
+export {upgradeProjectFiles,migrateArchive} from '../src/v3/migrate.mjs';

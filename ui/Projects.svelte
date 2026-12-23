@@ -44,9 +44,9 @@
     if(busy)return;
     busy=true;error='';pickerError='';createError='';
     try{
-      if(action==='open'){
-        const url=browserStudio?new URL('./p/'+values.path+'/',document.baseURI):new URL('./index.html',document.baseURI);
-        if(!browserStudio)url.searchParams.set('open',values.path);
+      if(action==='open'&&!browserStudio){
+        const url=new URL('./index.html',document.baseURI);
+        url.searchParams.set('open',values.path);
         window.location.assign(url);
         return;
       }
@@ -132,7 +132,7 @@
     try{
       if(browserStudio){
         await connectBrowserStudio();
-        recent=(await browserProjectApi('list')).map(({id,name})=>({path:id,name}));
+        recent=(await browserProjectApi('list')).map(({id,name,convertedFrom,convertedTo})=>({path:id,name:name+(convertedTo?' (V2 backup)':convertedFrom?' (V3)':'')}));
       }else{
         const data=await api('settings');
         parent=data.location;home=data.home;recent=data.recent;

@@ -74,6 +74,7 @@ impl Launcher {
                 lan,
             )?)
         } else if let Some(project) = option("--project")? {
+            let project=crate::migration::upgrade(&project)?;
             Some(EditorServer::start_with_lan(
                 &state.root,
                 &project,
@@ -329,7 +330,8 @@ impl State {
     }
 
     fn open(&mut self, path: PathBuf, name: String) -> Result<Value> {
-        let path = path.canonicalize()?;
+        let original=path.canonicalize()?;
+        let path=crate::migration::upgrade(&original)?;
         let url = match self.sessions.entry(path.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().url.clone(),
             std::collections::hash_map::Entry::Vacant(entry) => entry
@@ -348,7 +350,7 @@ impl State {
         {
             self.settings.folder = parent.to_owned();
         }
-        self.settings.recent.retain(|entry| entry.path != path);
+        self.settings.recent.retain(|entry| entry.path != path && entry.path != original);
         self.settings.recent.insert(0, Recent { path, name });
         self.settings.recent.truncate(20);
         self.save_settings()?;

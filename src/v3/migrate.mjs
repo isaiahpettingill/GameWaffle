@@ -1,3 +1,4 @@
+import {zipSync,unzipSync} from 'fflate';
 import {assemblyDocument,assemblyScriptPath,decodeScriptSource} from '../script-source.mjs';
 import {normalizeV3Routines} from './routines.mjs';
 import {withModuleClasses,validateCollections} from '../collections.mjs';
@@ -74,4 +75,41 @@ export async function convertV2(store){
   project.scriptRuntime='v3';
   files.set('project.json',new TextEncoder().encode(JSON.stringify(project,null,2)+'\n'));
   return files;
+}
+
+// Shared adapter for the browser project store, desktop WebView and build tools.
+export async function upgradeProjectFiles(entries){
+  const files=new Map(entries);
+  const decoder=new TextDecoder();
+  let bytes=0;
+  if(files.size>8192)throw Error('Project has too many files');
+  for(const [path,data] of files){
+    if(typeof path!=='string'||/[\\:\0]/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..'))throw Error('Invalid project path');
+    if(!(data instanceof Uint8Array))throw Error('Expected project file bytes');
+    if((bytes+=data.byteLength)>128*1024*1024)throw Error('Project exceeds 128 MiB');
+  }
+  const read=async(path,encoding)=>{
+    if(!files.has(path))throw Object.assign(Error('Missing project file '+path),{code:'ENOENT'});
+    return encoding?decoder.decode(files.get(path)):files.get(path);
+  };
+  const manifest=JSON.parse(await read('project.json','utf8'));
+  if(manifest.scriptRuntime==='v3')return {files:[...files],converted:false};
+  if(manifest.scriptRuntime!=null&&manifest.scriptRuntime!=='v2')throw Error('Unsupported scripting runtime: '+manifest.scriptRuntime);
+  const converted=await convertV2({list:async()=>[...files.keys()],read});
+  bytes=0;
+  if(converted.size>8192)throw Error('Converted project has too many files');
+  for(const data of converted.values())if((bytes+=data.byteLength)>128*1024*1024)throw Error('Converted project exceeds 128 MiB');
+  return {files:[...converted],converted:true};
+}
+
+export async function migrateArchive(bytes){
+  if(bytes.byteLength>128*1024*1024)throw Error('Project archive exceeds 128 MiB');
+  let total=0,count=0;
+  const entries=Object.entries(unzipSync(bytes,{filter:file=>{
+    if(file.name.endsWith('/'))return false;
+    if(++count>8192||(total+=file.originalSize)>128*1024*1024)throw Error('Project archive exceeds its limits');
+    return true;
+  }}));
+  const result=await upgradeProjectFiles(entries);
+  return zipSync(Object.fromEntries(result.files),{level:4});
 }

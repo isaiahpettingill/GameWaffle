@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf, time::{Duration,Instant}};
 use tauri::{WebviewUrl,WebviewWindowBuilder};
 use tiny_http::{Server,Response,Header,Method};
 
-pub fn run(input:PathBuf,output:PathBuf) {
+pub fn run(input:PathBuf,output:PathBuf,migration:bool) {
     let execute=||->Result<(),Box<dyn std::error::Error>>{
         let exe=std::env::current_exe()?;
         let installed=exe.parent().ok_or("Missing executable directory")?.join("web-built/site/v3-compiler.js");
@@ -16,11 +16,16 @@ pub fn run(input:PathBuf,output:PathBuf) {
         getrandom::fill(&mut random).map_err(|e|e.to_string())?;
         let token=random.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("");
         let base=format!("/{token}/");
-        let url=format!("http://{}{}",server.server_addr(),base).parse()?;
+        let port=server.server_addr().to_ip().ok_or("Missing compiler address")?.port();
+        let url=format!("http://127.0.0.1:{port}{base}").parse()?;
         let target=output.clone();
         std::thread::spawn(move ||{
             let html=r#"<!doctype html><meta charset="utf-8"><script type="module" src="run.js"></script>"#;
-            let js=r#"try {
+            let js=if migration {r#"try {
+              const {migrateArchive}=await import('./v3-compiler.js');
+              const bytes=new Uint8Array(await (await fetch('./jobs')).arrayBuffer());
+              await fetch('./result',{method:'POST',body:await migrateArchive(bytes)});
+            } catch(error){await fetch('./error',{method:'POST',body:String(error?.stack??error)});}"#} else {r#"try {
               const {compileJob}=await import('./v3-compiler.js');
               const jobs=await (await fetch('./jobs')).json(), result=Object.create(null);
               for(const [id,events] of Object.entries(jobs)){
@@ -28,7 +33,7 @@ pub fn run(input:PathBuf,output:PathBuf) {
                 for(const [event,job] of Object.entries(events))result[id][event]=Array.from(await compileJob(job));
               }
               await fetch('./result',{method:'POST',body:JSON.stringify(result)});
-            } catch(error){await fetch('./error',{method:'POST',body:String(error?.stack??error)});}"#;
+            } catch(error){await fetch('./error',{method:'POST',body:String(error?.stack??error)});}"#};
             let start=Instant::now();
             while start.elapsed()<Duration::from_secs(180){
                 let Ok(Some(mut req))=server.recv_timeout(Duration::from_secs(1)) else {continue};
@@ -36,7 +41,7 @@ pub fn run(input:PathBuf,output:PathBuf) {
                 if req.url()==base && req.method()==&Method::Get {
                     let _=req.respond(Response::from_string(html).with_header(Header::from_bytes("Content-Type","text/html").unwrap()));
                 } else if req.method()==&Method::Get && matches!(path.as_str(),"run.js"|"v3-compiler.js"|"jobs"){
-                    let (body,mime)=match path.as_str(){"run.js"=>(js.as_bytes().to_vec(),"text/javascript"),"v3-compiler.js"=>(compiler.clone(),"text/javascript"),_=>(jobs.clone(),"application/json")};
+                    let (body,mime)=match path.as_str(){"run.js"=>(js.as_bytes().to_vec(),"text/javascript"),"v3-compiler.js"=>(compiler.clone(),"text/javascript"),_=>(jobs.clone(),if migration{"application/octet-stream"}else{"application/json"})};
                     let _=req.respond(Response::from_data(body).with_header(Header::from_bytes("Content-Type",mime).unwrap()));
                 } else if req.method()==&Method::Post && matches!(path.as_str(),"result"|"error"){
                     let mut bytes=Vec::new();

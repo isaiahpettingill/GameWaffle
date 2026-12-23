@@ -2,6 +2,7 @@
 mod launcher;
 mod starter_project;
 mod v3_webview;
+mod migration;
 
 use std::path::PathBuf;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -49,9 +50,9 @@ fn main() {
         unsafe { std::env::set_var("GTK_USE_PORTAL", "1") };
     }
     let args:Vec<_>=std::env::args_os().skip(1).collect();
-    if args.first().is_some_and(|arg|arg=="--v3-compile"){
+    if args.first().is_some_and(|arg|arg=="--v3-compile"||arg=="--v3-migrate"){
         if args.len()!=3 {std::process::exit(2);}
-        v3_webview::run(PathBuf::from(&args[1]),PathBuf::from(&args[2]));
+        v3_webview::run(PathBuf::from(&args[1]),PathBuf::from(&args[2]),args[0]=="--v3-migrate");
         return;
     }
     // Set this before worker threads start. Standalone compiler CLIs may still use Node.

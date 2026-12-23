@@ -180,6 +180,7 @@ function parse(source,mode){
     }
     return !['(','.'].includes(tokens[i+1]?.s);
   }
+  let allowValueReturn=false;
   function body(){
     const rows=[];
     function branch(start){
@@ -259,7 +260,7 @@ function parse(source,mode){
       }else if(controlTransfers.includes(peek())){
         const op=id();
         if(peek()==='('&&tokens[i+1]?.s===')'){i+=2;}
-        if(op==='return'&&peek()!==undefined&&!['\n','}'].includes(peek()))row={op,value:expr()};
+        if(allowValueReturn&&op==='return'&&peek()!==undefined&&!['\n','}'].includes(peek()))row={op,value:expr()};
         else {if(peek()!==undefined&&!['\n','}'].includes(peek()))fail('Use '+op+' without a value');row={op};}
       }else if(peek()==='change' && scopes.includes(tokens[i+1]?.s) && tokens[i+2]?.s==='.'){
         i++;
@@ -401,7 +402,7 @@ function parse(source,mode){
       if(Object.hasOwn(routines,name))fail('Routine '+JSON.stringify(name)+' is already defined');
       const returnType=kind==='def'&&eat(':')?id():null;
       eol();let routine;
-      if(returnType)routine={...signature,returnType,body:body()};
+      if(returnType){allowValueReturn=true;routine={...signature,returnType,body:body()};allowValueReturn=false;}
       else if(kind==='def'){need('return');routine={...signature,result:expr()};eol();}
       else routine={...signature,body:body()};
       routines[name]=mark(routine,start);

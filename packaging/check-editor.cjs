@@ -887,8 +887,9 @@ const created=await (await setup.request.get(new URL('/api/project',setup.url())
 assert.equal(created.project.name,gameName);
 assert.equal(path.basename(created.path),'cafe-racer-red-blue');
 assert.equal(created.project.rooms.room.view,'top_down');
-assert.equal(created.project.gameScript,'scripts/game.ws');
-assert.match(await fs.readFile(path.join(created.path,'scripts','rooms','room.ws'),'utf8'),/on init/);
+assert.equal(created.project.scriptRuntime,'v3');
+assert.equal(created.project.gameScript,'scripts/game.as');
+assert.match(await fs.readFile(path.join(created.path,'scripts','rooms','room.as'),'utf8'),/on_init/);
 
 await setup.goto(launcher+'/?action=manager');
 await openButton.click();

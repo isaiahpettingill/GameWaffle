@@ -1,3 +1,4 @@
+import {upgradeProjectFiles} from './v3/migrate.mjs';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {mkdir,writeFile,readFile,readdir,stat,rename} from 'node:fs/promises';
@@ -84,7 +85,22 @@ export async function launch(port,open){
       }
       if(action==='open'){
         if(!isAbsolute(form.get('path')||''))throw Error('Select a project folder or file.');
-        project=resolve(form.get('path'));title=JSON.parse(await (await projectStore(project)).read('project.json','utf8')).name;
+        project=resolve(form.get('path'));
+        const store=await projectStore(project);
+        const manifest=JSON.parse(await store.read('project.json','utf8'));title=manifest.name;
+        if(manifest.scriptRuntime!=='v3'){
+          const files=await Promise.all((await store.list()).map(async file=>[file,await store.read(file)]));
+          const upgraded=await upgradeProjectFiles(files);
+          if(upgraded.converted){
+            const base=project.endsWith('.waffleproj')?project.slice(0,-'.waffleproj'.length):project;
+            const data=zipSync(Object.fromEntries(upgraded.files),{level:4});
+            for(let suffix=1;;suffix++){
+              const target=base+'-v3'+(suffix>1?'-'+suffix:'')+'.waffleproj';
+              try{await writeFile(target,data,{flag:'wx'});project=target;break;}
+              catch(error){if(error.code!=='EEXIST')throw error;}
+            }
+          }
+        }
       }else if(action==='new'){
         const name=form.get('name')?.trim();
         if(!name||name.length>80||/[\p{Cc}\p{Cs}]/u.test(name))throw Error('Enter a game name of up to 80 characters.');
@@ -92,7 +108,7 @@ export async function launch(port,open){
         if(!isAbsolute(destination)||!(await stat(destination)).isDirectory())throw Error('Select a project location.');
         title=name;
         const style=roomStyles.some(([id])=>id===form.get('view'))?form.get('view'):'platformer';
-        const files=Object.entries(starterProject(name,style)).map(([path,text])=>[path,Buffer.from(text)]);
+        const {files}=await upgradeProjectFiles(Object.entries(starterProject(name,style)).map(([path,text])=>[path,Buffer.from(text)]));
         const archive=form.get('storage')==='archive';
         const base=projectBasename(name);
         const occupied=new Set((await readdir(destination)).map(entry=>entry.toLowerCase()));

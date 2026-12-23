@@ -129,3 +129,17 @@ assert(!migrated.has('scripts/game.ws'));
 assert(oldFiles.has('scripts/game.ws'));
 assert.deepEqual(migrated.get('assets/keep.bin'),oldFiles.get('assets/keep.bin'));
 console.log('V2 project conversion, module promotion, assets and original preservation passed.');
+// Studio's migration protocol uses browser byte arrays, not Node Buffers.
+const {upgradeProjectFiles,migrateArchive}=await import('../src/v3/migrate.mjs');
+const {zipSync,unzipSync}=await import('fflate');
+const browserFiles=[...oldFiles].map(([path,bytes])=>[path,new Uint8Array(bytes)]);
+const upgrade=await upgradeProjectFiles(browserFiles);
+assert.equal(upgrade.converted,true);
+assert.equal((await upgradeProjectFiles(upgrade.files)).converted,false);
+assert.deepEqual(new Map(upgrade.files).get('assets/keep.bin'),new Uint8Array([1,2,3]));
+const convertedArchive=unzipSync(await migrateArchive(zipSync(Object.fromEntries(browserFiles))));
+assert.equal(JSON.parse(new TextDecoder().decode(convertedArchive['project.json'])).scriptRuntime,'v3');
+assert.equal(decodeScriptSource('scripts/game.as',convertedArchive['scripts/game.as']).events.init[0].value,42);
+assert(!Object.hasOwn(convertedArchive,'scripts/game.ws'));
+await assert.rejects(upgradeProjectFiles([['project.json',new TextEncoder().encode('{"scriptRuntime":"v4"}')]]),/Unsupported/);
+console.log('Studio browser byte conversion, archive IPC, idempotence and future version rejection passed.');

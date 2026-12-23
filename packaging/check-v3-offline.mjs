@@ -23,8 +23,8 @@ globalThis.WorkerGlobalScope=Object;
 globalThis.location=new URL('https://localhost/studio-sw.js');
 const process=globalThis.process;
 globalThis.process=undefined;
-let compileJob;
-try{({compileJob}=await import('../web-built/editor/v3-compiler.js'));}finally{globalThis.process=process;}
+let compileJob,upgradeProjectFiles;
+try{({compileJob,upgradeProjectFiles}=await import('../web-built/editor/v3-compiler.js'));}finally{globalThis.process=process;}
 async function run(work){
   for(let attempt=0;attempt<4;attempt++){
     let output,error;
@@ -56,3 +56,18 @@ const updated=Runtime.from_cartridge(newCart);
 assert.equal(decodeSave(updated.save_game()).globals.score,'42');
 updated.free();runtime.free();project.free();v3_clear();
 console.log('Offline browser Studio V3 open, compile, instance defaults, range and draft edit passed.');
+
+// Use the bundled migration path before handing a V2 project to the Rust editor.
+const legacyManifest={name:'Legacy upgrade',start:'room',tileSize:16,sprites:{},tiles:{},rooms:{room:{title:'Test',cols:16,rows:16,view:'top_down',entities:[],layers:[]}},gameScript:'scripts/game.ws'};
+const legacyFiles=[['project.json',new TextEncoder().encode(JSON.stringify(legacyManifest))],['scripts/game.ws',new TextEncoder().encode('on init\n  global.x = 42\nend\n')]];
+let upgraded;
+globalThis.process=undefined;
+try{upgraded=await upgradeProjectFiles(legacyFiles);}finally{globalThis.process=process;}
+assert(upgraded.converted);
+const converted=await run(()=>new BrowserProject(upgraded.files,'converted',new Uint8Array(32),0));
+const [convertedStatus,,convertedCart]=converted.request('GET','/game.waffle','{}',new Uint8Array());
+assert.equal(convertedStatus,200);
+const convertedRuntime=Runtime.from_cartridge(convertedCart);
+assert.equal(decodeSave(convertedRuntime.save_game()).globals.x,'42');
+convertedRuntime.free();converted.free();v3_clear();
+console.log('Bundled V2 migration opens and executes the converted project in browser Studio.');

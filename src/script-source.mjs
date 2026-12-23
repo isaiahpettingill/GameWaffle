@@ -14,6 +14,7 @@ export const legacyScriptPath=path=>path.replace(/\.ws$/,'.cbor');
 // Keep workspace positions out of the WaffleScript language and the cartridge.
 const assemblyLine=/^#@assemblyscript (.*)(?:\r?\n|$)/gm;
 const layoutLine=/^#@layout (.*)(?:\r?\n|$)/gm;
+const textOf=data=>typeof data==='string'?data:new TextDecoder().decode(data);
 
 // FNV-1a detects stale editor caches (not an authenticity/signature check).
 export function sourceFingerprint(source){
@@ -37,7 +38,7 @@ export function decodeScriptSource(path,data){
   try{
     if(path.endsWith('.as')){
       let cache,layout;
-      source=data.toString().replace(/^\/\/ @gw-(cache|layout) (.*)(?:\r?\n|$)/gm,(_,kind,value)=>{
+      source=textOf(data).replace(/^\/\/ @gw-(cache|layout) (.*)(?:\r?\n|$)/gm,(_,kind,value)=>{
         if(kind==='cache')cache=JSON.parse(value);else layout=JSON.parse(value);return '';
       });
       const unit=parseV3(source,{moduleName:moduleNameFor(path)});
@@ -48,13 +49,13 @@ export function decodeScriptSource(path,data){
     }
     if(path.endsWith('.ws')){
       let layout,v3Source;
-      source=data.toString().replace(assemblyLine,(_,value)=>{try{const text=JSON.parse(value);if(typeof text==='string'&&text.length<=256000)v3Source=text;}catch{}return '';}).replace(layoutLine,(_,value)=>{
+      source=textOf(data).replace(assemblyLine,(_,value)=>{try{const text=JSON.parse(value);if(typeof text==='string'&&text.length<=256000)v3Source=text;}catch{}return '';}).replace(layoutLine,(_,value)=>{
         try{layout=JSON.parse(value);}catch{}
         return '';
       });
       return {...parseScript(source),source,sourcePath:path,...(layout&&{layout}),...(v3Source!==undefined&&{v3Source})};
     }
-    const unit=path.endsWith('.json5')?JSON5.parse(data.toString()):decodeCbor(data);
+    const unit=path.endsWith('.json5')?JSON5.parse(textOf(data)):decodeCbor(data);
     if(!unit||typeof unit!=='object'||Array.isArray(unit))throw Error('Expected a script object');
     if(path.endsWith('.json5')){
       // Source text is an editor transport field, not part of the block tree.

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { build } from 'vite';
 import { roomStyles } from './room-styles.mjs';
 import { starterProject } from './starter-project.mjs';
+import { upgradeProjectFiles } from './v3/migrate.mjs';
 import { aotMarker, cartridgeMarker, playerTemplate } from './web-export.mjs';
 
 const options = { stdio: 'inherit' };
@@ -26,7 +27,11 @@ execFileSync('wasm-bindgen', ['--target','web','--out-dir','web-built/runtime','
   'runtime/target/wasm32-unknown-unknown/release/gamewaffle_runtime.wasm'], options);
 if (!process.argv.includes('--player-only')) {
   await build();
-  const starters=Object.fromEntries(roomStyles.map(([style])=>[style,starterProject('',style)]));
+  const starters=Object.fromEntries(await Promise.all(roomStyles.map(async ([style])=>{
+    const entries=Object.entries(starterProject('',style)).map(([path,text])=>[path,new TextEncoder().encode(text)]);
+    const {files}=await upgradeProjectFiles(entries);
+    return [style,Object.fromEntries(files.map(([path,bytes])=>[path,new TextDecoder().decode(bytes)]))];
+  })));
   await writeFile('web-built/site/starter-projects.json',JSON.stringify(starters));
   await cp('node_modules/blockly/media','web-built/site/blockly-media',{ recursive:true });
   // The same browser compiler runs in the desktop WebView and service worker.

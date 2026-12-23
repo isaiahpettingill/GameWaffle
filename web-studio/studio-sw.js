@@ -2,7 +2,7 @@ import init,{BrowserProject,read_project_archive,web_aot,v3_pending,v3_provide,v
 import * as storage from './database.js';
 // Module service workers cannot use dynamic import(). The compiler is a
 // separate bundle but must be a static dependency of the worker.
-import {compileJob} from './v3-compiler.js';
+import {compileJob,upgradeProjectFiles} from './v3-compiler.js';
 
 const scope=new URL(self.registration.scope);
 const maxUpload=128*1024*1024;
@@ -99,7 +99,7 @@ function send(project,method,path,query={},body=new Uint8Array()){
 async function library(request,url){
   if(request.method==='GET'){
     const entries=(await storage.projects()).sort((a,b)=>b.updated-a.updated);
-    return json(entries.map(({id,name,updated})=>({id,name,updated})));
+    return json(entries.map(({id,name,updated,convertedTo,convertedFrom})=>({id,name,updated,convertedTo,convertedFrom})));
   }
   if(request.method==='DELETE'){
     const id=url.searchParams.get('id');
@@ -111,6 +111,12 @@ async function library(request,url){
     return json({ok:true});
   }
   if(request.method!=='POST')return json({error:'Method not allowed.'},405);
+  if(url.searchParams.has('open')){
+    const id=url.searchParams.get('open');
+    if(!valid(id))throw Error('Choose a browser project.');
+    const upgraded=await serial(id,()=>ensureV3(id));
+    return json({url:urlFor('p/'+upgraded+'/').href});
+  }
   const id=crypto.randomUUID();
   const seed=crypto.getRandomValues(new Uint8Array(32));
   let files, name;
@@ -135,7 +141,8 @@ async function library(request,url){
     const text=new TextEncoder();
     files=Object.entries(starter).map(([file,value])=>[file,text.encode(value)]);
   }
-  await storage.create({id,name,seed,revision:0,updated:Date.now()},files);
+  const upgrade=await upgradeProjectFiles(files);
+  await storage.create({id,name,seed,revision:0,updated:Date.now()},upgrade.files);
   return json({url:urlFor('p/'+id+'/').href});
 }
 
@@ -154,6 +161,24 @@ function trimSessions(){
 function release(id){
   sessions.get(id)?.free();
   sessions.delete(id);
+}
+
+// Never replace the existing browser project. An explicit link makes opening
+// the same unchanged V2 project idempotent and keeps drafts on the original.
+async function ensureV3(id){
+  const manifest=await storage.manifest(id);
+  if(manifest.scriptRuntime==='v3')return id;
+  const {project,files}=await storage.load(id);
+  if(project.convertedTo&&project.convertedRevision===project.revision){
+    const copy=await storage.projects();
+    if(copy.some(p=>p.id===project.convertedTo))return project.convertedTo;
+  }
+  const upgrade=await upgradeProjectFiles(files);
+  if(!upgrade.converted)return id;
+  const target=crypto.randomUUID();
+  const seed=crypto.getRandomValues(new Uint8Array(32));
+  await storage.createMigration(project,{id:target,name:project.name,seed,revision:0,updated:Date.now(),convertedFrom:id},upgrade.files);
+  return target;
 }
 
 async function open(id){
@@ -238,7 +263,11 @@ async function dispatch(request,url,path,client){
     if(!valid(id))return json({error:'Choose a browser project.'},404);
     if(!tail)return Response.redirect(urlFor('p/'+id+'/'+url.search),302);
     if(tail==='/projects')return Response.redirect(urlFor('projects.html'+url.search),302);
-    if(tail==='/'||tail==='/index.html')return staticFile('studio.html');
+    if(tail==='/'||tail==='/index.html'){
+      const target=await serial(id,()=>ensureV3(id));
+      if(target!==id)return Response.redirect(urlFor('p/'+target+'/'+url.search),302);
+      return staticFile('studio.html');
+    }
     if(tail==='/player.html'||tail==='/gamewaffle-player.html'||/^\/(assets|blockly-media)\/[\w.-]+$/.test(tail)){
       return staticFile(tail.slice(1));
     }

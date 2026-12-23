@@ -26,6 +26,9 @@ export async function browserProjectApi(action,values={}){
   let init;
   if(action==='new'){
     init={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)};
+  }else if(action==='open'){
+    url.searchParams.set('open',values.path);
+    init={method:'POST'};
   }else if(action==='import'){
     url.searchParams.set('import','1');
     init={method:'POST',body:values.file};
