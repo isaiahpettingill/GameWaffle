@@ -149,7 +149,7 @@ pub struct Atlas {
     png: Vec<u8>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Sound {
     pub format: String,
     #[serde(with = "serde_bytes")]

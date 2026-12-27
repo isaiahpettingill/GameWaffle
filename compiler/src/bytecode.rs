@@ -260,7 +260,7 @@ impl Usage {
                 self.script_gravity |= op == "apply_gravity";
                 self.script_border |= matches!(op, "set_room_border" | "set_room_exit");
                 if op == "save_game" {
-                    self.command_abi = 45;
+                    self.command_abi = self.command_abi.max(45);
                 }
                 if op == "set_room_exit" {
                     self.command_abi = self.command_abi.max(if exit_mode(row) { 44 } else { 43 });
@@ -898,6 +898,9 @@ impl<'a> Emitter<'a> {
             let inferred = self.typed_arguments(name, args, params, target, depth, usize::MAX)?;
             self.usage.tile_sensing |= namespace == "tile";
             self.usage.math_sign |= name == "math.sign";
+            if name == "physics.edge_ahead" {
+                self.usage.command_abi = self.usage.command_abi.max(48);
+            }
             self.bytes(&[REPORTER, target, code]);
             for offset in 0..3 {
                 self.word(u16::from(if offset < params.len() {
@@ -1958,6 +1961,14 @@ mod tests {
 
         let invalid = parse_script("on tick\n global.a = math.sign(true)\nend").unwrap();
         assert!(compile_events(&invalid, false).is_err());
+    }
+
+    #[test]
+    fn edge_ahead_reporter_requires_runtime_48() {
+        let unit = parse_script("on tick\n local_bool.edge = physics.edge_ahead(entity.id, \"left\", 4)\nend").unwrap();
+        let compiled = compile_with_scope(&unit, &Map::new(), true, None).unwrap();
+        assert_eq!(compiled.usage.command_abi, 48);
+        assert!(compiled.events["tick"].code.windows(3).any(|op| op == [REPORTER, 0, 41]));
     }
 
     #[test]

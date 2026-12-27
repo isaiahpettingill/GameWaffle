@@ -1,6 +1,7 @@
 import {instanceNames} from './instances.mjs';
 import {decodeWireFrame} from './frame.mjs';
 import {prepareAssetUpload} from './asset-upload.mjs';
+import {mp3ToOpus} from './mp3-import.mjs';
 import {assetKinds} from './asset-types.mjs';
 import {openAsset} from './open-asset.mjs';
 import {compileShaderGraph} from './compile-shader-graph.mjs';
@@ -336,14 +337,16 @@ const server = createServer(async (req, res) => {
         const kind=url.searchParams.get('kind');
         const bitfont=kind==='font', background=kind==='background', cover=kind==='cover';
         const allowed=bitfont? /^[^\\/\x00-\x1f]+\.(yaff|ase|aseprite|png)$/i
-          : background||cover? /^[^\\/\x00-\x1f]+\.(ase|aseprite|png|jpe?g)$/i : /^[^\\/\x00-\x1f]+\.(png|ase|aseprite|wav|ogg|oga|opus|qoa|mid|midi|sf2)$/i;
+          : background||cover? /^[^\\/\x00-\x1f]+\.(ase|aseprite|png|jpe?g)$/i : /^[^\\/\x00-\x1f]+\.(png|ase|aseprite|wav|ogg|oga|opus|mp3|qoa|mid|midi|sf2)$/i;
         if(!allowed.test(name??''))throw Error(background||cover?'Select a PNG, JPEG, or Aseprite image':'Select an image or sound file');
         const chunks=[];let size=0;
         const midiAsset=/\.(mid|midi|sf2)$/i.test(name);
         const limit=/\.sf2$/i.test(name)?64:32;
         for await(const chunk of req){if((size+=chunk.length)>limit*1024*1024)throw Error(`File exceeds ${limit} MiB`);chunks.push(chunk);}
-        const group=bitfont?'fonts':background?'backgrounds':cover?'covers':/\.(wav|ogg|oga|opus|qoa|mid|midi|sf2)$/i.test(name)?'audio':kind==='tile'?'tiles':'sprites';
+        const group=bitfont?'fonts':background?'backgrounds':cover?'covers':/\.(wav|ogg|oga|opus|mp3|qoa|mid|midi|sf2)$/i.test(name)?'audio':kind==='tile'?'tiles':'sprites';
         let data=Buffer.concat(chunks),fontConfig;
+        const mp3=/\.mp3$/i.test(name), opus=mp3?await mp3ToOpus(data):null;
+        if(opus)data=opus;
         if(cover&&url.searchParams.get('preview')==='1'){
           const extension=extname(name).toLowerCase();
           return send(res,200,await previewRoomArt('assets/covers/preview'+extension,async()=>data),'image/png');
@@ -356,7 +359,7 @@ const server = createServer(async (req, res) => {
         const result=await change(async()=>{
           const files=new Map((await store.list('assets')).map(path=>[path.toLowerCase(),path]));
           const extension=extname(name);
-          const filename=bitfont||background||cover||midiAsset?projectBasename(name.slice(0,-extension.length))+extension.toLowerCase():name;
+          const filename=bitfont||background||cover||midiAsset||mp3?projectBasename(name.slice(0,-extension.length))+(opus?'.opus':extension.toLowerCase()):name;
           const base='assets/'+group+'/'+filename;
           if(bitfont)await inspectBitfont({...fontConfig,source:base},async()=>data);
           if(background||cover)await previewRoomArt(base,async()=>data);
@@ -452,7 +455,7 @@ const server = createServer(async (req, res) => {
           const entity=existing?room.entities?.[index]:placement;
           if(existing&&(!Number.isInteger(index)||index<0||!entity))throw Error('Choose a placed entity');
           if(!Object.hasOwn(project.sprites??{},entity.sprite))throw Error('Choose an entity type');
-          const {sprite,x,y}=entity;
+          const {sprite,x,y,animation}=entity;
           const name=existing?instanceNames(room.entities)[index]:placement.name;
           if(typeof name!=='string'||!name.trim())throw Error('Name the player instance');
           const {path:file,unit}=await readRoomScriptFile(id,room,store.read);
@@ -461,7 +464,7 @@ const server = createServer(async (req, res) => {
             {op:'instance_property',instance:name,name:'spawn_when_connected',value:slot!==0},
           ],row=>row.op==='instance_property'&&row.instance===name&&['player','spawn_when_connected'].includes(row.name));
           room.entities??=[];
-          if(!existing)room.entities.push({name,sprite,x,y});
+          if(!existing)room.entities.push({name,sprite,x,y,...(typeof animation==='string'&&animation?{animation}:{})});
           room.script=file;
           for(const key of roomSettingKeys)delete room[key];
           const files=[['project.json',JSON.stringify(project,null,2)+'\n'],

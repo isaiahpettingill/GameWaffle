@@ -4,12 +4,40 @@ Open **Code** and choose a script from the **Script file** menu. **Play room…*
 
 To trim or expand a room, drag the handle on any edge of the Room canvas. The boundary snaps to tiles and highlights the affected area before you release. You can also focus a handle and use the arrow keys to move it one tile at a time. Press Escape to cancel a drag, or use Undo after releasing to restore the previous room.
 
-Both views use one compiler. The cartridge contains register bytecode. Studio
-keeps comments with the text until you change the program in Blocks.
+Both views use one compiler. Text mode shows braces and names like `set_velocity`,
+`play_animation`, and `entity_real`. You can search the function list and drag an
+entry into the editor, or click to insert it at the cursor. The **Text resource…**
+button creates a localized resource and inserts its `text.key` reference at the cursor.
+The editor previews the insertion point, highlights bracket pairs and indentation,
+and shows types or signatures on hover. Lines starting with `#` are comments;
+consecutive comment lines immediately above a `def` or `proc` appear as its documentation.
+
+Double-click a backticked identifier to select it as one name. Use **Copy identifier**
+to copy the code spelling, or **Rename…** (F2) to update references in the current
+script. **Script actions → Use underscores in identifiers** normalizes script-local
+names, and **Format code** tidies indentation and blank lines without removing comments.
+Parenthesized expressions, argument lists, and bracketed values can span multiple
+lines. The formatter wraps them at 100 columns by default; change that under
+**Formatter settings…**. A long string, identifier, or comment may still exceed the limit.
+Clean scripts reload when changed on disk; a conflicting local draft isn't overwritten.
+
+```text
+on tick {
+  if pressed.right {
+    entity_real.speed += 1.0
+    set_velocity(entity_real.speed, entity.vy_real)
+    play_animation("walk")
+  }
+}
+```
+
+On disk, Studio still writes the `.ws` syntax shown in most examples below. You can
+also paste that syntax directly into Text mode. Studio keeps comments until you
+change the program in Blocks.
 
 In Blocks, choose **Script actions → Auto-format blocks** or right-click the canvas and choose **Clean up Blocks**. Both arrange stacks in two compact columns, starting with **On init** and the routines it directly calls. Blocks within a stack stay in order, and you can undo the layout in one step.
 
-Use the **+** on an **if** block to add **else if** or **else**. Use **−** on a branch to remove it and detach any blocks inside. In Text, write `if condition then` and `elif condition then`. The `then` keyword is optional. The chain runs the first matching branch. Put independent checks in separate `if` blocks to let both run on the same tick.
+Use the **+** on an **if** block to add **else if** or **else**. Use **−** on a branch to remove it and detach any blocks inside. In Text, write `if condition {` and `} elif condition {`. The chain runs the first matching branch. Put independent checks in separate `if` blocks to let both run on the same tick.
 
 Long loops yield automatically and resume from the same instruction. Use `wait_seconds(1.5)` or the **Wait seconds** block for timed sequences, and `wait(1)` to resume on the next tick. Fractional durations round up to the next simulation tick. Keep movement in `on tick` and use a separate event such as `on pressed.a` for a sequence that waits between actions.
 
@@ -624,6 +652,30 @@ end
 Use **Play animation once** for a clip that should stop on its last frame.
 The completion event also fires when a finite clip reaches the end of its
 configured repeats.
+
+## Pacing at ledges
+
+Use **Motion → Edge ahead?** to turn a platformer mob before it walks off a ledge.
+`physics.edge_ahead(entity.id, "facing", 4)` checks for support four room pixels
+past the leading edge of its collider. Choose `"left"` or `"right"` instead if
+its script tracks direction separately from `entity.facing`. The check is false
+while airborne and uses actual collision shapes, including pixel-shaped tiles.
+A drop greater than three pixels counts as an edge.
+
+```ruby
+on init
+  local.direction = 1
+end
+
+on tick
+  if local.direction > 0 and physics.edge_ahead(entity.id, "right", 4)
+    local.direction = -1
+  elif local.direction < 0 and physics.edge_ahead(entity.id, "left", 4)
+    local.direction = 1
+  end
+  velocity(local.direction * 30, entity.vy_real)
+end
+```
 
 ## Falling off the map
 

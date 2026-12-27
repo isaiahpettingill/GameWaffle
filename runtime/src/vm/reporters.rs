@@ -246,6 +246,7 @@ pub(super) fn evaluate(
             Value::Real(a) => i64::from(*a > 0.0) - i64::from(*a < 0.0),
             _ => return Err("Sign requires a number"),
         }),
+        41 => boolean(cx.runtime.edge_ahead(entity_id(a), text(b)?, c.float() as f32)),
         _ => unreachable!(),
     };
     m.registers[usize::from(dest)] = value;

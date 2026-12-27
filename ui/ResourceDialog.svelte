@@ -3,14 +3,15 @@
   import Modal from './Modal.svelte';
   import {resourceTextLimit,validResourceText,resourceLanguageName as nameOf} from '../src/resource-tables.mjs';
 
-  let {suggestedName='',entry,locale,onAdd,onEdit,onClose}=$props();
+  let {suggestedName='',entry,locale,folders=[],initialFolder='',onAdd,onEdit,onClose}=$props();
   let name=$state(untrack(()=>suggestedName.slice(0,64))),initialText=$state('');
   let language=$state(untrack(()=>locale||'en')),changes=$state({});
+  let folder=$state(untrack(()=>initialFolder));
   const languages=$derived(Object.keys(entry?.values??{}));
   const text=$derived(entry?changes[language]??entry.values[language]??'':initialText);
   const placeholder=$derived(entry&&language!==locale?changes[locale]??entry.values[locale]??'':'');
   const edited=$derived(Object.entries(changes).filter(([key,value])=>entry?.values[key]!==value));
-  const valid=$derived(entry?edited.length>0&&edited.every(([,value])=>validResourceText(value)):Boolean(name.trim())&&validResourceText(text));
+  const valid=$derived(entry?(edited.length>0||folder!==initialFolder)&&edited.every(([,value])=>validResourceText(value)):Boolean(name.trim())&&validResourceText(text));
 
   function update(value){
     if(entry)changes[language]=value;
@@ -19,8 +20,8 @@
   function save(event){
     event.preventDefault();
     if(!valid)return;
-    if(entry)onEdit(Object.fromEntries(edited));
-    else onAdd(name.trim(),text);
+    if(entry)onEdit(Object.fromEntries(edited),folder);
+    else onAdd(name.trim(),text,folder);
   }
 </script>
 
@@ -35,6 +36,12 @@
       {/if}
     {:else}
       <label>Resource name<input required maxlength="64" bind:value={name} placeholder="Greeting"></label>
+    {/if}
+    {#if folders.length}
+      <label>Folder<select aria-label="Folder" bind:value={folder}>
+        <option value="">No folder</option>
+        {#each folders.toSorted() as path (path)}<option value={path}>{path}</option>{/each}
+      </select></label>
     {/if}
     <label>{nameOf(language)} text<textarea rows="3" maxlength={resourceTextLimit} {placeholder} value={text}
       oninput={event=>update(event.currentTarget.value)}></textarea></label>

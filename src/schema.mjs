@@ -369,4 +369,5 @@ export const reporters={
   'math.random_normal':['operators','Normal random number with mean %1 and spread (σ) %2','real',[['real',0],['real',1]]],
   'math.random_normal_integer':['operators','Normal random integer with mean %1 and spread (σ) %2','integer',[['real',0],['real',1]]],
   'math.sign':['operators','Sign of %1','integer',[['numeric',-5]]],
+  'physics.edge_ahead':['motion','Edge ahead of %1 to %2 within %3 px?','boolean',[target,[['facing','left','right'],'facing'],['real',4]]],
 };

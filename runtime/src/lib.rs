@@ -2050,12 +2050,27 @@ impl Runtime {
         self.move_bullets(actions);
         self.contacts.previous.clear();
         let top_down = self.game.rooms[&self.room].is_top_down();
+        let mut stepping = [None; 4];
         for (_, actor) in self.actors.range(self.first_physics_actor..) {
             if actor.active()
                 && matches!(actor.physics.mode, Mode::Dynamic | Mode::Kinematic)
                 && let Some(body) = actor.body
             {
                 let drop = !top_down && actor.player.is_some_and(|slot| self.inputs[slot].down);
+                if !top_down && !drop && actor.physics.mode == Mode::Dynamic && actor.physics.fixed
+                    && let Some(slot) = actor.player
+                {
+                    let input = self.inputs[slot];
+                    let direction = f32::from(input.right) - f32::from(input.left);
+                    let rigid = self.world.body(body);
+                    let velocity = rigid.linvel();
+                    if direction != 0. && velocity.y >= -0.1
+                        && (velocity.x * direction > 0. || rigid.user_force().x * direction > 0.)
+                        && self.grounded(actor.id)
+                    {
+                        stepping[slot] = Some((actor.id, body, direction, velocity.x));
+                    }
+                }
                 self.world.track_contact(
                     body,
                     actor.id,
@@ -2067,6 +2082,20 @@ impl Runtime {
         }
         self.world.step(&mut self.contacts);
         let room = &self.game.rooms[&self.room];
+        for (id, body, direction, speed) in stepping.into_iter().flatten() {
+            let actor = &self.actors[&id];
+            let solid = |other| self.actors.get(&other).is_some_and(|other| other.id != id
+                && other.active() && other.active_solid() && other.physics.mode != Mode::OneWay
+                && physics::allows(&actor.physics, &other.physics));
+            let terrain = |other| solid(other) && self.actors[&other].physics.mode == Mode::Static;
+            if let Some(at) = self.world.stair_step(body, direction, (room.size / 2.).min(actor.height / 2.), solid, terrain) {
+                let rigid = self.world.body(body);
+                let angle = rigid.rotation().angle();
+                let forward = (rigid.linvel().x * direction).max(speed * direction);
+                self.world.transform(body, at, angle);
+                self.world.body_mut(body).set_linvel(Vec2::new(forward * direction, 0.), true);
+            }
+        }
         let height = room.height;
         let down_exit = Self::active_exit(room, &self.room_settings, "down").filter(|exit| {
             (exit.cross_through || exit.seam_span.is_some() || exit.adjacent && room.seams.contains_key("down"))
@@ -3026,6 +3055,32 @@ impl Runtime {
                 })
             },
         )
+    }
+
+    fn edge_ahead(&self, id: u32, side: &str, distance: f32) -> bool {
+        let Some(actor) = self.actors.get(&id).filter(|actor| actor.active() && actor.body.is_some()) else {
+            return false;
+        };
+        let room = &self.game.rooms[&self.room];
+        if room.is_top_down() || !distance.is_finite() || !self.grounded(id) {
+            return false;
+        }
+        let direction = match side {
+            "left" => -1.,
+            "right" => 1.,
+            "facing" => actor.facing.signum(),
+            _ => return false,
+        };
+        let [left, _, right, bottom] = actor.collider_bounds;
+        let lead = if direction < 0. { left } else { right };
+        let probe = actor.p + Vec2::new(lead + direction * distance.clamp(0.5, 64.), bottom);
+        let step_rise = (room.size / 2.).min(actor.height / 2.);
+        !self.world.floor_ahead(probe, step_rise, |other| {
+            self.actors.get(&other).is_some_and(|other| {
+                other.id != id && other.active() && other.active_solid()
+                    && physics::allows(&actor.physics, &other.physics)
+            })
+        })
     }
 
     fn hittable(&self, owner: &Actor, target: &Actor) -> bool {

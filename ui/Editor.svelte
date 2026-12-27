@@ -25,6 +25,7 @@
   }
   import Localization from './Localization.svelte';
   import ResourceDialog from './ResourceDialog.svelte';
+  import ResourcePicker from './ResourcePicker.svelte';
   import {resourceTables} from '../src/resource-tables.mjs';
   import EntityTags from './EntityTags.svelte';
   let bitfontsPanel=$state();
@@ -42,6 +43,8 @@
   import {growSeamNeighbors} from '../src/room-geometry.mjs';
   import {updateRoomExit} from '../src/room-exits.mjs';
   import RoomMap from './RoomMap.svelte';
+  import World from './World.svelte';
+  import ScriptPanel from './ScriptPanel.svelte';
   import RoomGeneration from './RoomGeneration.svelte';
   import EncounterTables from './EncounterTables.svelte';
   import {roomStyles,starterRoom} from '../src/room-styles.mjs';
@@ -57,7 +60,19 @@
   const colliderTarget=$derived(editingColliders && project?.[editingColliders.kind]?.[editingColliders.id]);
   const tileSets=$derived(groupTiles(project?.tiles??{}));
   let tileArt=$state.raw({}), spriteArt=$state.raw({}), previewModes=$state.raw({}), authoredVariants=$state.raw({});
-  let spriteSizes=$state.raw({});
+  const spriteAnimations=$derived(Object.fromEntries(Object.entries(project?.sprites??{}).map(([id,sprite])=>{
+    const info=art[sprite.source];
+    const frames=Object.fromEntries(['default',...(info?.tags??[])].map(name=>{
+      const frame=info?.tagFrames?.[name]?.[0]??0;
+      return [name,'./api/room-art?path='+encodeURIComponent(sprite.source)+'&frame='+frame+'&revision='+(info?.revision??'')];
+    }));
+    return [id,frames];
+  })));
+  let compiledSpriteSizes=$state.raw({});
+  const spriteSizes=$derived(Object.fromEntries(Object.entries(project?.sprites??{}).map(([id,sprite])=>{
+    const info=art[sprite.source], fallback=project.tileSize??24;
+    return [id,compiledSpriteSizes[id]??[sprite.width??info?.width??fallback,sprite.height??info?.height??fallback]];
+  })));
   let historyVersion=$state(0), selectedEntity=$state(-1), roomPanel=$state('layers');
   let hiddenLayers=$state.raw(new Set());
   let scriptPanel=$state(),assetLibrary=$state(),projectTimer,projectWrite;
@@ -81,9 +96,9 @@
   let sprite=$derived(project?.sprites?.[spriteId]), tile=$derived(project?.tiles?.[tileId]);
   let artFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png)$/i.test(file)));
   let backgroundFiles=$derived(assets.filter(file=>/\.(ase|aseprite|png|jpe?g)$/i.test(file)&&!art[file]?.error));
-  let nameDialog=$state.raw(null),newName=$state(''),resourceDialog=$state.raw(null);
+  let nameDialog=$state.raw(null),newName=$state(''),resourceDialog=$state.raw(null),resourcePicker=$state.raw(null);
   let nameError=$state(''),creatingName=$state(false);
-  let scriptPanelModule=$state.raw(null),mobilePane=$state('Editor'),sidebarSelection=$state(null);
+  let codeOpened=$state(false),mobilePane=$state('Editor'),sidebarSelection=$state(null);
   const tabs=[['world','World'],['room','Room'],['actors','Entities'],['blocks','Code'],['assets','Assets'],['shaders','Shaders'],['resources','Resources'],['game','Game']];
 
   const historyStatus=$derived.by(()=>{
@@ -101,6 +116,8 @@
   const localization=$derived(resourceTables(project?.localization,gameScript?.declarations?.resources));
   const textEntries=$derived(localization.tables[localization.locale]??{});
   const textKeys=$derived(Object.keys(textEntries).sort());
+  const resourceFolders=$derived(project?.resourceFolders??[]);
+  const resourcePlacement=$derived(project?.resourcePlacement??{});
   const gameControls=$derived(gameScript?.declarations?.controls??project?.controls??{});
   const gameMenus=$derived(gameScript?.declarations?.menus??project?.menus??{});
   const entityTagLabels=$derived({
@@ -125,9 +142,7 @@
   const gameEvents=$derived({...project?.events,...gameScript?.declarations?.events});
   const blockReferences=$derived({
     pixelUnits:project?.physicsUnits==='pixels',
-    createResource:openResourceDialog,
-    editResource:openResourceEdit,
-    resourceText:textEntries,
+    openResourcePicker,openNewTextResource:select=>openResourceDialog('',select),
     names:[...new Set(Object.values(project?.rooms??{}).flatMap(room=>instanceNames(room.entities??[])))].sort(),
     componentsLabels:entityTagLabels,
     spritesLabels:Object.fromEntries(Object.entries(project?.sprites??{}).map(([id,sprite])=>[id,sprite.title??id])),
@@ -163,33 +178,53 @@
     nameError='';
     nameDialog={kind,register,select,rename};
   }
-  function openResourceDialog(suggestedName='',select){
-    resourceDialog={suggestedName,select};
+  function openResourcePicker(selected,select){
+    resourcePicker={selected,select};
+  }
+  function openResourceDialog(suggestedName='',select,folder=''){
+    resourceDialog={suggestedName,select,folder};
   }
   function openResourceEdit(key){
+    resourcePicker=null;
     if(!Object.hasOwn(textEntries,key))return;
     const values=Object.fromEntries(Object.entries(localization.tables).map(([locale,table])=>[locale,
       Object.hasOwn(table,key)?table[key]:undefined]));
-    resourceDialog={entry:{key,values}};
+    resourceDialog={entry:{key,values},folder:resourcePlacement[key]??''};
   }
-  async function addTextResource(name,text){
+  function createResourceFolder(parent,name){
+    const path=folderPath(parent,name,resourceFolders);
+    project.resourceFolders=[...resourceFolders,path];
+    mark('new resource folder');
+    return path;
+  }
+  function placeResource(key,folder){
+    if((resourcePlacement[key]??'')===folder)return;
+    const placements={...resourcePlacement};
+    if(folder)placements[key]=folder;else delete placements[key];
+    if(Object.keys(placements).length)project.resourcePlacement=placements;else delete project.resourcePlacement;
+  }
+  async function addTextResource(name,text,folder){
     const locale=localization.locale||'en';
     const key=resourceName(name,'text',[textEntries]);
     const tables=project.localization?.tables;
     project.localization={locale,tables:{...tables,[locale]:{...tables?.[locale],[key]:text}}};
+    placeResource(key,folder);
     mark('resource '+key);
     const {select}=resourceDialog;
     resourceDialog=null;
     await tick();
     select?.(key);
   }
-  function editTextResource(changes){
+  function editTextResource(changes,folder){
     const {key}=resourceDialog.entry;
-    const locale=localization.locale;
-    const tables={...project.localization?.tables};
-    tables[locale]??={};
-    for(const [language,text] of Object.entries(changes))tables[language]={...tables[language],[key]:text};
-    project.localization={locale,tables};
+    if(Object.keys(changes).length){
+      const locale=localization.locale;
+      const tables={...project.localization?.tables};
+      tables[locale]??={};
+      for(const [language,text] of Object.entries(changes))tables[language]={...tables[language],[key]:text};
+      project.localization={locale,tables};
+    }
+    placeResource(key,folder);
     mark('edit resource '+key);
     resourceDialog=null;
   }
@@ -306,10 +341,18 @@
     openTab('blocks');
     return true;
   }
-  let previewVersion=0;
-  async function updatePreviews(key, pending) {
+  let previewVersion=0, previewLoad;
+  function updatePreviews(key,pending){
+    if(key&&previewLoad?.key===key)return previewLoad.task;
+    const task=loadPreviews(key,pending), load={key,task};
+    previewLoad=load;
+    const clear=()=>{if(previewLoad===load)previewLoad=null;};
+    void task.then(clear,clear);
+    return task;
+  }
+  async function loadPreviews(key, pending) {
     const version=++previewVersion;
-    const response=await (pending??fetch('./api/thumbnails',{cache:'no-store'}));
+    const response=(await pending)??await fetch('./api/thumbnails',{cache:'no-store'});
     if(!response.ok)throw Error('Could not open project preview');
     const next=decodeCbor(new Uint8Array(await response.arrayBuffer()));
     let tiles=next.tilePreviews??{};
@@ -351,7 +394,7 @@
     if(JSON.stringify(previewModes)!==JSON.stringify(nextModes))previewModes=nextModes;
     if(JSON.stringify(authoredVariants)!==JSON.stringify(nextCounts))authoredVariants=nextCounts;
     if(JSON.stringify(spriteArt)!==JSON.stringify(nextSprites))spriteArt=nextSprites;
-    if(JSON.stringify(spriteSizes)!==JSON.stringify(next.spriteSizes??{}))spriteSizes=next.spriteSizes??{};
+    if(JSON.stringify(compiledSpriteSizes)!==JSON.stringify(next.spriteSizes??{}))compiledSpriteSizes=next.spriteSizes??{};
     coverPreview=nextCover;
     await tick();
     for(const url of retired)URL.revokeObjectURL(url);
@@ -392,8 +435,9 @@
       detailsLoaded=true;
       if(wasBuilding&&!building&&dirty)projectTimer=setTimeout(saveProject,800);
       if(!recovery)importNewTags();
-      if(details.previewKey)await updatePreviews(details.previewKey,details.previewKey===value.previewKey?await previews:null);
       status=building?'Building playtest…':dirty?'Unsaved project':'Ready';
+      if(details.previewKey)updatePreviews(details.previewKey,details.previewKey===value.previewKey?previews:null)
+        .catch(err=>{sourceError=err.message;});
       refreshModules().catch(err=>{error='Modules: '+err.message;});
     }catch(err){
       error=err.message;
@@ -418,12 +462,14 @@
   async function checkAssets(){
     if(!project||!detailsLoaded||busy||checking)return;
     checking=true;
+    void scriptPanel?.refreshFromDisk();
     try{
       const state=await request('./api/status');
       sourceError=state.sourceError;
       assetWarnings=state.assetWarnings??[];
       const wasBuilding=building;
       building=Boolean(state.building);
+      if(!wasBuilding&&building)status='Building playtest…';
       if(wasBuilding&&!building){
         status=sourceError?'Playtest build failed':dirty?'Unsaved project':'Ready';
         if(dirty)projectTimer=setTimeout(saveProject,800);
@@ -763,7 +809,7 @@
   }
   function openTab(id){
     if(id!=='blocks')stopInlinePlaytest();
-    else scriptPanelModule??=import('./ScriptPanel.svelte');
+    else codeOpened=true;
     mobilePane='Editor';
 
     if(id==='actors')assetKind='sprite';
@@ -1216,12 +1262,16 @@
     status=message;
     return result;
   }
-  function createAssetFolder(parent,name,record=true){
+  function folderPath(parent,name,folders){
     name=name.trim();
     if(!name||name==='.'||name==='..'||/[\\/\x00-\x1f\x7f]/.test(name))throw Error('Enter a folder name without slashes');
     const path=parent?parent+'/'+name:name;
-    const folders=project.assetFolders??[];
     if(folders.some(folder=>folder.toLowerCase()===path.toLowerCase()))throw Error('A folder with that name already exists');
+    return path;
+  }
+  function createAssetFolder(parent,name,record=true){
+    const folders=project.assetFolders??[];
+    const path=folderPath(parent,name,folders);
     project.assetFolders=[...folders,path];
     if(record)mark('new folder');
     return path;
@@ -1439,8 +1489,15 @@
     </form>
   </Modal>
 {/if}
+{#if resourcePicker}
+  <ResourcePicker entries={textEntries} selected={resourcePicker.selected} folders={resourceFolders} placements={resourcePlacement}
+    onChoose={key=>{const {select}=resourcePicker;resourcePicker=null;select(key);}}
+    onAdd={(query,folder)=>{const {select}=resourcePicker;resourcePicker=null;openResourceDialog(query,select,folder);}}
+    onEdit={openResourceEdit} onCreateFolder={createResourceFolder} onClose={()=>resourcePicker=null}/>
+{/if}
 {#if resourceDialog}
   <ResourceDialog suggestedName={resourceDialog.suggestedName} entry={resourceDialog.entry} locale={localization.locale}
+    folders={resourceFolders} initialFolder={resourceDialog.folder}
     onAdd={addTextResource} onEdit={editTextResource} onClose={()=>resourceDialog=null}/>
 {/if}
 {#if nameDialog}
@@ -1564,7 +1621,7 @@
         {#if room}
         {#key roomId}
           <RoomMap {room} {roomId} {projectPath} size={project.tileSize??24} tiles={project.tiles??{}} sprites={project.sprites??{}}
-            {tileArt} {spriteArt} {spriteSizes} {previewModes} {authoredVariants} {previewImage} backgroundColor={roomAuthoring[roomId]?.background??room?.background??(project.displayMode==='pixel'&&(project.colorProfile??'black-white')==='black-white'?'#ffffff':'#101a23')} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
+            {tileArt} {spriteArt} {spriteSizes} {spriteAnimations} {previewModes} {authoredVariants} {previewImage} backgroundColor={roomAuthoring[roomId]?.background??room?.background??(project.displayMode==='pixel'&&(project.colorProfile??'black-white')==='black-white'?'#ffffff':'#101a23')} backgroundUrl={roomBackground?'./api/room-art?path='+encodeURIComponent(roomBackground)+'&revision='+(art[roomBackground]?.revision??''):undefined} {layerIndex} bind:selectedEntity bind:tileId bind:spriteId={placementSprite} bind:tool={mapTool} authoring={roomAuthoring[roomId]} {busy}
             active={tab==='room'} {hiddenLayers} onEdit={replaceRoom} onPlacePlayer={placeRoomPlayer}
             onLayer={chooseLayer} onSprites={inspect=>{roomPanel='instances';if(inspect)mobilePane='Settings';}} onAssets={openTiles}
             onColliders={tile&&art[tile.source]?.width?()=>editingColliders={kind:'tiles',id:tileId}:undefined}
@@ -1572,15 +1629,12 @@
         {/key}
         {/if}
         </section>
-        {#if scriptPanelModule}
+        {#if codeOpened}
         <section tabindex="-1" class="code-pane" hidden={tab!=='blocks'} aria-label={codeModule?'Module code':gameCode?'Game code':activeTileCode?'Tile code':activeRoomCode?'Room code':'Entity code'}>
           <div class="code-actions row">
             <button type="button" disabled={busy||launchingPlaytest||!room} onclick={startInlinePlaytest}><Play size={15}/>Play room…</button>
           </div>
         {#if codeModule||gameCode||activeTileCode||activeRoomCode||codeSpriteId}
-          {#await scriptPanelModule}
-            <p class="empty card" role="status">Loading code editor…</p>
-          {:then {default: ScriptPanel}}
           {#key (codeModule?'module:'+codeModule:gameCode?'game':activeTileCode?'tile:'+codeTile:activeRoomCode?'room:'+codeRoomId:'entity:'+codeSpriteId)+':'+scriptVersion}<ScriptPanel bind:this={scriptPanel} isRoom={!codeModule&&activeRoomCode} isGame={!codeModule&&gameCode} isTile={!codeModule&&activeTileCode}
             title={gameCode?'Game script':activeTileCode?(tileScripts.find(tile=>tile.id===codeTile)?.title??codeTile):activeRoomCode?(codeRoom.title??codeRoomId)+' · Room script':codeSprite?.title??codeSpriteId}
             {roomScripts} {entityScripts} {tileScripts} {modules} moduleName={codeModule} onNewModule={newModule} tilePreview={!codeModule&&activeTileCode?tileArt[codeTile]?.[0]:undefined} onSelectFile={selectScriptFile} bind:mode={scriptMode}
@@ -1593,20 +1647,15 @@
               }
               updateDirty('movement settings for '+(codeSprite.title??codeSpriteId));
             }} sprite={gameCode?'game':activeTileCode?codeTile:activeRoomCode?codeRoomId:codeSpriteId} sprites={Object.keys(project.sprites??{})} animations={[...new Set(['default',...(art[codeSprite?.source]?.tags??[])])]} items={Object.keys(project.items??{})} {textKeys} localization={project.localization} menus={Object.keys(gameMenus)} references={activeRoomCode?{...blockReferences,names:instanceNames(codeRoom.entities??[]),layerNames:(codeRoom.layers??[]).map(layer=>layer.name).filter(Boolean)}:blockReferences} actions={[...buttons,...Object.keys(gameControls)]} bind:dirty={scriptDirty} bind:status={scriptStatus} onSave={saveScript} />{/key}
-          {:catch}
-            <p class="empty card" role="alert">Could not load the code editor. Reopen the project to try again.</p>
-          {/await}
         {:else}<p class="empty card">Create an entity to edit its script.</p>{/if}
         </section>
         {/if}
       </div>
       {#if !authoringView}<section class="aux-pane" aria-label="Project tools">
       {#if tab==='world' && room}
-        {#await import('./World.svelte') then {default: World}}
-          <World rooms={project.rooms} authoring={roomAuthoring} start={project.start} {roomId}
-            {tileArt} {authoredVariants} {previewImage} flags={Object.keys(gameFlags)}
-            onSelect={id=>selectRoom(id,'world')} onScript={openRoomScript} onMove={moveWorldRoom} onExit={writeWorldExit}/>
-        {/await}
+        <World rooms={project.rooms} authoring={roomAuthoring} start={project.start} {roomId}
+          {tileArt} {authoredVariants} {previewImage} flags={Object.keys(gameFlags)}
+          onSelect={id=>selectRoom(id,'world')} onScript={openRoomScript} onMove={moveWorldRoom} onExit={writeWorldExit}/>
       {:else if tab==='game'}
         <section class="card asseteditor" aria-label="Game settings">
           <div class="row heading"><h2>Game</h2><button type="button" onclick={openGameScript}><Blocks size={15}/>Open game script</button></div>
@@ -1666,7 +1715,8 @@
         </section>
       {:else if tab==='resources'}
         <Localization value={project.localization} resources={gameScript?.declarations?.resources}
-          onChange={value=>set(project,'localization',value)} onAdd={select=>openResourceDialog('',select)} onGameScript={openGameScript}/>
+          folders={resourceFolders} placements={resourcePlacement} onCreateFolder={createResourceFolder} onEdit={openResourceEdit}
+          onChange={value=>set(project,'localization',value)} onAdd={(select,folder)=>openResourceDialog('',select,folder)} onGameScript={openGameScript}/>
       {:else if tab==='shaders'}
         {#await import('./ShaderWorkspace.svelte') then {default: ShaderWorkspace}}
           <ShaderWorkspace {project} files={assets} {shaderDefinitions} room={roomId} target={shaderTarget} drafts={shaderDrafts}
@@ -1813,9 +1863,16 @@
                 </select></label>
               {:else if room.generation}<p class="muted">Create an encounter table in Game to randomize this placement.</p>{/if}
             {/if}
+            {#if Object.keys(spriteAnimations[actor.sprite]??{}).length>1}
+              <label class="stack">Initial animation <select aria-label="Placed entity animation" value={actor.animation??''} disabled={busy}
+                onchange={event=>changeActor('animation',event.currentTarget.value||undefined)}>
+                <option value="">Entity default</option>
+                {#each Object.keys(spriteAnimations[actor.sprite]) as clip (clip)}<option value={clip}>{clip}</option>{/each}
+              </select></label>
+            {/if}
             <div class="pair">
-              <label class="stack">X position <input type="number" min="0" value={actor.x} onchange={e=>changeActor('x',e.currentTarget.valueAsNumber)}></label>
-              <label class="stack">Y position <input type="number" min="0" value={actor.y} onchange={e=>changeActor('y',e.currentTarget.valueAsNumber)}></label>
+              <label class="stack">X position <input type="number" min="0" step="any" value={actor.x} onchange={e=>changeActor('x',e.currentTarget.valueAsNumber)}></label>
+              <label class="stack">Y position <input type="number" min="0" step="any" value={actor.y} onchange={e=>changeActor('y',e.currentTarget.valueAsNumber)}></label>
             </div>
             {#key actor.name}
               <EntityTags tags={entityTagLabels} selected={actor.components??[]} inherited={definition?.components??[]}

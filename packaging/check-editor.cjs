@@ -562,23 +562,24 @@ for(const width of [1280,800,390,320]){
       [longResource]:'First line\nThe lighthouse keeper',
     };
     const resourceDeclarations=Object.entries(legacyResources).map(([key,value])=>`resource ${key} = ${JSON.stringify(value)}\n`).join('');
-    await resourceSource.fill(resourceDeclarations+baseGame.replace(/(^on game startup\n[\s\S]*?)(^end$)/m,
-      '$1  global_string.start_prompt = R["greeting"]\n$2'));
+    await resourceSource.fill(resourceDeclarations+baseGame.replace(/^on game startup \{\n/m,
+      '$&  game_string.start_prompt = R["greeting"]\n'));
     const getGameScript=async()=> (await(await page.request.get(url+'/api/game-script')).json());
     const promptReference=async()=> (await getGameScript()).events.game_startup.find(row=>row.name==='start_prompt')?.value?.text;
     await until('Resource reference',async()=>await promptReference()==='greeting',page);
     await gameCode.getByRole('button',{name:'Blocks',exact:true}).click();
     await gameCode.getByRole('button',{name:'Fit blocks',exact:true}).click();
     const resourceChip=gameCode.locator('.blocklyBlockCanvas .waffle_localized .blocklyDropdownText');
-    const resourcePicker=page.locator('.block-field-picker:visible');
+    const resourcePicker=page.getByRole('dialog',{name:'Choose resource'});
     await resourceChip.filter({hasText:'greeting'}).click();
-    assert.ok(await resourcePicker.locator('.block-field-options').evaluate(list=>list.scrollHeight>list.clientHeight));
+    await resourcePicker.getByRole('button',{name:'Next resources'}).click();
+    await resourcePicker.getByRole('button',{name:'Previous resources'}).waitFor();
     const pickerBounds=await resourcePicker.boundingBox();
     assert.ok(pickerBounds.y>=0&&pickerBounds.y+pickerBounds.height<=page.viewportSize().height);
     await resourcePicker.getByRole('searchbox').fill('last title LIGHTHOUSE');
     const longOption=resourcePicker.getByRole('button',{name:longResource,exact:true});
     assert.equal(await longOption.locator('small').textContent(),'First line The lighthouse keeper');
-    assert.ok(await longOption.locator('span').evaluate(key=>key.scrollWidth>key.clientWidth&&getComputedStyle(key).whiteSpace==='nowrap'));
+    assert.equal(await longOption.locator('span').evaluate(key=>getComputedStyle(key).textOverflow),'ellipsis');
     await resourcePicker.getByRole('searchbox').fill('Start prompt');
     await resourcePicker.getByRole('button',{name:'+ Add resource…',exact:true}).click();
     assert.equal(await addText.getByLabel('Resource name').inputValue(),'Start prompt');
@@ -1216,7 +1217,7 @@ await until('Default font color saves from Game settings',async()=> (await readP
 await authoring.getByRole('button',{name:'Open game script'}).click();
 await authoring.getByRole('button',{name:'Text',exact:true}).click();
 const fontSource=authoring.getByLabel('WaffleScript source');
-await fontSource.fill((await fontSource.innerText()).replace('init_properties','init_properties\n    property default_font = "tagged"\n    set_text_color("#295283")'));
+await fontSource.fill((await fontSource.innerText()).replace('init_properties {','init_properties {\n    property default_font = "tagged"\n    set_text_color("#295283")'));
 await until('Scripted default bitfont',async()=>{
   const unit=await (await authoring.request.get(url+'/api/game-script')).json();
   return initializers(unit.events.game_startup).some(row=>row.op==='init_property'&&row.name==='default_font'&&row.value==='tagged');

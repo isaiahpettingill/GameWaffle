@@ -11,7 +11,7 @@
   import {paintPixels,positionPixels,wheelPixels} from './pixel-display.js';
 
   let {
-    room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, previewModes, authoredVariants, previewImage: image, backgroundColor, backgroundUrl, layerIndex,
+    room, roomId, projectPath, size, tiles, sprites, tileArt, spriteArt, spriteSizes, spriteAnimations={}, previewModes, authoredVariants, previewImage: image, backgroundColor, backgroundUrl, layerIndex,
     selectedEntity = $bindable(-1), tileId = $bindable(''), spriteId = $bindable(''), tool = $bindable('select'),authoring,
     hiddenLayers, onEdit, onPlacePlayer, onLayer, onSprites, onAssets, onColliders, onPlay, busy, previewOnly=false, active=true,
   } = $props();
@@ -38,13 +38,30 @@
     dynamic: '#f7a270', kinematic: '#f7a270', breakable: '#f3a197', sensor: '#c8a6f0',
   };
   let variant = $state('auto'), query = $state('');
-  let placementSlot=$state(0);
+  let placementSlot=$state(0), placementAnimations=$state({});
+  const animationImages=new Map();
+  const placementClips=$derived(Object.keys(spriteAnimations[spriteId]??{}));
+  const placementAnimation=id=>Object.hasOwn(spriteAnimations[id]??{},placementAnimations[id])?placementAnimations[id]:'';
+  function spriteImage({sprite,animation}){
+    const url=animation&&spriteAnimations[sprite]?.[animation];
+    if(url){
+      let frame=animationImages.get(url);
+      if(!frame){
+        frame=new Image();
+        frame.onload=queueAnimationRedraw;
+        frame.src=url;
+        animationImages.set(url,frame);
+      }
+      if(frame.complete&&frame.naturalWidth)return frame;
+    }
+    return image(spriteArt[sprite]);
+  }
   const assignedSlots=$derived(Object.values(authoring?.players??{}));
   let grid = $state(true), collisionView = $state(false), snap = $state(true);
   let zoom = $state(null), viewportWidth = $state(1), viewportHeight = $state(1);
   let viewport=$state(), canvas = $state(), overlay=$state(), draft = $state.raw(null), hover = $state.raw(null), gesture;
   let resizePreview=$state.raw(null);
-  let mapStage, artwork, artworkFrame;
+  let mapStage, artwork, artworkFrame, animationRedraw;
   let space = $state(false);
   let shift=$state.raw({left:0,top:0}), rightPaint=false, pendingOrigin;
   let viewReady=false,cameraVisible=false,cameraTimer,lastCamera,roomSize;
@@ -94,7 +111,7 @@
   }
 
   function drawArtwork() {
-    if (!canvas) return;
+    if (!active||!canvas) return;
     queueArtwork();
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
@@ -112,7 +129,7 @@
       if (entry.sprite) {
         const actor = entry.actor;
         const [w,h] = spriteSize(actor);
-        const img = image(spriteArt[actor.sprite]);
+        const img = spriteImage(actor);
         if (img?.complete && img.naturalWidth) {
           ctx.save();
           ctx.translate(Math.round(actor.x-w/2)+(actor.flipX?w:0),Math.round(actor.y-h/2));
@@ -163,7 +180,7 @@
   }
 
   function drawOverlay() {
-    if(!overlay || previewOnly)return;
+    if(!active||!overlay||previewOnly)return;
     const ctx=overlay.getContext('2d');
     ctx.clearRect(0,0,width,height);
     ctx.imageSmoothingEnabled=false;
@@ -180,12 +197,12 @@
     ctx.strokeStyle = '#f4c77e';
     ctx.lineWidth = Math.max(1,1 / scale);
     if (tool === 'spawn') {
-      const p = placement(hover);
-      const img = image(spriteArt[spriteId]);
+      const p = placement(hover,spriteId);
+      const img = spriteImage({sprite:spriteId,animation:placementAnimation(spriteId)});
       if (img?.complete && img.naturalWidth) {
         const [w,h] = spriteSize({sprite:spriteId});
         ctx.globalAlpha = .55;
-        ctx.drawImage(img,p.px-w/2,p.py-h/2,w,h);
+        ctx.drawImage(img,Math.round(p.px-w/2),Math.round(p.py-h/2),w,h);
         ctx.globalAlpha = 1;
       }
       ctx.beginPath();
@@ -220,6 +237,10 @@
     return ()=>{cancelled=true;};
   });
   function draw(){drawArtwork();drawOverlay();}
+  function queueAnimationRedraw(){
+    if(!active||!canvas||animationRedraw)return;
+    animationRedraw=requestAnimationFrame(()=>{animationRedraw=0;draw();});
+  }
   function queueArtwork(){
     if(!artworkFrame)artworkFrame=requestAnimationFrame(()=>{
       artworkFrame=0;
@@ -294,7 +315,7 @@
     cameraStore.write(lastCamera);
   }
   onDestroy(saveCamera);
-  onDestroy(()=>cancelAnimationFrame(artworkFrame));
+  onDestroy(()=>{cancelAnimationFrame(artworkFrame);cancelAnimationFrame(animationRedraw);});
 
   function rememberCamera(leaving=false){
     if((!active&&!leaving)||!viewReady||previewOnly||!viewport?.clientWidth||!viewport.clientHeight||!canvas?.clientWidth||gesture?.growth)return;
@@ -445,9 +466,16 @@
     return {px,py,x:Math.floor(px/size),y:Math.floor(py/size)};
   }
 
-  function placement(p) {
-    if (!snap) return {px:Math.round(p.px),py:Math.round(p.py)};
-    return {px:Math.round((p.x+.5)*size),py:Math.round((p.y+.5)*size)};
+  function placement(p,id) {
+    if (!snap) return {px:Math.min(width-1,Math.round(p.px)),py:Math.min(height-1,Math.round(p.py))};
+    const [w,h]=spriteSize({sprite:id});
+    // Entities are stored by their center; align their left edge and feet to grid lines.
+    const axis=(center,extent,offset)=>{
+      const first=Math.ceil(-offset/size),last=Math.ceil((extent-offset)/size)-1;
+      const line=Math.max(first,Math.min(last,Math.round((center-offset)/size)));
+      return line*size+offset;
+    };
+    return {px:axis(p.px,width,w/2),py:axis(p.py,height,-h/2)};
   }
 
   function rectangle(a,b) {
@@ -656,9 +684,10 @@
 
   function placeInstance(id,p) {
     if (!Object.hasOwn(sprites,id)) return;
-    const {px,py} = placement(p);
+    const {px,py} = placement(p,id);
     const name = newInstanceName(id,room.entities);
-    const entity={sprite:id,name,x:px,y:py};
+    const animation=placementAnimation(id);
+    const entity={sprite:id,name,x:px,y:py,...(animation?{animation}:{})};
     if(placementSlot&&!assignedSlots.includes(placementSlot-1)){
       onPlacePlayer(roomId,entity,placementSlot);
       placementSlot=0;
@@ -743,7 +772,7 @@
       gesture.dragged = true;
       const x = Math.max(0,Math.min(width-.001,gesture.actor.x+p.px-gesture.start.px));
       const y = Math.max(0,Math.min(height-.001,gesture.actor.y+p.py-gesture.start.py));
-      const next = placement({px:x,py:y,x:Math.floor(x/size),y:Math.floor(y/size)});
+      const next = placement({px:x,py:y},gesture.actor.sprite);
       gesture.changed = next.px !== gesture.actor.x || next.py !== gesture.actor.y;
       const entities = [...room.entities];
       entities[gesture.index] = {...gesture.actor,x:next.px,y:next.py};
@@ -905,6 +934,13 @@
         <option value={0}>Entity</option>
         {#each [1,2,3,4] as slot}<option value={slot} disabled={assignedSlots.includes(slot-1)}>Player {slot}</option>{/each}
       </select></label>
+      {#if placementClips.length>1}
+        <label class="placement-mode">Initial animation <select aria-label="Initial animation" value={placementAnimation(spriteId)} disabled={busy}
+          onchange={event=>placementAnimations[spriteId]=event.currentTarget.value}>
+          <option value="">Entity default</option>
+          {#each placementClips as clip (clip)}<option value={clip}>{clip}</option>{/each}
+        </select></label>
+      {/if}
     {/if}
   </div>
   <div class="view-tools row">

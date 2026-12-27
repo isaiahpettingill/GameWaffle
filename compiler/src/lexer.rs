@@ -23,6 +23,7 @@ pub struct Token<'a> {
 pub fn lex(source: &str) -> impl Iterator<Item = Token<'_>> {
     let mut rest = source;
     let mut offset = 0;
+    let mut continuation = Vec::new();
     std::iter::from_fn(move || {
         while let Some(first) = rest.chars().next() {
             let (kind, bytes) = match first {
@@ -82,6 +83,13 @@ pub fn lex(source: &str) -> impl Iterator<Item = Token<'_>> {
             };
             offset = end;
             rest = tail;
+            match text {
+                "(" => continuation.push(")"),
+                "[" => continuation.push("]"),
+                ")" | "]" if continuation.last() == Some(&text) => { continuation.pop(); }
+                "\n" if !continuation.is_empty() => continue,
+                _ => {}
+            }
             return Some(token);
         }
         None

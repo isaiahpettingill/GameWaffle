@@ -2,7 +2,7 @@ use crate::model::{Collider, Mode, Physics};
 pub use rapier2d::math::Vector as Vec2;
 use rapier2d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier2d::parry::math::IVector;
-use rapier2d::parry::query::Ray;
+use rapier2d::parry::query::{Ray, ShapeCastOptions};
 use rapier2d::prelude::{
     ActiveHooks, CoefficientCombineRule, ColliderBuilder, Group, InteractionGroups,
     PairFilterContext, PhysicsHooks, PhysicsWorld, Pose, QueryFilter, RigidBody, RigidBodyBuilder,
@@ -381,7 +381,11 @@ impl World {
         std::mem::swap(&mut contacts.pairs, &mut contacts.next);
     }
 
-    pub fn supported_by_contact(&self, body: Body, mut matches: impl FnMut(u32) -> bool) -> bool {
+    pub fn supported_by_contact(&self, body: Body, matches: impl FnMut(u32) -> bool) -> bool {
+        self.contact_in_direction(body, Vec2::Y, matches)
+    }
+
+    fn contact_in_direction(&self, body: Body, direction: Vec2, mut matches: impl FnMut(u32) -> bool) -> bool {
         self.body(body).colliders().iter().any(|&collider| {
             self.physics.contact_pairs_with(collider).any(|pair| {
                 let (other, sign) = if pair.collider1 == collider {
@@ -392,12 +396,41 @@ impl World {
                         && pair.manifolds().iter().any(|manifold| {
                             // The normal points from collider 1 toward collider 2.
                             // A tread can support the actor well below the tile's overall top.
-                            manifold.data.normal.y * sign > 0.5
+                            manifold.data.normal.dot(direction) * sign > 0.5
                                 && manifold.data.solver_contacts.iter().any(|contact| contact.dist < 3.0 / PPM)
                         })
                 })
             })
         })
+    }
+
+    pub fn stair_step(&self, body: Body, direction: f32, max_rise: f32, solid: impl Fn(u32) -> bool,
+        terrain: impl Fn(u32) -> bool) -> Option<Vec2> {
+        if !self.contact_in_direction(body, Vec2::new(direction, 0.), &terrain) { return None; }
+        let player = self.body(body);
+        let collider = &self.physics.colliders[*player.colliders().first()?];
+        let filter_solid = |_, other: &rapier2d::prelude::Collider| solid(other.user_data as u32);
+        let filter = QueryFilter::default().exclude_rigid_body(body).exclude_sensors().predicate(&filter_solid);
+        let options = ShapeCastOptions {
+            max_time_of_impact: 1., stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true, ..ShapeCastOptions::default()
+        };
+        let cast = |at: &Pose, delta| self.physics.cast_shape(at, delta, collider.shape(), options, filter);
+        let mut at = *collider.position();
+        // Back off the riser by a fraction of a pixel to clear solver penetration.
+        at.translation.x -= direction * 0.25 / PPM;
+        let lift = Vec2::new(0., -(max_rise + 0.25) / PPM);
+        // Prove the path is clear above and in front, then settle onto the next tread.
+        if cast(&at, lift).is_some() { return None; }
+        at.translation += lift;
+        let forward = Vec2::new(direction * 2. / PPM, 0.);
+        if cast(&at, forward).is_some() { return None; }
+        at.translation += forward;
+        let down = -lift + Vec2::new(0., 0.25 / PPM);
+        let (hit, landing) = cast(&at, down)?;
+        if !terrain(self.physics.colliders[hit].user_data as u32) || landing.normal1.y > -0.5 { return None; }
+        let position = (at.translation + down * landing.time_of_impact) * PPM;
+        (position.y <= collider.position().translation.y * PPM + 0.1).then_some(position)
     }
 
     pub fn any_non_voxel_in_aabb(&self, min: Vec2, max: Vec2, mut matches: impl FnMut(u32) -> bool) -> bool {
@@ -427,10 +460,21 @@ impl World {
     }
 
     pub fn ground_below(&self, origin: Vec2, distance: f32, actor: u32) -> Option<f32> {
+        self.cast_down(origin, distance, |id| id != actor)
+    }
+
+    /// Sample real support at the leading foot, allowing an upward stair tread
+    /// without treating a lower platform as a continuation of this floor.
+    pub fn floor_ahead(&self, foot: Vec2, step_rise: f32, matches: impl Fn(u32) -> bool) -> bool {
+        let origin = (foot - Vec2::Y * step_rise) / PPM;
+        self.cast_down(origin, (step_rise + 3.0) / PPM, matches).is_some()
+    }
+
+    fn cast_down(&self, origin: Vec2, distance: f32, matches: impl Fn(u32) -> bool) -> Option<f32> {
         let ray = Ray::new(origin, Vec2::Y);
         let filter = QueryFilter::default().exclude_sensors();
         let ground = |_: _, collider: &rapier2d::prelude::Collider| {
-            collider.is_enabled() && collider.user_data as u32 != actor
+            collider.is_enabled() && matches(collider.user_data as u32)
         };
         let hit = self
             .physics
@@ -611,6 +655,32 @@ mod tests {
         for _ in 0..45 { world.step(&mut contacts); }
         assert!((world.body(player).translation().y * PPM + 1.).abs() < 0.2);
         assert!(world.supported_by_contact(player, |id| id == 1));
+        for _ in 0..20 {
+            let vy = world.body(player).linvel().y;
+            world.body_mut(player).set_linvel(Vec2::new(2., vy), true);
+            world.step(&mut contacts);
+        }
+        assert!(world.stair_step(player, 1., 4., |id| id == 1, |id| id == 1).is_none());
+        let top = world.stair_step(player, 1., 8., |id| id == 1, |id| id == 1).expect("walk over the riser");
+        assert!((top.y + 9.).abs() < 0.2, "{top:?}");
+    }
+
+    #[test]
+    fn floor_ahead_checks_pixel_treads_not_tile_bounds() {
+        let mut world = World::new(16., false);
+        let platform = Physics { mode: Mode::Static, ..Physics::default() };
+        let mut rows = vec![0x000f; 8];
+        rows.extend([0x00ff; 8]);
+        world.create(1, Vec2::ZERO, 16., 16., &platform, &[Collider::PixelMask { rows }]);
+        world.create(2, Vec2::new(12., 12.), 8., 8., &platform, &[]);
+        world.step(&mut Contacts::default());
+        let support = |x, y| world.floor_ahead(Vec2::new(x, y), 8., |id| id == 1 || id == 2);
+        assert!(support(-6., -8.), "flat top");
+        assert!(support(-6., 0.), "ascending a stair tread");
+        assert!(support(-2., 0.), "lower stair tread");
+        assert!(!support(3., 0.), "transparent part inside the tile bounds");
+        assert!(!support(12., 0.), "platform too far below");
+        assert!(!world.floor_ahead(Vec2::new(-6., -8.), 8., |id| id == 2), "excluded surface");
     }
 
     #[test]

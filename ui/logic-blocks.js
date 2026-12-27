@@ -30,11 +30,14 @@ const readingLabels = {
 };
 export const roomReadings = ['last_spawn','answer','item_count','menu_choice','menu_item','menu_id'];
 const scopeLabels = {
-  local:'entity integer', global:'game integer', flag:'game flag',
-  local_real:'entity real', global_real:'game real', local_bool:'entity boolean', global_bool:'game boolean',
-  local_string:'entity string', global_string:'game string',
+  local:'entity integer', local_real:'entity real', local_bool:'entity boolean', local_string:'entity string',
+  global:'game integer', global_real:'game real', global_bool:'game boolean', global_string:'game string', flag:'game flag',
   static:'script integer', static_real:'script real', static_bool:'script boolean', static_string:'script string',
 };
+// Keep related types together regardless of the compiler's scope order.
+const orderedScopes = [...Object.keys(scopeLabels).filter(scope=>scopes.includes(scope)),
+  ...scopes.filter(scope=>!Object.hasOwn(scopeLabels,scope))];
+const numericScopes = orderedScopes.filter(scope=>['local','local_real','global','global_real','static','static_real'].includes(scope));
 const buttonLabels = {a: 'A', b: 'B', x: 'X', menu: 'Start'};
 const options = (name, values, labels = {}) => ({
   type: 'field_dropdown', name, options: values.map(value => [labels[value] ?? value, value]),
@@ -108,7 +111,7 @@ const definitions = {
   localized:['text','Resource %1',[text('key','greeting')],'value','Read a text resource in the cartridge’s language.'],
   join:['text','Join %1 and %2',[input('left'),input('right')],'value'],
   bool:['operators','%1',[options('value',['true','false'])],'condition'],
-  get:['variables','%1 %2',[options('scope',scopes,scopeLabels),text('name','score')],'value'],
+  get:['variables','%1 %2',[options('scope',orderedScopes,scopeLabels),text('name','score')],'value'],
   constant:['variables','Constant %1',[text('name','')],'value'],
   actor:['entities','My %1',[options('actor',[...readings,...stringReadings],readingLabels)],'value'],
   room_reading:['text','Room %1',[options('actor',roomReadings,readingLabels)],'value'],
@@ -126,8 +129,8 @@ const definitions = {
   math_binary:['operators','%1 of %2 and %3',[options('operation',binaryMath,operatorLabels),input('left'),input('right')],'value'],
   conversion:['operators','%1 %2',[options('operation',conversions,operatorLabels),input('left')],'value'],
   not:['operators','not %1',[input('left')],'condition'],
-  set:['variables','Set %1 %2 to %3',[options('scope',scopes,scopeLabels),text('name','score'),input('value')]],
-  change:['variables','Change %1 %2 by %3',[options('scope',['local','global','local_real','global_real','static','static_real'],scopeLabels),text('name','score'),input('value')]],
+  set:['variables','Set %1 %2 to %3',[options('scope',orderedScopes,scopeLabels),text('name','score'),input('value')]],
+  change:['variables','Change %1 %2 by %3',[options('scope',numericScopes,scopeLabels),text('name','score'),input('value')]],
   repeat:['control','Repeat %1 times %2',[input('times'),body('body')]],
   for_range:['control','For %1 from %2 to %3 by %4 %5',[text('name','i'),input('first'),input('last'),input('step'),body('body')],null,'Count through an inclusive integer range. Use the counter with the named value block. A negative step counts down and a zero step skips the loop.'],
   for_contact:['entities','For each entity touching me %1',[body('body')],null,'Run this stack once for each contacting entity. Use Current contact entity inside the stack.'],

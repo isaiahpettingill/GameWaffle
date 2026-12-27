@@ -1,0 +1,35 @@
+import {collectionCommands,drawingCommands,gradientCommands,tileCommands} from '../src/schema.mjs';
+
+export const groups = {
+  events: {name:'Events',color:'#925321',commands:['emit_event','emit_event_with_entity']},
+  control: {name:'Control',color:'#925321'},
+  input: {name:'Input',color:'#22665b',commands:['set_first_controller','assign_entity_player']},
+  operators: {name:'Math & logic',color:'#4d6729'},
+  variables: {name:'Variables',color:'#8a472f'},
+  routines: {name:'Routines',color:'#773e78'},
+  motion: {name:'Motion',color:'#315d99',commands:['velocity','entity_velocity','set_position','move_by','move_entity',
+    'force','force_entity','impulse','push_entity','set_entity_friction','apply_gravity','jump_force','jump','walk','chase']},
+  entities: {name:'Entities',color:'#337479',commands:['spawn','clone_entity','delete_clone','remove_self','remove_entity','set_entity_visible',
+    'set_respawn','respawn_when','set_entity_persistence','set_entity_always_active']},
+  combat: {name:'Combat',color:'#933c56',commands:['set_health','damage_entity','heal_entity','damage','fire_projectile',
+    'set_entity_team','set_entity_max_health','set_health_bar']},
+  tile: {name:'Tiles',color:'#784f89',commands:tileCommands},
+  world: {name:'Room',color:'#345d79',commands:['room','start_room_run','use_dungeon_door','set_dungeon_auto_doors','set_room_scroll_speed','set_room_border','set_room_exit','set_room_gravity','set_air_drag','save_game','checkpoint','go_to_last_checkpoint']},
+  camera: {name:'Camera',color:'#475d8a',commands:['camera_follow_entity','follow_player','group_camera','follow','camera',
+    'camera_zoom','set_camera_bottom_inset','reset_room_camera','set_default_camera','set_split_screen']},
+  background: {name:'Background',color:'#665283',commands:['set_room_background','set_room_background_image','set_background_image_transform','draw_background_sprite',...gradientCommands]},
+  looks: {name:'Appearance',color:'#6a499c',commands:['animate','animate_once','flip_sprite_x','flip_sprite_y','set_sprite_rotation',
+    'rotate_sprite','set_sprite_shadow','set_entity_layer','set_room_depth_sort','burst','burst_at','emit','set_emitter','emit_for','stop_fx']},
+  shaders: {name:'Shaders',color:'#805584',commands:['set_room_shader','set_room_weather','reset_room_shader']},
+  sound: {name:'Sound',color:'#885268',commands:['sound','stop_sound','set_room_music','set_room_ambience']},
+  display: {name:'Display',color:'#345d79',commands:['set_display_resolution','set_adaptive_display']},
+  drawing: {name:'Drawing',color:'#594aad',commands:drawingCommands},
+  text: {name:'Text & HUD',color:'#5a536d',commands:['set_text_color','draw_text','type_text','draw_hud_sprite','set_hud_font','counter','bar','hide','say','ask','show_menu','set_minimap']},
+  collections: {name:'Collections',color:'#725b26',commands:collectionCommands},
+};
+
+export const commandStyles={release_camera:'camera',fire:'combat',break_entity:'combat',retry_checkpoint:'world',set_room_wind:'shaders',instance_property:'events',layer_property:'events',room_exit:'events',alternate_exit:'events',
+  dungeon_grid:'events',dungeon_template:'events',scroll_course:'events',scroll_section:'events',
+  ...Object.fromEntries(['show_inventory','use_selected_item','give','take','give_player','take_player','count_player','use_player_item'].map(id=>[id,'collections'])),
+  ...Object.fromEntries(['set_entity_integer','set_entity_real','set_entity_boolean','set_entity_string','add_component','remove_component'].map(id=>[id,'entities'])),
+  ...Object.fromEntries(Object.entries(groups).flatMap(([style,group])=>(group.commands??[]).map(id=>[id,style])))};

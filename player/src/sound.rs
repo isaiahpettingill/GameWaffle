@@ -4,7 +4,7 @@ use sdl3::{
     AudioSubsystem,
     audio::{AudioFormat, AudioSpec, AudioStreamOwner},
 };
-use std::{collections::BTreeMap, io::Cursor, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, io::Cursor, rc::Rc, sync::mpsc, thread};
 use symphonia::core::{
     audio::SampleBuffer, formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions,
     probe::Hint,
@@ -18,7 +18,47 @@ pub(super) struct Samples {
     pub(super) pcm: Vec<f32>,
 }
 
-fn decode_opus(bytes: &[u8]) -> Result<Samples, Error> {
+struct Chunks<F> {
+    emit: F,
+    buffer: Vec<f32>,
+    written: usize,
+}
+
+impl<F: FnMut(Samples) -> Result<(), Error>> Chunks<F> {
+    fn push(
+        &mut self,
+        channels: u8,
+        rate: u32,
+        samples: impl IntoIterator<Item = f32>,
+    ) -> Result<(), Error> {
+        self.buffer.extend(samples);
+        if self.written + self.buffer.len() > SAMPLE_LIMIT {
+            return Err("Audio exceeds sample limit".into());
+        }
+        // Start with a small buffer, then send larger batches to keep handoff overhead low.
+        if self.buffer.len() >= if self.written == 0 { 4096 } else { 32768 } {
+            self.flush(channels, rate)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, channels: u8, rate: u32) -> Result<(), Error> {
+        if !self.buffer.is_empty() {
+            self.written += self.buffer.len();
+            (self.emit)(Samples {
+                channels,
+                rate,
+                pcm: std::mem::take(&mut self.buffer),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn decode_opus(
+    bytes: &[u8],
+    output: &mut Chunks<impl FnMut(Samples) -> Result<(), Error>>,
+) -> Result<(u8, u32), Error> {
     let mut source = ogg::PacketReader::new(Cursor::new(bytes));
     let header = source.read_packet_expected()?;
     if header.data.len() < 19 || !header.data.starts_with(b"OpusHead") || header.data[18] != 0 {
@@ -34,7 +74,6 @@ fn decode_opus(bytes: &[u8]) -> Result<Samples, Error> {
     if !tags.data.starts_with(b"OpusTags") {
         return Err("Opus tags are missing".into());
     }
-    let mut pcm = Vec::new();
     let mut buffer = [0.; 11520];
     let mut remaining = skip;
     while let Some(packet) = source.read_packet()? {
@@ -44,30 +83,37 @@ fn decode_opus(bytes: &[u8]) -> Result<Samples, Error> {
         let samples = decoder.decode_float(&packet.data, &mut buffer, false)?;
         let start = remaining.min(samples);
         remaining -= start;
-        pcm.extend(
-            buffer[start * count..samples * count]
-                .iter()
-                .map(|v| *v * gain),
-        );
-        if pcm.len() > SAMPLE_LIMIT {
-            return Err("Audio exceeds sample limit".into());
+        let last = packet.last_in_stream() && packet.absgp_page() != u64::MAX;
+        let mut end = samples * count;
+        if last {
+            let length = packet
+                .absgp_page()
+                .saturating_sub(skip as u64)
+                .saturating_mul(count as u64);
+            output.buffer.truncate(
+                length
+                    .saturating_sub(output.written as u64)
+                    .min(SAMPLE_LIMIT as u64) as usize,
+            );
+            let remaining = length.saturating_sub((output.written + output.buffer.len()) as u64);
+            end = (start * count) + remaining.min((end - start * count) as u64) as usize;
         }
-        if packet.last_in_stream() && packet.absgp_page() != u64::MAX {
-            let length = packet.absgp_page().saturating_sub(skip as u64);
-            if length <= SAMPLE_LIMIT as u64 {
-                pcm.truncate(length as usize * count);
-            }
+        output.push(
+            channels,
+            48000,
+            buffer[start * count..end].iter().map(|v| *v * gain),
+        )?;
+        if last {
             break;
         }
     }
-    Ok(Samples {
-        channels,
-        rate: 48000,
-        pcm,
-    })
+    Ok((channels, 48000))
 }
 
-pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
+fn decode_into(
+    sound: &Sound,
+    output: &mut Chunks<impl FnMut(Samples) -> Result<(), Error>>,
+) -> Result<(u8, u32), Error> {
     if sound.format == "qoa" {
         let input = &sound.data;
         let first = input.get(8..16).ok_or("Missing QOA frame")?;
@@ -77,7 +123,6 @@ pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
             return Err("Unsupported QOA format".into());
         }
         let mut decoder = qoa::Decoder::<2>::new();
-        let mut pcm = Vec::new();
         let mut at = 0;
         let mut buffer = [0; 10240];
         while at < input.len() {
@@ -88,23 +133,18 @@ pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
                 break;
             }
             at += result.consumed;
-            pcm.extend(
+            output.push(
+                channels,
+                rate,
                 buffer[..result.produced]
                     .iter()
                     .map(|&value| f32::from(value) / 32768.),
-            );
-            if pcm.len() > SAMPLE_LIMIT {
-                return Err("Audio exceeds sample limit".into());
-            }
+            )?;
         }
-        return Ok(Samples {
-            channels,
-            rate,
-            pcm,
-        });
+        return Ok((channels, rate));
     }
     if sound.format == "opus" || sound.data.get(28..36) == Some(b"OpusHead") {
-        return decode_opus(&sound.data);
+        return decode_opus(&sound.data, output);
     }
     let source = MediaSourceStream::new(
         Box::new(Cursor::new(sound.data.clone())),
@@ -131,7 +171,6 @@ pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
         .ok_or("Audio sample rate is missing")?;
     let mut decoder =
         symphonia::default::get_codecs().make(&track.codec_params, &Default::default())?;
-    let mut pcm = Vec::new();
     loop {
         let packet = match format.next_packet() {
             Ok(packet) => packet,
@@ -148,11 +187,32 @@ pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
         let data = decoder.decode(&packet)?;
         let mut samples = SampleBuffer::<f32>::new(data.capacity() as u64, *data.spec());
         samples.copy_interleaved_ref(data);
-        pcm.extend_from_slice(samples.samples());
-        if pcm.len() > SAMPLE_LIMIT {
-            return Err("Audio exceeds sample limit".into());
-        }
+        output.push(channels, rate, samples.samples().iter().copied())?;
     }
+    Ok((channels, rate))
+}
+
+fn decode_chunks(
+    sound: &Sound,
+    emit: impl FnMut(Samples) -> Result<(), Error>,
+) -> Result<(u8, u32), Error> {
+    let mut output = Chunks {
+        emit,
+        buffer: Vec::new(),
+        written: 0,
+    };
+    let (channels, rate) = decode_into(sound, &mut output)?;
+    output.flush(channels, rate)?;
+    Ok((channels, rate))
+}
+
+#[cfg(feature = "libretro")]
+pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
+    let mut pcm = Vec::new();
+    let (channels, rate) = decode_chunks(sound, |chunk| {
+        pcm.extend(chunk.pcm);
+        Ok(())
+    })?;
     Ok(Samples {
         channels,
         rate,
@@ -160,26 +220,82 @@ pub(super) fn decode(sound: &Sound) -> Result<Samples, Error> {
     })
 }
 
+struct Clip {
+    channels: u8,
+    rate: u32,
+    chunks: Vec<Vec<f32>>,
+    finished: bool,
+    looping: bool,
+}
+
 struct Voice {
     stream: AudioStreamOwner,
-    data: Rc<Samples>,
+    data: Rc<RefCell<Clip>>,
     entity: Option<u32>,
     room_track: Option<usize>,
+    chunk: usize,
     cursor: usize,
 }
 
+struct Play {
+    room_track: Option<usize>,
+    gain: f32,
+    entity: Option<u32>,
+}
+
+type DecodeJob = (u64, String, Sound);
+enum DecodeEvent {
+    Chunk(Samples),
+    Finished(Result<(), String>),
+}
+type DecodeResult = (u64, String, DecodeEvent);
+
 pub struct Mixer {
     audio: Option<AudioSubsystem>,
-    decoded: BTreeMap<String, Rc<Samples>>,
+    decoded: BTreeMap<String, Option<Rc<RefCell<Clip>>>>,
+    pending: BTreeMap<String, Vec<Play>>,
+    jobs: [mpsc::Sender<DecodeJob>; 3],
+    completed: mpsc::Receiver<DecodeResult>,
+    generation: u64,
     voices: Vec<Voice>,
     tracks: [(Option<String>, u32); 2],
 }
 
 impl Mixer {
     pub fn new(audio: Option<AudioSubsystem>) -> Self {
+        let (done, completed) = mpsc::channel();
+        // Music, ambience and effects don't wait for each other's decoders.
+        let jobs = std::array::from_fn(|_| {
+            let (jobs, work) = mpsc::channel::<DecodeJob>();
+            if audio.is_some() {
+                let done = done.clone();
+                thread::spawn(move || {
+                    while let Ok((generation, id, sound)) = work.recv() {
+                        let result = decode_chunks(&sound, |samples| {
+                            done.send((generation, id.clone(), DecodeEvent::Chunk(samples)))
+                                .map_err(|_| "Audio mixer closed")?;
+                            Ok(())
+                        })
+                        .map(|_| ())
+                        .map_err(|error| error.to_string());
+                        if done
+                            .send((generation, id, DecodeEvent::Finished(result)))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+            jobs
+        });
         Self {
             audio,
             decoded: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            jobs,
+            completed,
+            generation: 0,
             voices: Vec::new(),
             tracks: Default::default(),
         }
@@ -192,27 +308,70 @@ impl Mixer {
         gain: f32,
         entity: Option<u32>,
     ) -> Result<(), Error> {
+        let Some(sound) = sounds.get(id).filter(|_| self.audio.is_some()) else {
+            return Ok(());
+        };
+        let play = Play {
+            room_track,
+            gain,
+            entity,
+        };
+        if let Some(samples) = self.decoded.get(id) {
+            return match samples.clone() {
+                Some(samples) => self.start_voice(samples, play),
+                None => Ok(()),
+            };
+        }
+        if room_track.is_none()
+            && (self.pending.len() >= 16
+                || self
+                    .pending
+                    .values()
+                    .flatten()
+                    .filter(|play| play.room_track.is_none())
+                    .count()
+                    >= 14)
+        {
+            return Ok(());
+        }
+        if !self.pending.contains_key(id) {
+            self.jobs[room_track.unwrap_or(2)]
+                .send((self.generation, id.into(), sound.clone()))
+                .map_err(|_| "Audio decoder stopped")?;
+        }
+        self.pending.entry(id.into()).or_default().push(play);
+        Ok(())
+    }
+    fn start_voice(
+        &mut self,
+        data: Rc<RefCell<Clip>>,
+        Play {
+            room_track,
+            gain,
+            entity,
+        }: Play,
+    ) -> Result<(), Error> {
         let Some(audio) = &self.audio else {
             return Ok(());
         };
-        let Some(sound) = sounds.get(id) else {
+        if room_track.is_none()
+            && self
+                .voices
+                .iter()
+                .filter(|voice| voice.room_track.is_none())
+                .count()
+                >= 14
+        {
             return Ok(());
+        }
+        let spec = {
+            let clip = data.borrow();
+            AudioSpec::new(
+                Some(clip.rate as i32),
+                Some(clip.channels as i32),
+                Some(AudioFormat::f32_sys()),
+            )
         };
-        if room_track.is_none() && self.voices.iter().filter(|voice| voice.room_track.is_none()).count() >= 14 {
-            return Ok(());
-        }
-        if !self.decoded.contains_key(id) {
-            self.decoded.insert(id.to_owned(), Rc::new(decode(sound)?));
-        }
-        let data = self.decoded[id].clone();
-        if data.pcm.is_empty() {
-            return Ok(());
-        }
-        let spec = AudioSpec::new(
-            Some(data.rate as i32),
-            Some(data.channels as i32),
-            Some(AudioFormat::f32_sys()),
-        );
         let stream = audio
             .default_playback_device()
             .open_device_stream(Some(&spec))?;
@@ -223,33 +382,55 @@ impl Mixer {
             data,
             entity,
             room_track,
+            chunk: 0,
             cursor: 0,
         });
         Ok(())
     }
-    pub fn apply(&mut self, command: &SoundCommand, sounds: &BTreeMap<String, Sound>) -> Result<(), Error> {
+    pub fn apply(
+        &mut self,
+        command: &SoundCommand,
+        sounds: &BTreeMap<String, Sound>,
+    ) -> Result<(), Error> {
         match command {
-            SoundCommand::Play { entity, sound } => self.play_voice(sound, sounds, None, 0.65, Some(*entity)),
+            SoundCommand::Play { entity, sound } => {
+                self.play_voice(sound, sounds, None, 0.65, Some(*entity))
+            }
             SoundCommand::Stop { entity } => {
                 self.voices.retain(|voice| voice.entity != Some(*entity));
+                for plays in self.pending.values_mut() {
+                    plays.retain(|play| play.entity != Some(*entity));
+                }
                 Ok(())
             }
             SoundCommand::RoomChanged => {
                 for voice in &mut self.voices {
                     voice.entity = None;
                 }
+                for play in self.pending.values_mut().flatten() {
+                    play.entity = None;
+                }
                 Ok(())
             }
         }
     }
-    pub fn room(&mut self, tracks: [Option<&str>; 2], restarts: [u32; 2], sounds: &BTreeMap<String, Sound>) {
+    pub fn room(
+        &mut self,
+        tracks: [Option<&str>; 2],
+        restarts: [u32; 2],
+        sounds: &BTreeMap<String, Sound>,
+    ) {
         for (channel, (id, gain)) in tracks.into_iter().zip([0.55, 0.4]).enumerate() {
             let (current, generation) = &self.tracks[channel];
             let restart = restarts[channel];
             if current.as_deref() == id && *generation == restart {
                 continue;
             }
-            self.voices.retain(|voice| voice.room_track != Some(channel));
+            self.voices
+                .retain(|voice| voice.room_track != Some(channel));
+            for plays in self.pending.values_mut() {
+                plays.retain(|play| play.room_track != Some(channel));
+            }
             self.tracks[channel] = (id.map(str::to_owned), restart);
             if let Some(id) = id
                 && let Err(error) = self.play_voice(id, sounds, Some(channel), gain, None)
@@ -261,29 +442,175 @@ impl Mixer {
     pub fn reset(&mut self) {
         self.voices.clear();
         self.decoded.clear();
+        self.pending.clear();
+        self.generation += 1;
         self.tracks = Default::default();
     }
     pub fn update(&mut self) {
+        for _ in 0..64 {
+            let Ok((generation, id, event)) = self.completed.try_recv() else {
+                break;
+            };
+            if generation != self.generation {
+                continue;
+            }
+            match event {
+                DecodeEvent::Chunk(samples) => {
+                    if let Some(Some(clip)) = self.decoded.get(&id) {
+                        clip.borrow_mut().chunks.push(samples.pcm);
+                        continue;
+                    }
+                    let plays = self.pending.remove(&id).unwrap_or_default();
+                    let clip = Rc::new(RefCell::new(Clip {
+                        channels: samples.channels,
+                        rate: samples.rate,
+                        chunks: vec![samples.pcm],
+                        finished: false,
+                        looping: false,
+                    }));
+                    self.decoded.insert(id, Some(clip.clone()));
+                    for play in plays {
+                        if let Err(error) = self.start_voice(clip.clone(), play) {
+                            eprintln!("{error}");
+                        }
+                    }
+                }
+                DecodeEvent::Finished(result) => {
+                    if let Some(Some(clip)) = self.decoded.get(&id) {
+                        let mut clip = clip.borrow_mut();
+                        clip.finished = true;
+                        clip.looping = result.is_ok();
+                    }
+                    self.pending.remove(&id);
+                    if let Err(error) = result {
+                        eprintln!("Audio {id}: {error}");
+                        self.decoded.insert(id, None);
+                    } else {
+                        self.decoded.entry(id).or_insert(None);
+                    }
+                }
+            }
+        }
         self.voices.retain_mut(|voice| {
             let Ok(queued) = voice.stream.queued_bytes() else {
                 return false;
             };
-            if queued as usize >= voice.data.rate as usize * voice.data.channels as usize / 2 {
+            let clip = voice.data.borrow();
+            let channels = usize::from(clip.channels);
+            if queued as usize >= clip.rate as usize * channels / 2 {
                 return true;
             }
-            let pcm = &voice.data.pcm;
-            if voice.cursor == pcm.len() {
-                if voice.room_track.is_none() {
+            if voice.chunk == clip.chunks.len() {
+                if !clip.finished {
+                    return true;
+                }
+                if voice.room_track.is_none() || !clip.looping {
                     return queued > 0;
                 }
-                voice.cursor = 0;
+                voice.chunk = 0;
             }
-            let end = (voice.cursor + 4096).min(pcm.len());
-            if voice.stream.put_data_f32(&pcm[voice.cursor..end]).is_err() {
-                return false;
+            let mut budget = 4096 / channels * channels;
+            while budget > 0
+                && let Some(pcm) = clip.chunks.get(voice.chunk)
+            {
+                let end = (voice.cursor + budget).min(pcm.len());
+                if voice.stream.put_data_f32(&pcm[voice.cursor..end]).is_err() {
+                    return false;
+                }
+                budget -= end - voice.cursor;
+                voice.cursor = end;
+                if end == pcm.len() {
+                    voice.chunk += 1;
+                    voice.cursor = 0;
+                }
             }
-            voice.cursor = end;
             true
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn room_music_decodes_in_background_and_does_not_start_after_leaving() {
+        sdl3::hint::set("SDL_AUDIO_DRIVER", "dummy");
+        let sdl = sdl3::init().unwrap();
+        let mut mixer = Mixer::new(Some(sdl.audio().unwrap()));
+        let mut wav = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0".to_vec();
+        wav.extend([0; 4]);
+        let sounds = BTreeMap::from([(
+            "music".into(),
+            Sound {
+                format: "wav".into(),
+                data: wav,
+            },
+        )]);
+        mixer.room([Some("music"), None], [0; 2], &sounds);
+        assert!(mixer.pending.contains_key("music"));
+        assert!(mixer.voices.is_empty());
+        mixer.room([None; 2], [0; 2], &sounds);
+        let start = Instant::now();
+        while !mixer.decoded.contains_key("music") {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "audio worker did not finish"
+            );
+            mixer.update();
+            thread::yield_now();
+        }
+        assert!(mixer.voices.is_empty());
+        mixer.room([Some("music"), None], [0; 2], &sounds);
+        assert_eq!(mixer.voices.len(), 1);
+
+        // Hold back EOF and all later chunks; queued audio must not depend on either.
+        mixer.reset();
+        let (jobs, work) = mpsc::channel::<DecodeJob>();
+        let (done, completed) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        mixer.jobs[0] = jobs;
+        mixer.completed = completed;
+        let worker = thread::spawn(move || {
+            let (generation, id, sound) = work.recv().unwrap();
+            let mut first = true;
+            decode_chunks(&sound, |samples| {
+                done.send((generation, id.clone(), DecodeEvent::Chunk(samples)))
+                    .unwrap();
+                if std::mem::take(&mut first) {
+                    gate.recv()?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            done.send((generation, id, DecodeEvent::Finished(Ok(()))))
+                .unwrap();
+        });
+        let mut sounds = sounds;
+        let wav = &mut sounds.get_mut("music").unwrap().data;
+        let size = 128_000u32;
+        wav[4..8].copy_from_slice(&(size + 36).to_le_bytes());
+        wav[40..44].copy_from_slice(&size.to_le_bytes());
+        wav.resize(size as usize + 44, 0);
+        mixer.room([Some("music"), None], [0; 2], &sounds);
+        let start = Instant::now();
+        while mixer.voices.is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "first audio buffer never played"
+            );
+            mixer.update();
+            thread::yield_now();
+        }
+        let voice = &mixer.voices[0];
+        let clip = voice.data.borrow();
+        assert!(!clip.finished);
+        assert_eq!(clip.chunks.len(), 1);
+        assert!(clip.chunks[0].len() < size as usize / 2);
+        assert!(voice.chunk > 0 || voice.cursor > 0);
+        drop(clip);
+        release.send(()).unwrap();
+        worker.join().unwrap();
     }
 }

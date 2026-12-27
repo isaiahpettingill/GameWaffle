@@ -1,11 +1,13 @@
 <script>
   import {initialScript} from '../src/schema.mjs';
   import {draftFile} from './recovery.js';
-  import { onMount,tick } from 'svelte';
-  import { blockCategories, mountBlocks, nextConstantName } from './blocks.js';
-  import {mountText,validateText} from './text-editor.js';
+  import { onMount,tick,untrack } from 'svelte';
+  import {nextConstantName} from '../src/script.mjs';
+  const editorModule=mode=>mode==='text'?import('./text-editor.js'):import('./blocks.js');
   import Modal from './Modal.svelte';
   import RoutineEditor from './RoutineEditor.svelte';
+  import CodePalette from './CodePalette.svelte';
+  import {defaultLineLength,toTextSyntax,toWaffleSyntax} from './text-syntax.js';
   import {Ellipsis, FileCode, Maximize} from '@lucide/svelte';
   import {validateCollections} from '../src/collections.mjs';
   import {movementPreset} from '../src/movement-preset.mjs';
@@ -13,7 +15,15 @@
   let dialog=$state('');
   let preset=$state('platformer'),dynamic=$state(false),replaceLegacy=$state(false),dialogError=$state('');
   const endpoint=()=>selected?'./api/module/'+encodeURIComponent(selected):isGame?'./api/game-script':(isTile?'./api/tile-script/':isRoom?'./api/room-script/':'./api/script/')+encodeURIComponent(sprite);
-  let textHost,textEditor,original;
+  let textHost,textEditor,textModule,original,diskSource,lastDiskCheck=0,diskCheck=false;
+  let activeIdentifier=$state.raw(null),renameName=$state(''),renameError=$state('');
+  const lineLengthKey='gamewaffle.code-line-length';
+  const validLineLength=value=>Number.isInteger(value)&&value>=40&&value<=240;
+  function savedLineLength(){
+    try{const value=Number(localStorage.getItem(lineLengthKey));if(validLineLength(value))return value;}catch{}
+    return defaultLineLength;
+  }
+  let lineLength=savedLineLength(),nextLineLength=$state(lineLength);
   let { sprite, isRoom=false, isGame=false, isTile=false, title=sprite, tilePreview, tileScripts=[], roomScripts, entityScripts, modules=[], moduleName: selected='', onNewModule, onSelectFile, sprites, actorDefinition, animations, newActor, items, textKeys, localization, menus, references, actions, onBeforeSave, hasLegacyMovement, initialMovement, onMovementPreset, dirty = $bindable(false), status=$bindable(''), mode=$bindable('blocks'), onSave,onFileEdit,onNewEvent,onNewField,onRenameField } = $props();
   const baseFile=$derived(isGame?'game':(isTile?'tile:':isRoom?'room:':'entity:')+sprite);
   const currentFile=$derived(selected?'module:'+selected:baseFile);
@@ -24,9 +34,10 @@
     if(!ready)return;
     editNumber++;dirty=true;
     clearTimeout(timer);timer=setTimeout(flush,650);
-    draft.write(mode==='text'?{mode,source:textEditor.source()}:{mode,workspace:blockEditor.draft()});
+    draft.write(mode==='text'?{mode,source:textEditor.source(),syntax:'braces'}:{mode,workspace:blockEditor.draft()});
   }
-  let host, blockEditor=$state.raw(), version=0;
+  let host, blockEditor=$state.raw(), blocksModule=$state.raw(), version=0;
+  const categories=$derived(blocksModule?.blockCategories((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected))??[]);
   let compactToolbox=$state(false), selectedCategory=$state(-1), routineEditor=$state.raw(null);
   let textFieldEdit=$state.raw(null),fieldText=$state('');
   function editTextField(value,apply){
@@ -48,7 +59,10 @@
       if(current===importsRequest&&response.ok)blockEditor?.setRoutineModules(modules);
     }catch{}
   }
-  $effect(()=>{blockEditor?.updateRegistry(sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules});});
+  $effect(()=>{
+    const args=[sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules}];
+    untrack(()=>blockEditor?.updateRegistry(...args));
+  });
   let error=$state(''), errorNotice=$state(), ready=$state(false), busy=$state(false);
   export function reportSaveError(){
     if(!error)return '';
@@ -56,63 +70,107 @@
     return `${selected?selected+'.ws':title}: ${error}`;
   }
   $effect(()=>{status=recovered?'Recovered script draft':saving?'Saving script…':dirty?'Unsaved script':'';});
-  onMount(()=>{
-    blockEditor=mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules},(compact,index)=>{
+  function prepareBlocks(library){
+    if(blockEditor)return;
+    blocksModule=library;
+    blockEditor=library.mountBlocks(host,changed,sprites,items,actions,animations,textKeys,menus,{...references,moduleNames:modules},(compact,index)=>{
       compactToolbox=compact;selectedCategory=index;
-    },definition=>routineEditor=definition,routineModules,isRoom||isGame,isGame?undefined:onNewEvent,
-    onNewField,isGame,isTile,onRenameField,editTextField);
-    open(sprite);
-    return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor.dispose();textEditor?.dispose();};
+    },definition=>routineEditor=definition,routineModules,(isRoom||isGame)&&!selected,isGame?undefined:onNewEvent,
+    onNewField,isGame&&!selected,isTile&&!selected,onRenameField,editTextField,Boolean(selected));
+  }
+  onMount(()=>{
+    open();
+    return ()=>{clearTimeout(timer);version++;importsRequest++;status='';blockEditor?.dispose();textEditor?.dispose();};
   });
   async function switchMode(next){
-    if(mode===next || busy)return;
+    if(mode===next || busy||!ready)return;
+    const current=version, before=mode;
     busy=true;error='';
     try{
       if(pendingSave)await pendingSave;
+      if(current!==version)return;
       if(next==='text'){
-        const unit=blockEditor.save();
-        const source=original?.source && formatScript(original)===formatScript(unit)?original.source:formatScript(unit);
-        mode=next;await tick();textEditor=mountText(textHost,source,changed,selected,registry);textEditor.focus();
+        const library=await editorModule(next);
+        if(current!==version)return;
+        const written=formatScript(blockEditor.save());
+        const source=original?.source&&(!dirty||formatScript(original)===written)?original.source:written;
+        mode=next;await tick();if(current!==version)return;
+        textModule=library;
+        textEditor=library.mountText(textHost,toTextSyntax(source),changed,selected,registry,trackIdentifier,openIdentifierRename);textEditor.focus();
       }else{
-        const source=textEditor.source(),unit=await validateText(source,selected,registry());
-        unit.layout=original?.layout;original={...unit,source};blockEditor.load(unit);
-        textEditor.dispose();textEditor=null;mode=next;
+        const source=textEditor.source();
+        const [unit,library]=await Promise.all([textModule.validateText(source,selected,registry()),editorModule(next)]);
+        if(current!==version)return;
+        mode=next;await tick();if(current!==version)return;
+        prepareBlocks(library);
+        unit.layout=original?.layout;blockEditor.load(unit);original=unit;
+        textEditor.dispose();textEditor=null;
       }
-    }catch(err){error=err.message;}finally{
-      busy=false;
-      if(dirty){clearTimeout(timer);timer=setTimeout(flush,650);}
+    }catch(err){if(current===version){mode=before;error=err.message;}}finally{
+      if(current===version){
+        busy=false;
+        if(dirty){clearTimeout(timer);timer=setTimeout(flush,650);}
+      }
     }
   }
-  async function open(id,discard=false){
-    const current=++version;
+  async function readScript(url){
+    if(!selected && newActor)return initialScript(actorDefinition);
+    const response=await fetch(url);
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error);
+    return data;
+  }
+  async function open(discard=false){
+    const current=++version, url=endpoint();
     ready=false;
     error='';
     try{
-      let data=initialScript(actorDefinition);
-      if(selected || !newActor){
-        const response=await fetch(endpoint());
-        data=await response.json();
-        if(!response.ok)throw Error(data.error);
-      }
+      draft??=draftFile(url,message=>error=message);
+      const source=readScript(url), preferred=mode;
+      // Read recovery and the script together; start only the chosen editor as soon as we know the mode.
+      const recovery=discard?draft.write(null).then(()=>null):draft.read();
+      const engine=recovery.then(async previous=>{
+        if(current!==version)return;
+        if(previous?.mode==='text'){
+          const data=await source;
+          const saved=data.source??formatScript(data);
+          if(previous.source===(previous.syntax==='braces'?toTextSyntax(saved):saved)){void draft.write(null);previous=null;}
+        }
+        const next=previous?.mode??preferred;
+        return {next,library:await editorModule(next),restored:previous};
+      });
+      const [data,loaded]=await Promise.all([source,engine]);
       if(current!==version)return;
-      draft=draftFile(endpoint(),message=>error=message);
-      let previous=discard?(await draft.write(null),null):await draft.read();
-      if(current!==version)return;
-      if(previous?.mode==='text' && previous.source===(data.source??formatScript(data))){
-        await draft.write(null);previous=null;
-      }
-      original=data;textEditor?.dispose();textEditor=null;
-      blockEditor.setRoomContext((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected));
-      blockEditor.load(data);
-      recovered=!!previous;dirty=recovered;
-      mode=previous?.mode??mode;
+      const {next,library,restored}=loaded;
+      mode=next;
+      await tick();if(current!==version)return;
+      original=data;diskSource=data.source??formatScript(data);textEditor?.dispose();textEditor=null;activeIdentifier=null;
+      recovered=!!restored;dirty=recovered;
       if(mode==='text'){
-        await tick();if(current!==version)return;
-        textEditor=mountText(textHost,previous?.source??data.source??formatScript(data),changed,selected,registry);
-      }else if(previous)blockEditor.restoreDraft(previous.workspace);
+        textModule=library;
+        const source=restored?.source??data.source??formatScript(data);
+        textEditor=library.mountText(textHost,restored?.syntax==='braces'?source:toTextSyntax(source),changed,selected,registry,trackIdentifier,openIdentifierRename);
+      }else{
+        prepareBlocks(library);
+        blockEditor.load(data);
+        if(restored)blockEditor.restoreDraft(restored.workspace);
+      }
       ready=true;
       if(recovered){clearTimeout(timer);timer=setTimeout(flush,650);}
     }catch(err){if(current===version)error=err.message;}
+  }
+  export async function refreshFromDisk(){
+    if(!ready||busy||dirty||dialog||pendingSave||diskCheck||Date.now()-lastDiskCheck<900||newActor)return;
+    const current=version,generation=editNumber;
+    diskCheck=true;lastDiskCheck=Date.now();
+    try{
+      const data=await readScript(endpoint()),source=data.source??formatScript(data);
+      if(current!==version||generation!==editNumber||busy||dirty||dialog||source===diskSource)return;
+      if(mode==='text')textEditor.reload(toTextSyntax(source));
+      else blockEditor.load(data);
+      original=data;diskSource=source;error='';
+    }catch{/* Keep the current script if the disk edit is incomplete. */}
+    finally{diskCheck=false;}
   }
   async function chooseFile(picker){
     const next=picker.value;
@@ -138,14 +196,20 @@
     let source=null;
     try{
       source=mode==='text'?textEditor.source():null;
-      const data=source!==null?await validateText(source,selected,registry()):blockEditor.save();
-      if(source!==null){data.layout=original?.layout;data.source=source;}
+      const data=source!==null?await textModule.validateText(source,selected,registry()):blockEditor.save();
+      if(source!==null)data.layout=original?.layout;
       else if(original?.source && formatScript(original)===formatScript(data))data.source=original.source;
       if(!await onBeforeSave())return false;
+      if(!newActor){
+        const disk=await readScript(endpoint());
+        if((disk.source??formatScript(disk))!==diskSource)
+          throw Error('This script changed on disk. Discard the draft to reload it.');
+      }
       const result=await fetch(endpoint(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
       if(!result.ok)throw Error((await result.json()).error);
       const saved=await result.json();
       onFileEdit(saved.edit,'script edit in '+(selected||sprite));original={...data,source:saved.source};
+      diskSource=saved.source??formatScript(data);
       if(!selected)await onSave(sprite,isRoom,isGame,data,isTile,saved.roomAuthoring,saved.path);
       error='';
       if(generation===editNumber){dirty=false;recovered=false;await draft.write(null);}
@@ -164,7 +228,7 @@
     try{
       if(mode==='blocks')blockEditor.addConstant();
       else{
-        const source=textEditor.source(),unit=parseScript(source);
+        const source=textEditor.source(),unit=parseScript(toWaffleSyntax(source).source);
         const name=nextConstantName(Object.keys({...references.gameConstants,...unit.constants}));
         textEditor.replace('const '+name+' = 0\n\n'+source);
       }
@@ -200,13 +264,14 @@
     try{
       const stack=movementPreset(preset,references.pixelUnits),unit=parseScript('on tick\n'+stack+'end');
       if(mode==='text'){
-        const source=dynamic?dynamicBody(textEditor.source()):textEditor.source();
+        const current=toWaffleSyntax(textEditor.source()).source;
+        const source=dynamic?dynamicBody(current):current;
         parseScript(source);
         const tick=/^\s*on tick(?:[ \t]*#[^\n]*)?[ \t]*\r?$/m.exec(source);
         if(tick){
           const lineEnd=source.indexOf('\n',tick.index+tick[0].length);
-          textEditor.replace(source.slice(0,lineEnd+1)+stack+source.slice(lineEnd+1));
-        }else textEditor.replace(source+(source.endsWith('\n')?'':'\n')+'on tick\n'+stack+'end\n');
+          textEditor.replace(toTextSyntax(source.slice(0,lineEnd+1)+stack+source.slice(lineEnd+1)));
+        }else textEditor.replace(toTextSyntax(source+(source.endsWith('\n')?'':'\n')+'on tick\n'+stack+'end\n'));
       }else{
         const data=blockEditor.save();
         if(dynamic){
@@ -224,6 +289,40 @@
       dialog='';
     }catch(err){dialogError=err.message;}
   }
+  function trackIdentifier(token){activeIdentifier=token;}
+  function openIdentifierRename(){
+    if(!activeIdentifier?.rename)return;
+    renameName=activeIdentifier.name;renameError='';dialog='rename-identifier';
+  }
+  function closeIdentifierRename(){dialog='';textEditor?.focus();}
+  function renameIdentifier(event){
+    event.preventDefault();
+    try{textEditor.rename(renameName.trim());closeIdentifierRename();}
+    catch(err){renameError=err.message;}
+  }
+  async function copyIdentifier(){
+    if(!activeIdentifier)return;
+    try{await navigator.clipboard.writeText(activeIdentifier.code);}
+    catch{textEditor?.selectIdentifier();document.execCommand('copy');}
+  }
+  function formatText(){
+    try{textEditor.format(lineLength);error='';}catch(err){error=err.message;}
+  }
+  function saveFormatterSettings(event){
+    event.preventDefault();
+    if(!validLineLength(nextLineLength))return;
+    lineLength=nextLineLength;
+    try{localStorage.setItem(lineLengthKey,String(lineLength));}catch{}
+    dialog='';
+  }
+  function createTextResource(){
+    const editor=textEditor,current=version;
+    references.openNewTextResource?.(key=>{
+      if(current===version&&mode==='text'&&editor===textEditor)editor.insertSnippet({code:'text.'+key});
+    });
+  }
+  const paletteScope=$derived({roomScript:!selected&&(isRoom||isGame),gameScript:!selected&&isGame,tileScript:!selected&&isTile,
+    moduleScript:Boolean(selected),inertTile:references.inertTile});
   let scriptMenu=$state(), menuTrigger=$state();
   function closeScriptMenu(restoreFocus=false){
     if(!scriptMenu?.open)return;
@@ -278,7 +377,7 @@
         <select class="category-picker" aria-label="Block category" value={String(selectedCategory)} disabled={!ready||busy}
           onchange={event=>blockEditor.selectCategory(Number(event.currentTarget.value))}>
           <option value="-1">Add block</option>
-          {#each blockCategories((isRoom||isGame)&&!selected,isGame&&!selected,isTile&&!selected,Boolean(selected)) as category,index}<option value={String(index)}>{category}</option>{/each}
+          {#each categories as category,index}<option value={String(index)}>{category}</option>{/each}
         </select>
       {/if}
       <div class="edit-tools">
@@ -293,7 +392,12 @@
           onfocusout={event=>{if(!scriptMenu.contains(event.relatedTarget))closeScriptMenu();}}>
           <summary bind:this={menuTrigger} aria-label="Script actions" title="Script actions"><Ellipsis size={18}/></summary>
           <div class="command-list card">
-            {#if mode==='blocks'}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);blockEditor.autoFormat();}}>Auto-format blocks</button>{/if}
+            {#if mode==='blocks'}<button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);blockEditor.autoFormat();}}>Auto-format blocks</button>
+            {:else}
+              <button disabled={!ready||busy} onclick={()=>{closeScriptMenu();formatText();}}>Format code</button>
+              <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);nextLineLength=lineLength;dialog='formatter';}}>Formatter settings…</button>
+              <button disabled={!ready||busy} onclick={()=>{closeScriptMenu();textEditor.normalize();}}>Use underscores in identifiers</button>
+            {/if}
             <button onclick={()=>{closeScriptMenu(true);onNewEvent();}}>New event…</button>
             <button disabled={!ready||busy} onclick={()=>{closeScriptMenu(true);addConstant();}}>Add constant</button>
             <button disabled={dirty||busy} onclick={()=>{closeScriptMenu(true);onNewModule();}}>New module…</button>
@@ -304,9 +408,25 @@
       </div>
     </div>
   </header>
-  {#if error}<p class="error" role="alert" tabindex="-1" bind:this={errorNotice}>{error}</p>{/if}
+  {#if error}<p class="error" role="alert" tabindex="-1" bind:this={errorNotice}>{error}</p>
+  {:else if !ready}<p class="empty" role="status">Loading code editor…</p>{/if}
   <div inert={busy||!ready} hidden={mode!=='blocks'} class="workspace block-workspace" bind:this={host}></div>
-  <div inert={busy||!ready} hidden={mode!=='text'} class="workspace" bind:this={textHost}></div>
+  <div inert={busy||!ready} hidden={mode!=='text'} class="workspace text-workspace">
+    {#if mode==='text'}
+      <CodePalette scope={paletteScope} disabled={busy||!ready} onInsert={row=>textEditor?.insertSnippet(row)}
+        onResource={references.openNewTextResource?createTextResource:undefined}/>
+    {/if}
+    <div class="text-column">
+      {#if mode==='text'&&ready&&activeIdentifier}
+        <div class="identifier-actions" role="group" aria-label="Identifier actions">
+          <code title={activeIdentifier.code}>{activeIdentifier.code}</code>
+          <button onclick={copyIdentifier}>Copy identifier</button>
+          {#if activeIdentifier.rename}<button onclick={openIdentifierRename}>Rename…</button>{/if}
+        </div>
+      {/if}
+      <div class="text-host" bind:this={textHost}></div>
+    </div>
+  </div>
 </section>
 {#if dialog==='movement'}
   <Modal title="Add Movement Blocks" {busy} onClose={()=>dialog=''}>
@@ -319,11 +439,26 @@
       <div class="dialog-actions"><button type="button" onclick={()=>dialog=''}>Cancel</button><button class="primary">Add blocks</button></div>
     </form>
   </Modal>
+{:else if dialog==='formatter'}
+  <Modal title="Formatter settings" onClose={()=>dialog=''}>
+    <form onsubmit={saveFormatterSettings}>
+      <label>Maximum line length<input type="number" min="40" max="240" step="1" required bind:value={nextLineLength}></label>
+      <div class="dialog-actions"><button type="button" onclick={()=>dialog=''}>Cancel</button><button class="primary" disabled={!validLineLength(nextLineLength)}>Save</button></div>
+    </form>
+  </Modal>
+{:else if dialog==='rename-identifier'}
+  <Modal title="Rename identifier" onClose={closeIdentifierRename}>
+    <form onsubmit={renameIdentifier}>
+      <label>Identifier name<input maxlength="64" required bind:value={renameName}></label>
+      {#if renameError}<p class="error" role="alert">{renameError}</p>{/if}
+      <div class="dialog-actions"><button type="button" onclick={closeIdentifierRename}>Cancel</button><button class="primary">Rename</button></div>
+    </form>
+  </Modal>
 {:else if dialog==='discard'}
   <Modal title="Discard Script Draft" {busy} onClose={closeDiscard}>
     <p>Discard the unsaved changes to {selected||sprite}?</p>
     <div class="dialog-actions"><button disabled={busy} onclick={closeDiscard}>Keep editing</button>
-      <button class="primary" disabled={busy} onclick={()=>{dialog='';open(sprite,true);}}>Discard draft</button></div>
+      <button class="primary" disabled={busy} onclick={()=>{dialog='';open(true);}}>Discard draft</button></div>
   </Modal>
 {/if}
 {#if routineEditor}
@@ -365,6 +500,13 @@
   .command-list button{border-color:transparent}
   .workspace{flex:1 1 0;width:100%;min-height:0;overflow:hidden;border-top:1px solid var(--line)}
   .workspace[hidden]{display:none}
+  .text-workspace{display:grid;grid-template-columns:clamp(8rem,23%,15rem) minmax(0,1fr)}
+  .text-column{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+  .text-host{flex:1;min-width:0;min-height:0;overflow:hidden}
+  .identifier-actions{position:absolute;inset:auto .65rem .5rem .65rem;z-index:2;display:flex;gap:.25rem;
+    align-items:center;min-width:0;padding:.2rem .35rem;background:#181825;border:1px solid var(--line)}
+  .identifier-actions code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#cdd6f4}
+  .identifier-actions button{flex:none}
   .block-workspace :global(.gw-detached){opacity:.55}
   .block-workspace :global(.gw-block-selected){opacity:1}
   .block-workspace :global(.gw-block-selected>.blocklyPath){stroke:#89dceb;stroke-width:3px}

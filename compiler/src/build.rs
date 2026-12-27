@@ -18,7 +18,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Error>;
 type Object = Map<String, Value>;
-pub const RUNTIME_ABI: u32 = 47;
+pub const RUNTIME_ABI: u32 = 48;
 
 #[derive(Serialize)]
 pub struct Audio {
@@ -504,7 +504,7 @@ fn read_audio(config: &Value, store: &ProjectStore, id: &str) -> Result<Audio> {
                 .ok_or_else(|| format!("Choose a SoundFont (.sf2) for {id}"))?;
             ("qoa".into(), midi_to_qoa(&data, &store.read(path)?)?)
         }
-        "wav" | "ogg" | "oga" | "opus" | "qoa" => (kind, data.into_owned()),
+        "wav" | "ogg" | "oga" | "opus" | "mp3" | "qoa" => (kind, data.into_owned()),
         _ => return Err(format!("Unsupported audio format: {kind}").into()),
     };
     Ok(Audio { format, data })

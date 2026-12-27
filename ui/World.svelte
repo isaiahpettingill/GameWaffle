@@ -1,10 +1,13 @@
 <script>
   import Modal from './Modal.svelte';
+  import {wheelPixels} from './pixel-display.js';
   import {mapPositionLimit,roomMapPositions,seamlessNeighbor,sharedRoomEdge} from '../src/room-geometry.mjs';
   let {rooms,authoring,start,roomId,tileArt,authoredVariants,previewImage,flags,onSelect,onScript,onMove,onExit}=$props();
   const edges={left:'Left',right:'Right',up:'Top',down:'Bottom'};
   const ids=$derived(Object.keys(rooms));
-  const routes=$derived(Object.fromEntries(ids.map(id=>[id,{exits:authoring[id]?.exits??rooms[id].exits??{}}])));
+  const routes=$derived(Object.fromEntries(ids.map(id=>[id,{exits:Object.fromEntries(
+    Object.entries(authoring[id]?.exits??rooms[id].exits??{}).filter(([,exit])=>Array.isArray(exit?.targets))
+  )}])));
   const savedPositions=$derived(roomMapPositions(rooms,routes,start));
   const label=id=>rooms[id]?.title??id;
   let viewport=$state(),canvas=$state(),width=$state(0),height=$state(0),fitted=$state(false);
@@ -39,6 +42,7 @@
     if(canvas.width!==pixelWidth)canvas.width=pixelWidth;
     if(canvas.height!==pixelHeight)canvas.height=pixelHeight;
     const ctx=canvas.getContext('2d');
+    if(!ctx)return;
     ctx.resetTransform();ctx.clearRect(0,0,pixelWidth,pixelHeight);
     ctx.setTransform(scale*dpr,0,0,scale*dpr,x*dpr,y*dpr);
     ctx.imageSmoothingEnabled=false;
@@ -46,7 +50,7 @@
       const [left,top]=positions[id],room=rooms[id];
       if(left*scale+x>width||top*scale+y>height||(left+room.cols)*scale+x<0||(top+room.rows)*scale+y<0)continue;
       ctx.fillStyle=room.background??'#22243a';ctx.fillRect(left,top,room.cols,room.rows);
-      for(const layer of [...(room.layers??[])].sort((a,b)=>(a.order??0)-(b.order??0)))for(const [col,row,tile,variant] of layer.cells){
+      for(const layer of [...(room.layers??[])].sort((a,b)=>(a.order??0)-(b.order??0)))for(const [col,row,tile,variant] of layer.cells??[]){
         const frames=tileArt[tile]??[];
         const frame=frames[variant??((col*37+row*17)%(authoredVariants[tile]??frames.length))];
         const image=frame&&previewImage(frame);
@@ -134,9 +138,11 @@
     event.preventDefault();
   }
   function wheel(event){
+    if(!event.deltaY)return;
     event.preventDefault();
     const box=viewport.getBoundingClientRect(), px=event.clientX-box.left,py=event.clientY-box.top;
-    const next=Math.max(.02,Math.min(64,scale*(event.deltaY<0?1.16:1/1.16)));
+    const amount=Math.max(-120,Math.min(120,wheelPixels(event,viewport.clientHeight)));
+    const next=Math.max(.02,Math.min(64,scale*Math.exp(-amount*.0006)));
     x=px-(px-x)*next/scale;y=py-(py-y)*next/scale;scale=next;
   }
   function nudge(event,id){

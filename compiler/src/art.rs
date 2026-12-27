@@ -1,8 +1,10 @@
 //! Native artwork decoding, sprite-sheet slicing, and packing.
 
+use crate::generated_cache::GeneratedCache;
 use gamewaffle_asset_codec::{decode_aseprite, decode_png, encode_png};
 use jpeg_decoder::{Decoder, PixelFormat};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{io::Cursor, ops::Range, sync::Arc};
 
 type Result<T> = std::result::Result<T, String>;
@@ -64,12 +66,31 @@ pub struct Art {
     pub tags: Vec<Tag>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sheet {
     pub frame_width: u32,
     pub frame_height: u32,
     pub rows: Vec<String>,
+}
+
+/// Share decoded frames between preview generation, the asset catalog and playtest builds.
+pub fn read_cached_art(extension: &str, bytes: &[u8], sheet: Option<&Sheet>) -> Result<Arc<Art>> {
+    static CACHE: GeneratedCache<Arc<Art>> = GeneratedCache::new(48 * 1024 * 1024);
+    let extension = extension.to_ascii_lowercase();
+    let mut hash = Sha256::new();
+    hash.update(extension.as_bytes());
+    hash.update([0]);
+    if let Some(sheet) = sheet.filter(|_| extension == "png") {
+        hash.update(serde_json::to_vec(sheet).map_err(|error| error.to_string())?);
+    }
+    hash.update([0]);
+    hash.update(bytes);
+    CACHE.get_or_build(hash.finalize().into(), || {
+        let art = read_art(&extension, bytes, sheet)?;
+        let bytes = art.frames.iter().map(|frame| frame.pixels.rgba().len()).sum();
+        Ok((Arc::new(art), bytes))
+    })
 }
 
 pub fn read_art(extension: &str, bytes: &[u8], sheet: Option<&Sheet>) -> Result<Art> {

@@ -239,17 +239,24 @@ impl Editor {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn start_initial_build(&mut self) -> Result<()> {
-        if !std::mem::take(&mut self.initial_build_pending) {
-            return Ok(());
+        if std::mem::take(&mut self.initial_build_pending) {
+            self.start_background_build(true)?;
         }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_background_build(&mut self, early_previews: bool) -> Result<()> {
         let project = self.store.root().to_owned();
         let key = self.key.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new().name("studio-initial-build".into()).spawn(move || {
             let result = ProjectStore::open(&project).and_then(|store| {
                 let compiled = compile_editor_with_previews(&store, &key, &|thumbnails| {
-                    let (bytes, key) = Build::encode_previews(thumbnails)?;
-                    sender.send(InitialBuild::Previews(bytes, key)).map_err(|_| "Project closed")?;
+                    if early_previews {
+                        let (bytes, key) = Build::encode_previews(thumbnails)?;
+                        sender.send(InitialBuild::Previews(bytes, key)).map_err(|_| "Project closed")?;
+                    }
                     Ok(())
                 })?;
                 Build::from_compiled(compiled)
@@ -663,7 +670,7 @@ impl Editor {
             if !matches!(extension.as_str(),"ase"|"aseprite"|"png"|"jpg"|"jpeg"){return None;}
             let description = self.store.read(file).and_then(|bytes|{
                 let sheet = project["assetInfo"][file].get("sheet").cloned().map(serde_json::from_value).transpose()?;
-                let image = gamewaffle_compiler::art::read_art(&extension,&bytes,sheet.as_ref())?;
+                let image = gamewaffle_compiler::art::read_cached_art(&extension,&bytes,sheet.as_ref())?;
                 let revision = format!("{:x}",Sha256::digest(&bytes));
                 let tag_frames: BTreeMap<_, _> = image.tags.iter().map(|tag| (&tag.name, tag.indices())).collect();
                 Ok(json!({"tags":image.tags.iter().map(|tag|&tag.name).collect::<Vec<_>>(),"tagFrames":tag_frames,
@@ -739,8 +746,9 @@ impl Editor {
         if let Some(directory) = &mut self.directory {
             let next = DirectoryState::scan(&self.store)?;
             if next.files != directory.files {
+                self.start_background_build(false)?;
                 self.directory = Some(next);
-                self.reload()?;
+                return Ok(());
             }
         }
         let mut pending = Vec::new();
@@ -979,8 +987,10 @@ impl Editor {
             "tile" => "tiles",
             _ => "sprites",
         };
+        let opus = if ext == "mp3" { uploads::mp3_to_opus(data)? } else { None };
+        let (ext, data) = if let Some(opus) = opus.as_deref() { ("opus", opus) } else { (ext, data) };
         let name = if matches!(kind, "font" | "cover" | "background")
-            || matches!(ext, "mid" | "midi" | "sf2")
+            || matches!(extension.as_str(), "mid" | "midi" | "sf2" | "mp3")
         {
             format!("{}.{ext}", names::basename(stem))
         } else {
@@ -1084,8 +1094,13 @@ impl Editor {
             return Err("Choose an entity type".into());
         }
         let name = name.to_owned();
-        let new_placement = (!existing)
-            .then(|| json!({"name":name,"sprite":sprite,"x":placement["x"],"y":placement["y"]}));
+        let new_placement = (!existing).then(|| {
+            let mut entity = json!({"name":name,"sprite":sprite,"x":placement["x"],"y":placement["y"]});
+            if let Some(animation) = placement["animation"].as_str().filter(|value| !value.is_empty()) {
+                entity["animation"] = animation.into();
+            }
+            entity
+        });
         let script = ScriptPath::Room(id);
         let (preferred, fallback) = script.paths(&project)?;
         let stored = read_script(&self.store, &preferred, fallback.as_deref())?;

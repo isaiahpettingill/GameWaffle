@@ -982,6 +982,14 @@ mod tests {
     }
 
     #[test]
+    fn permits_multiline_calls_conditions_and_shader_vectors() {
+        let flat = "proc move(x: real, y: real)\n velocity(x, y)\nend\non tick\n if (entity.grounded and (entity.vx_real > 0)) then\n move(2, 3)\n end\nend\non init\n apply_shaders\n shader(\"preset:rain\", tint: [0, 1, 2])\n end\nend\n";
+        let wrapped = "proc move(\n x: real,\n y: real\n)\n velocity(\n x, # horizontal\n y\n )\nend\non tick\n if (entity.grounded\n and (entity.vx_real > 0)) then\n move(2, \n 3)\n end\nend\non init\n apply_shaders\n shader(\"preset:rain\", tint: [\n0,\n1,\n2\n])\n end\nend\n";
+        assert_eq!(parse_script(flat).unwrap(), parse_script(wrapped).unwrap());
+        assert!(parse_script("on tick\n velocity 2\n 3\nend\n").is_err());
+    }
+
+    #[test]
     fn distinguishes_user_procedures_from_engine_commands() {
         let script =
             parse_script("on tick\nwalk()\nbuiltin.walk(2)\nend\nproc walk()\nend").unwrap();

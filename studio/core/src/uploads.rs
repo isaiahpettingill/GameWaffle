@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -89,28 +90,69 @@ pub fn listed(ext: &str) -> bool {
 pub fn audio(ext: &str) -> bool {
     matches!(
         ext,
-        "wav" | "ogg" | "oga" | "opus" | "qoa" | "mid" | "midi" | "sf2"
+        "wav" | "ogg" | "oga" | "opus" | "mp3" | "qoa" | "mid" | "midi" | "sf2"
     )
+}
+
+// Browser Studio cannot launch FFmpeg; it keeps the original MP3.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn mp3_to_opus(_: &[u8]) -> Result<Option<Vec<u8>>> {
+    Ok(None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mp3_to_opus(data: &[u8]) -> Result<Option<Vec<u8>>> {
+    use std::{
+        fs,
+        io::ErrorKind,
+        process::{Command, Stdio},
+    };
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input.mp3");
+    let output = dir.path().join("output.opus");
+    fs::write(&input, data)?;
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-f", "mp3", "-i"])
+        .arg(&input)
+        .args(["-map", "0:a:0", "-map_metadata", "-1", "-c:a", "libopus", "-fs"])
+        .arg((LIMIT + 1).to_string())
+        .arg(&output)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not run FFmpeg: {error}").into()),
+        Ok(status) if !status.success() => {
+            return Err("FFmpeg couldn't convert the MP3 to Opus".into());
+        }
+        Ok(_) => {}
+    }
+    if fs::metadata(&output)?.len() > LIMIT {
+        return Err("The converted Opus file exceeds 32 MiB".into());
+    }
+    Ok(Some(fs::read(output)?))
 }
 
 pub fn font_source(ext: &str) -> bool {
     matches!(ext, "yaff" | "png" | "ase" | "aseprite")
 }
 
-pub fn project_art(file: &str, store: &ProjectStore, sheet: &Value) -> Result<Art> {
+pub fn project_art(file: &str, store: &ProjectStore, sheet: &Value) -> Result<Arc<Art>> {
     if !file.starts_with("assets/") || !image(&extension(file)) {
         return Err("Choose a project image".into());
     }
     decode_art(&extension(file), &store.read(file)?, sheet)
 }
 
-fn decode_art(ext: &str, data: &[u8], sheet: &Value) -> Result<Art> {
+fn decode_art(ext: &str, data: &[u8], sheet: &Value) -> Result<Arc<Art>> {
     let sheet: Option<Sheet> = if sheet.is_null() {
         None
     } else {
         Some(serde_json::from_value(sheet.clone())?)
     };
-    Ok(art::read_art(ext, data, sheet.as_ref())?)
+    Ok(art::read_cached_art(ext, data, sheet.as_ref())?)
 }
 
 fn assign(project: &mut Value, group: &str, title: &str, fallback: &str, value: Value) {
@@ -131,7 +173,7 @@ fn group(ext: &str, kind: &str) -> Result<&'static str> {
         "background" if image(ext) => "backgrounds",
         "cover" if image(ext) => "covers",
         "source" if image(ext) => "images",
-        "sound" | "music" if matches!(ext, "wav" | "ogg" | "oga" | "opus" | "qoa") => "audio",
+        "sound" | "music" if matches!(ext, "wav" | "ogg" | "oga" | "opus" | "mp3" | "qoa") => "audio",
         "music" if matches!(ext, "mid" | "midi") => "audio",
         "soundfont" if ext == "sf2" => "audio",
         "shader" if matches!(ext, "spv" | "spirv") => "shaders",
@@ -174,6 +216,13 @@ pub fn prepare(project: &mut Value, files: &[String], upload: Upload) -> Result<
         .into());
     }
     let title = title(&name)?;
+    let mut data = data;
+    let ext = if ext == "mp3" && let Some(opus) = mp3_to_opus(&data)? {
+        data = ByteBuf::from(opus);
+        "opus"
+    } else {
+        ext.as_str()
+    };
     let files: HashSet<_> = files.iter().map(|file| file.to_lowercase()).collect();
     let prefix = format!("assets/{group}/{}", names::basename(title));
     let path = names::unique(&prefix, '-', &format!(".{ext}"), |file| {
@@ -264,7 +313,7 @@ pub fn prepare(project: &mut Value, files: &[String], upload: Upload) -> Result<
         }
         "sound" | "music" => {
             let mut config = json!({"source":path,"title":title});
-            if matches!(ext.as_str(), "midi" | "mid") {
+            if matches!(ext, "midi" | "mid") {
                 let file = sound_font
                     .filter(|file| {
                         file.starts_with("assets/")

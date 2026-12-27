@@ -354,7 +354,7 @@ impl Program {
                     b'u' => index <= crate::shader::MAX_SHADER_WORDS,
                     b'o' if opcode == 137 => index < 3,
                     b'o' if opcode == 138 => index < 3,
-                    b'o' if opcode == 143 => index < 41,
+                    b'o' if opcode == 143 => index < 42,
                     b'o' if opcode == 154 => index < 2,
                     b'o' if opcode == 50 => index < 27,
                     b'o' if opcode == 157 => index < 10,

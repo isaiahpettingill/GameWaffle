@@ -13,8 +13,7 @@ export class SearchDropdown extends Blockly.FieldDropdown {
     });
     field.maxDisplayLength=24;
     field.create=options.create;
-    field.edit=options.edit;
-    field.resourcePreview=options.resourcePreview;
+    field.openPicker=options.openPicker;
     field.allowValue=options.allowValue;
     return field;
   }
@@ -40,34 +39,24 @@ export class SearchDropdown extends Blockly.FieldDropdown {
     const dropdown=Blockly.DropDownDiv;
     dropdown.hideWithoutAnimation();
     dropdown.clearContent();
+    if(this.openPicker){
+      this.openPicker(this.getValue(),value=>{
+        if(this.getSourceBlock()?.isDeadOrDying()===false)this.loadState(value);
+      });
+      return;
+    }
     const content=dropdown.getContentDiv();
     const picker=document.createElement('div');
-    const resources=Boolean(this.resourcePreview);
-    picker.className=resources?'block-field-picker block-field-picker--resources':'block-field-picker';
-    if(resources){
-      const field=this.getSvgRoot()?.getBoundingClientRect();
-      const workspace=this.getSourceBlock()?.workspace.getInjectionDiv?.()?.getBoundingClientRect();
-      if(field&&workspace){
-        const above=field.top-Math.max(0,workspace.top);
-        const below=Math.min(window.innerHeight,workspace.bottom)-field.bottom;
-        picker.style.setProperty('--resource-picker-height',`${Math.max(112,Math.max(above,below)-16)}px`);
-        picker.style.setProperty('--resource-picker-width',`${Math.max(0,workspace.width-20)}px`);
-      }
-    }
+    picker.className='block-field-picker';
     const search=document.createElement('input');
     search.type='search';
-    search.placeholder=resources?'Search resources':'Search options';
+    search.placeholder='Search options';
     search.setAttribute('aria-label',search.placeholder);
     const list=document.createElement('div');
     list.className='block-field-options';
     picker.append(search,list);
     content.append(picker);
 
-    const actions=resources?document.createElement('div'):picker;
-    if(resources){
-      actions.className='block-resource-actions';
-      picker.append(actions);
-    }
     const create=this.create?.();
     let createButton;
     if(create){
@@ -83,22 +72,12 @@ export class SearchDropdown extends Blockly.FieldDropdown {
           this.loadState(value);
         });
       };
-      actions.append(createButton);
+      picker.append(createButton);
     }
-    const edit=this.edit?.(this.getValue());
-    if(edit){
-      const button=document.createElement('button');
-      button.type='button';
-      button.className='block-field-create';
-      button.textContent=edit.label;
-      button.onclick=()=>{dropdown.hideWithoutAnimation();edit.open();};
-      actions.append(button);
-    }
-    const normalize=text=>(resources?text.replace(/[\s_]+/g,' '):text).trim().toLocaleLowerCase();
+    const normalize=text=>text.trim().toLocaleLowerCase();
     const options=this.getOptions(false).flatMap(([label,value])=>{
       if(typeof label!=='string'||(create&&value===''))return [];
-      const preview=this.resourcePreview?.(value);
-      return [{label,value,preview,match:normalize(typeof preview==='string'?`${label} ${preview}`:label)}];
+      return [{label,value,match:normalize(label)}];
     });
     const choose=value=>{
       this.setValue(value);
@@ -106,24 +85,12 @@ export class SearchDropdown extends Blockly.FieldDropdown {
     };
     const draw=()=>{
       const term=normalize(search.value);
-      const words=resources&&term?term.split(' '):[term];
       const results=document.createDocumentFragment();
-      for(const {label,value,preview,match} of options){
-        if(!words.every(word=>match.includes(word)))continue;
+      for(const {label,value,match} of options){
+        if(!match.includes(term))continue;
         const button=document.createElement('button');
         button.type='button';
-        if(resources){
-          const key=document.createElement('span');
-          key.textContent=label;
-          button.append(key);
-          button.title=label;
-          button.setAttribute('aria-label',label);
-          if(typeof preview==='string'&&preview.trim()){
-            const snippet=document.createElement('small');
-            snippet.textContent=preview.trim().replace(/\s+/g,' ');
-            button.append(snippet);
-          }
-        }else button.textContent=label;
+        button.textContent=label;
         button.setAttribute('aria-pressed',String(value===this.getValue()));
         button.onclick=()=>choose(value);
         results.append(button);
@@ -155,13 +122,6 @@ export class SearchDropdown extends Blockly.FieldDropdown {
     draw();
     dropdown.setColour('#232435','#51536d');
     dropdown.showPositionedByField(this);
-    if(resources){
-      const selected=list.querySelector('[aria-pressed="true"]');
-      if(selected){
-        const row=selected.getBoundingClientRect(), frame=list.getBoundingClientRect();
-        if(row.bottom>frame.bottom)list.scrollTop+=row.bottom-frame.bottom;
-      }
-    }
     search.focus({preventScroll:true});
   }
 }

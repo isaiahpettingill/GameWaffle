@@ -176,7 +176,7 @@ function wavToQoa(bytes) {
 }
 
 const artFile = /\.(ase|aseprite|png|jpe?g)$/i;
-const assetFile = /\.(ase|aseprite|png|jpe?g|yaff|wav|opus|ogg|oga|qoa|mid|midi|sf2|spv|spirv)$/i;
+const assetFile = /\.(ase|aseprite|png|jpe?g|yaff|wav|opus|ogg|oga|mp3|qoa|mid|midi|sf2|spv|spirv)$/i;
 const artCache=byteCache(64*1024*1024);
 async function readArt(file,read,sheet) {
   const data=await read(file);
@@ -433,7 +433,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     return { image: id, ms: frame.duration };
   }
 
-  const scriptAbi=script=>script?.requiresAbi45?45:script?.requiresAbi44?44:script?.requiresAbi43?43:script?.requiresAbi42?42:script?.requiresAbi41?41:script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
+  const scriptAbi=script=>script?.requiresAbi48?48:script?.requiresAbi45?45:script?.requiresAbi44?44:script?.requiresAbi43?43:script?.requiresAbi42?42:script?.requiresAbi41?41:script?.requiresAbi37?37:script?.requiresAbi36?36:script?.requiresAbi35?35:script?.requiresAbi34?34:script?.requiresAbi33?33:script?.requiresAbi32?32:script?.requiresAbi31?31:script?.requiresAbi30?30:script?.requiresAbi28?28:script?.requiresAbi27?27:script?.requiresAbi26?26:script?.requiresAbi25?25:script?.requiresAbi24?24:script?.requiresAbi21?21:script?.requiresAbi20?20:script?.requiresAbi19?19:script?.requiresAbi18?18:script?.requiresAbi17?17:script?.requiresAbi16?16:script?.requiresAbi15?15:script?.requiresAbi14?14:script?.requiresAbi13?13:script?.requiresAbi12?12:script?.requiresAbi10?10:9;
   const startupMenu=gameScript?.definition?.startup_menu??project.startupMenu??'';
   if(startupMenu&&!menus[startupMenu]?.fullScreen)throw Error('Choose a full-screen menu for Startup menu screen');
   const cameraDeadZoneY=integer(project.cameraDeadZoneY??0,0,64,'vertical camera dead zone');
@@ -594,7 +594,7 @@ export async function compileProject(root, { project: draft, scripts = new Map()
     key(id, 'audio');
     const asset = typeof config === 'string' ? { source: config } : config;
     const extension = extname(asset.source).slice(1).toLowerCase();
-    if (!['wav','ogg','oga','opus','qoa','mid','midi'].includes(extension)) throw Error(`Unsupported audio format: ${extension}`);
+    if (!['wav','ogg','oga','opus','mp3','qoa','mid','midi'].includes(extension)) throw Error(`Unsupported audio format: ${extension}`);
     const data = await read(asset.source);
     if(extension==='mid'||extension==='midi'){
       if(typeof asset.soundFont!=='string'||!/\.sf2$/i.test(asset.soundFont))throw Error(`Choose a SoundFont (.sf2) for ${id}`);

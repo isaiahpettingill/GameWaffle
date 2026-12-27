@@ -11,7 +11,7 @@ export function assetKinds(filename){
   if(/\.yaff$/i.test(filename))return ['font'];
   if(/\.(mid|midi)$/i.test(filename))return ['music'];
   if(/\.sf2$/i.test(filename))return ['soundfont'];
-  if(/\.(wav|ogg|oga|qoa|opus)$/i.test(filename))return ['sound','music'];
+  if(/\.(wav|ogg|oga|qoa|opus|mp3)$/i.test(filename))return ['sound','music'];
   if(/\.(spv|spirv)$/i.test(filename))return ['shader'];
   return [];
 }

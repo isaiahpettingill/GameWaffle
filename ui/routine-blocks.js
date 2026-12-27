@@ -138,6 +138,7 @@ export function registerRoutineBlocks(registry){
     Blockly.Blocks[kind]={init(){
       this.parameters=[];
       this.rememberedName='';
+      this.unresolvedArguments=false;
       this.setStyle('routines');
       if(isFunction)this.setOutput(true,'WaffleValue');
       else{this.setPreviousStatement(true,'waffle');this.setNextStatement(true,'waffle');}
@@ -151,14 +152,15 @@ export function registerRoutineBlocks(registry){
       selected.maxDisplayLength=24;
       this.appendDummyInput('heading').appendField(isFunction?'Result of':'Call').appendField(selected,'name');
       this.setInputsInline(false);
-      this.updateArguments=(parameters,rename=new Map())=>{
+      this.updateArguments=(parameters,rename=new Map(),byPosition=false)=>{
         if(!rename.size&&JSON.stringify(parameters)===JSON.stringify(this.parameters))return;
         const connections=new Map(),shadows=new Map();
         this.parameters.forEach(({name,type},index)=>{
           const input=this.getInput(argumentInput(index));
           const connection=input?.connection.targetConnection;
           if(connection){
-            const target=connection.getSourceBlock(), key=rename.get(name)??name;
+            const target=connection.getSourceBlock();
+            const key=byPosition?parameters[index]?.name:rename.get(name)??name;
             if(target.isShadow())shadows.set(key,{type,block:Blockly.serialization.blocks.save(target,{saveIds:false})});
             else{
               input.connection.setShadowState(null);
@@ -172,20 +174,31 @@ export function registerRoutineBlocks(registry){
         parameters.forEach(({name,type},index)=>{
           const input=this.appendValueInput(argumentInput(index)).setCheck('WaffleValue').appendField(name);
           const shadow=shadows.get(name);
-          input.connection.setShadowState(shadow?.type===type&&shadow.block?shadow.block:slot(typedDefaults[type]??0).shadow);
+          input.connection.setShadowState(shadow&&(byPosition||shadow.type===type)?shadow.block:slot(typedDefaults[type]??0).shadow);
           const connection=connections.get(name);
           if(connection)input.connection.connect(connection);
         });
       };
-      this.saveExtraState=()=>({name:this.getFieldValue('name'),parameters:this.parameters});
+      // Imported signatures can arrive after the call's arguments have been loaded.
+      this.resolveArguments=parameters=>{
+        const byPosition=this.unresolvedArguments;
+        this.unresolvedArguments=false;
+        this.updateArguments(parameters,new Map(),byPosition);
+      };
+      this.saveExtraState=()=>({name:this.getFieldValue('name'),parameters:this.parameters,
+        ...(this.unresolvedArguments?{unresolved:true}:{})});
       this.loadExtraState=state=>{
         this.rememberedName=state.name??'';
         this.updateArguments(state.parameters??[]);
+        this.unresolvedArguments=state.unresolved===true;
       };
       selected.setValidator(name=>{
         if(!this.editingSignature){
           const parameters=registry(this).signature?.(name,isFunction);
-          if(parameters)this.updateArguments(parameters);
+          if(parameters){
+            if(name!==this.getFieldValue('name')&&name!==this.rememberedName)this.unresolvedArguments=false;
+            this.resolveArguments(parameters);
+          }
         }
         return name;
       });

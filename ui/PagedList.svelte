@@ -1,8 +1,9 @@
 <script>
   import {ChevronLeft,ChevronRight} from '@lucide/svelte';
-  let {items,label,children,size=8,query='',text=item=>String(item)}=$props();
+  let {items,label,children,size=8,query='',text=item=>String(item),
+    matchesQuery=(value,term)=>value.toLowerCase().includes(term.toLowerCase())}=$props();
   let requested=$state(0),last='';
-  const matches=$derived(items.filter(item=>text(item).toLowerCase().includes(query.trim().toLowerCase())));
+  const matches=$derived(items.filter(item=>matchesQuery(text(item),query.trim())));
   const pages=$derived(Math.ceil(matches.length/size));
   const page=$derived(Math.min(requested,Math.max(0,pages-1)));
   $effect(()=>{if(last!==query){last=query;requested=0;}});

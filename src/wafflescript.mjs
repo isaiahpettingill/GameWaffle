@@ -28,12 +28,15 @@ export const parseScriptValue=source=>parse(source,'value');
 
 function parse(source,mode){
   const pattern = /[ \t\r]*(?:#[^\n]*|(\n|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n\r])*`|0[xX][0-9a-fA-F]+|0[bB][01]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|<=|>=|==|!=|=>|<<|>>|\/\/|::|.))?/y;
-  const tokens=[];
+  const tokens=[], continuation=[];
   while(pattern.lastIndex<source.length){
     const match=pattern.exec(source);
     if(!match[0])break;
     const token=match[1];
-    if(token!==undefined)tokens.push({s:token,at:pattern.lastIndex-token.length});
+    if(token===undefined||token==='\n'&&continuation.length)continue;
+    if(token==='('||token==='[')continuation.push(token==='('?')':']');
+    else if((token===')'||token===']')&&token===continuation.at(-1))continuation.pop();
+    tokens.push({s:token,at:pattern.lastIndex-token.length});
   }
   const unquote=token=>token.slice(1,-1).replace(/\\([`\\])/g,'$1');
   const procedures=new Set();

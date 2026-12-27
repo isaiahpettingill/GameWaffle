@@ -340,10 +340,8 @@ impl<'a> Assets<'a> {
             .extension()
             .and_then(|extension| extension.to_str())
             .unwrap_or("");
-        Ok(Arc::new(
-            art::read_art(extension, &data, sheet.as_ref())
-                .map_err(|error| format!("{file}: {error}"))?,
-        ))
+        Ok(art::read_cached_art(extension, &data, sheet.as_ref())
+            .map_err(|error| format!("{file}: {error}"))?)
     }
 
     pub(crate) fn warn(&mut self, asset: &str, error: impl std::fmt::Display) {

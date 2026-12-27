@@ -5,6 +5,7 @@ import {encodeScriptSource,tileScriptPath} from './script-source.mjs';
 import {inspectBitfont,previewRoomArt,previewTiles} from './compiler.mjs';
 import {readAseprite} from './ase.mjs';
 import {normalizeCoverCrop} from './cover.mjs';
+import {mp3ToOpus} from './mp3-import.mjs';
 
 const safeName=/^[^\\/\x00-\x1f]+\.[a-z0-9]+$/i;
 const stem=filename=>filename.replace(/\.[^.]+$/,'');
@@ -22,11 +23,13 @@ export async function prepareAssetUpload(project, store, upload) {
     if(error.code==='ENOENT')return [];
     throw error;
   })).map(path=>path.toLowerCase()));
-  const ext=filename.slice(filename.lastIndexOf('.')).toLowerCase();
+  const sourceExt=filename.slice(filename.lastIndexOf('.')).toLowerCase();
+  const opus=sourceExt==='.mp3'?await mp3ToOpus(data):null;
+  const ext=opus?'.opus':sourceExt;
   const prefix='assets/'+assetGroups[kind]+'/'+projectBasename(title||stem(filename));
   let path=prefix+ext;
   for(let suffix=2;files.has(path.toLowerCase());suffix++)path=prefix+'-'+suffix+ext;
-  const pending=new Map([[path,Buffer.from(data)]]);
+  const pending=new Map([[path,opus??Buffer.from(data)]]);
   const read=(file,encoding)=>{
     const bytes=pending.get(file);
     return bytes?Promise.resolve(encoding?bytes.toString(encoding):bytes):store.read(file,encoding);

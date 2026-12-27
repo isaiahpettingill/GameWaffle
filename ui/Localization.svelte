@@ -1,10 +1,11 @@
 <script>
-  import {Database, Plus, Search} from '@lucide/svelte';
+  import {Database, Pencil, Plus, Search} from '@lucide/svelte';
+  import ResourceFolders from './ResourceFolders.svelte';
   import SearchSelect from './SearchSelect.svelte';
   import {resourceTables,validResourceText,resourceLanguageCode,resourceLanguageName as nameOf} from '../src/resource-tables.mjs';
 
-  let {value, resources={}, onChange, onAdd, onGameScript}=$props();
-  let language=$state(''), query=$state(''), error=$state('');
+  let {value, resources={}, folders=[], placements={}, onCreateFolder, onEdit, onChange, onAdd, onGameScript}=$props();
+  let language=$state(''), query=$state(''), error=$state(''), folder=$state('');
   const effective=$derived(resourceTables(value,resources));
   const defaultLanguage=$derived(effective.locale);
   const base=$derived(effective.tables[defaultLanguage]??{});
@@ -12,8 +13,8 @@
   const edited=$derived(value?.tables?.[locale]??{});
   const translating=$derived(locale!==defaultLanguage);
   const search=$derived(query.trim().toLowerCase());
-  const rows=$derived(Object.keys(base).sort().filter(key=>!search||[key,base[key],edited[key]??''].some(
-    text=>text.toLowerCase().includes(search))));
+  const rows=$derived(Object.keys(base).sort().filter(key=>(!folder||placements[key]===folder)&&(!search||[key,base[key],edited[key]??''].some(
+    text=>text.toLowerCase().includes(search)))));
 
   const languageNames=new Intl.DisplayNames(['en'],{type:'language',fallback:'none'});
   const alphabet='abcdefghijklmnopqrstuvwxyz';
@@ -64,7 +65,7 @@
     <h2 id="resources-title">Resources</h2>
     <div class="row">
       {#if Object.keys(resources).length}<button type="button" onclick={onGameScript}>Game script</button>{/if}
-      <button type="button" class="primary" onclick={()=>onAdd(()=>{language='';query='';error='';})}><Plus size={15}/>Add text…</button>
+      <button type="button" class="primary" onclick={()=>onAdd(()=>{language='';query='';error='';},folder)}><Plus size={15}/>Add text…</button>
     </div>
   </header>
   <div class="tools">
@@ -80,6 +81,7 @@
       searchPlaceholder="Search or enter a language code…" customOption={customLanguage} onChange={addLanguage}/>
     {#if translating}<button type="button" onclick={setDefault}>Use as default</button>{/if}
   </div>
+  <ResourceFolders {folders} bind:folder onCreate={onCreateFolder}/>
   {#if error}<p role="alert" class="error">{error}</p>{/if}
   {#if rows.length}
     <table role="table">
@@ -88,7 +90,10 @@
       <tbody role="rowgroup">{#each rows as id (id)}
         {@const defined=Object.hasOwn(resources,id)}
         <tr role="row">
-          <th scope="row" role="rowheader"><code>{#each id.split(/(?<=_)/) as part}{part}<wbr>{/each}</code>{#if defined}<small>Game script</small>{/if}</th>
+          <th scope="row" role="rowheader"><code>{#each id.split(/(?<=_)/) as part}{part}<wbr>{/each}</code>
+            <button type="button" class="icon-button resource-edit" aria-label={'Edit '+id} title={'Edit '+id} onclick={()=>onEdit(id)}><Pencil size={13}/></button>
+            {#if defined}<small>Game script</small>{/if}
+          </th>
           <td role="cell">
             <span class="cell-language" aria-hidden="true">{nameOf(defaultLanguage)}</span>
             {#if translating||defined&&!Object.hasOwn(edited,id)}<span class="base-value">{base[id]}</span>
@@ -125,6 +130,7 @@
   table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.82rem}
   th,td{border-bottom:1px solid var(--line);padding:.48rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
   thead th:first-child{width:clamp(9rem,24cqi,17rem)}
+  .resource-edit{display:inline-flex;margin-inline-start:.35rem;vertical-align:middle}
   th small{display:block;margin-top:.18rem;color:var(--muted);font-weight:400}
   thead{background:var(--well);color:var(--muted)}
   textarea{display:block;width:100%;min-width:0;min-height:2rem;max-height:18rem;line-height:1.45;resize:vertical;field-sizing:content}
